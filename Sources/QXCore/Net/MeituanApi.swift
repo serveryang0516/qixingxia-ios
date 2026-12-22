@@ -674,6 +674,18 @@ public final class MeituanApi {
         return best
     }
 
+    /// 每次开锁使用新的短会话 ID，还车时沿用同一 ID。
+    public static func newBikeSession() -> String {
+        let hex = UUID().uuidString.replacingOccurrences(of: "-", with: "").lowercased()
+        return "\(hex.prefix(11))-\(hex.dropFirst(11).prefix(4))-"
+            + "\(hex.dropFirst(15).prefix(4))-\(hex.dropFirst(19).prefix(4))"
+    }
+
+    public static func orderId(from raw: String?) -> String {
+        let value = JsonScan.findField(raw, "orderId").trimmingCharacters(in: .whitespacesAndNewlines)
+        return value == "null" ? "" : value
+    }
+
     public static func isTokenValidResponse(_ raw: String?) -> Bool {
         guard let text = raw, text.hasPrefix("HTTP200") else { return false }
         let code = JsonScan.codeValue(text)

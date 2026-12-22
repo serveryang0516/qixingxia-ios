@@ -29,13 +29,10 @@ final class BikeLock: NSObject, ObservableObject {
     private var stopTimer: Timer?
     private var target: CBPeripheral?
     private var writeCharacteristic: CBCharacteristic?
-    private var notifyCharacteristics: [CBCharacteristic] = []
+    private var notifyReady = false
     private var connectContinuation: CheckedContinuation<Bool, Never>?
+    private var connectAttempt: UUID?
     private var writeContinuations: [UUID: CheckedContinuation<Bool, Never>] = [:]
-    private let serviceUUIDs = [
-        CBUUID(string: BleProtocol.writeCharacteristic),
-        CBUUID(string: BleProtocol.writeCharacteristicB)
-    ]
 
     override init() {
         super.init()
@@ -86,7 +83,8 @@ final class BikeLock: NSObject, ObservableObject {
         while Date() < deadline {
             if let device = devices.first(where: { $0.bikeNo == bikeNo }),
                let peripheral = central.retrievePeripherals(withIdentifiers: [device.id]).first {
-                return await connect(peripheral: peripheral, timeout: 10)
+                let remaining = max(1, min(10, deadline.timeIntervalSinceNow))
+                return await connect(peripheral: peripheral, timeout: remaining)
             }
             try? await Task.sleep(nanoseconds: 300_000_000)
         }
@@ -95,6 +93,8 @@ final class BikeLock: NSObject, ObservableObject {
 
     func connect(peripheral: CBPeripheral, timeout: TimeInterval) async -> Bool {
         disconnect()
+        let attempt = UUID()
+        connectAttempt = attempt
         target = peripheral
         peripheral.delegate = self
         let result = await withCheckedContinuation { (continuation: CheckedContinuation<Bool, Never>) in
@@ -102,12 +102,15 @@ final class BikeLock: NSObject, ObservableObject {
             central.connect(peripheral, options: nil)
             Task { @MainActor in
                 try? await Task.sleep(nanoseconds: UInt64(timeout * 1_000_000_000))
+                guard self.connectAttempt == attempt else { return }
+                self.connectAttempt = nil
                 if let pending = self.connectContinuation {
                     self.connectContinuation = nil
                     pending.resume(returning: false)
                 }
             }
         }
+        if !result { disconnect() }
         return result
     }
 
@@ -117,8 +120,14 @@ final class BikeLock: NSObject, ObservableObject {
         }
         target = nil
         writeCharacteristic = nil
-        notifyCharacteristics = []
+        notifyReady = false
         connectedBikeNo = ""
+        connectAttempt = nil
+        connectContinuation?.resume(returning: false)
+        connectContinuation = nil
+        let pendingWrites = writeContinuations
+        writeContinuations.removeAll()
+        for (_, pending) in pendingWrites { pending.resume(returning: false) }
     }
 
     /// 写入关锁/开锁帧：`"60" + cmd` 补 'B' 到 120 字节，按可写长度分片
@@ -167,6 +176,15 @@ final class BikeLock: NSObject, ObservableObject {
 
     func clearFrames() {
         frames.removeAll()
+    }
+
+    private func finishConnectionIfPossible(_ peripheral: CBPeripheral) {
+        guard let pending = connectContinuation, writeCharacteristic != nil, notifyReady else { return }
+        connectContinuation = nil
+        connectAttempt = nil
+        connectedBikeNo = devices.first(where: { $0.id == peripheral.identifier })?.bikeNo ?? ""
+        stopScan()
+        pending.resume(returning: true)
     }
 
     private func upsert(from advertisement: BikeAdvertisement.Result, name: String,
@@ -218,15 +236,14 @@ extension BikeLock: CBCentralManagerDelegate {
     }
 
     nonisolated func centralManager(_ central: CBCentralManager, didConnect peripheral: CBPeripheral) {
-        peripheral.discoverServices([
-            CBUUID(string: BleProtocol.writeCharacteristic),
-            CBUUID(string: BleProtocol.writeCharacteristicB)
-        ])
+        // FEE0/FDE0 是特征而不是服务；先发现全部服务，再逐项匹配特征 UUID。
+        peripheral.discoverServices(nil)
     }
 
     nonisolated func centralManager(_ central: CBCentralManager, didFailToConnect peripheral: CBPeripheral,
                                     error: Error?) {
         Task { @MainActor in
+            self.connectAttempt = nil
             self.connectContinuation?.resume(returning: false)
             self.connectContinuation = nil
         }
@@ -237,7 +254,10 @@ extension BikeLock: CBCentralManagerDelegate {
         Task { @MainActor in
             self.connectedBikeNo = ""
             self.writeCharacteristic = nil
-            self.notifyCharacteristics = []
+            self.notifyReady = false
+            self.connectAttempt = nil
+            self.connectContinuation?.resume(returning: false)
+            self.connectContinuation = nil
         }
     }
 }
@@ -260,24 +280,29 @@ extension BikeLock: CBPeripheralDelegate {
             case BleProtocol.writeCharacteristic, BleProtocol.writeCharacteristicB:
                 let hasWrite = characteristic.properties.contains(.write)
                     || characteristic.properties.contains(.writeWithoutResponse)
-                if hasWrite { Task { @MainActor in self.writeCharacteristic = characteristic } }
+                if hasWrite {
+                    Task { @MainActor in
+                        // 与 Android 一致：优先 FEE0，找不到才使用 FDE0。
+                        if uuid == BleProtocol.writeCharacteristic || self.writeCharacteristic == nil {
+                            self.writeCharacteristic = characteristic
+                        }
+                    }
+                }
             case BleProtocol.notifyCharacteristic, BleProtocol.notifyCharacteristicB:
                 peripheral.setNotifyValue(true, for: characteristic)
-                Task { @MainActor in self.notifyCharacteristics.append(characteristic) }
             default:
                 break
             }
         }
+        Task { @MainActor in self.finishConnectionIfPossible(peripheral) }
+    }
+
+    nonisolated func peripheral(_ peripheral: CBPeripheral,
+                                didUpdateNotificationStateFor characteristic: CBCharacteristic,
+                                error: Error?) {
         Task { @MainActor in
-            // 写特征与通知订阅都就绪后再放行连接
-            if self.writeCharacteristic != nil, !self.notifyCharacteristics.isEmpty {
-                self.connectedBikeNo = self.devices.first(where: {
-                    $0.id == peripheral.identifier
-                })?.bikeNo ?? ""
-                self.connectContinuation?.resume(returning: true)
-                self.connectContinuation = nil
-                self.stopScan()
-            }
+            if error == nil, characteristic.isNotifying { self.notifyReady = true }
+            self.finishConnectionIfPossible(peripheral)
         }
     }
 

@@ -79,9 +79,11 @@ final class ScanController: NSObject, ObservableObject {
         }
     }
 
-    private func handle(codes: [VNBarcodeObservation], imageSize: CGSize) {
-        guard let code = codes.first(where: { $0.symbology == .qr })?.payloadStringValue,
+    private func handle(codes: [VNBarcodeObservation]) {
+        guard running, let code = codes.first(where: { $0.symbology == .qr })?.payloadStringValue,
               !code.isEmpty else { return }
+        // 一帧识别成功就关闭回调闸门，避免连续帧触发多次开锁。
+        running = false
         lastCode = code
         onCode?(code)
     }
@@ -102,10 +104,8 @@ extension ScanController: AVCaptureVideoDataOutputSampleBufferDelegate {
         do {
             try handler.perform([request])
             guard let observations = request.results, !observations.isEmpty else { return }
-            let size = CGSize(width: CVPixelBufferGetWidth(pixelBuffer),
-                              height: CVPixelBufferGetHeight(pixelBuffer))
             Task { @MainActor in
-                self.handle(codes: observations, imageSize: size)
+                self.handle(codes: observations)
             }
         } catch {
             // 单帧识别失败直接跳过，下一帧继续

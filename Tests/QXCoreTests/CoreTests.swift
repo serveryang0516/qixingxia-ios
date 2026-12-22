@@ -109,4 +109,22 @@ final class CoreTests: XCTestCase {
         XCTAssertEqual(MeituanApi.isTokenAccepted("HTTP401 {}"), false)
         XCTAssertEqual(MeituanApi.candidates(cookie: "token=abcdefghijklmnopqrstuvwxyz;isid=1234567890123456789012").count, 2)
     }
+
+    func testBikeSessionFormat() {
+        let first = MeituanApi.newBikeSession()
+        let second = MeituanApi.newBikeSession()
+        XCTAssertEqual(first.count, 26)
+        XCTAssertNotEqual(first, second)
+        XCTAssertNotNil(first.range(
+            of: "^[0-9a-f]{11}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}$",
+            options: .regularExpression
+        ))
+    }
+
+    func testOrderIdRequiresServerConfirmation() {
+        XCTAssertEqual(MeituanApi.orderId(from: "HTTP200 {\"code\":0,\"orderId\":\"123456\"}"), "123456")
+        XCTAssertEqual(MeituanApi.orderId(from: "HTTP200 {\"code\":0,\"orderId\":987654}"), "987654")
+        XCTAssertEqual(MeituanApi.orderId(from: "HTTP200 {\"code\":0,\"orderId\":null}"), "")
+        XCTAssertEqual(MeituanApi.orderId(from: "HTTP200 {\"code\":0}"), "")
+    }
 }

@@ -37,6 +37,11 @@ final class AppModel: ObservableObject {
         bleMap = BleMapStore(directory: support)
         bleMap.warm()
         meituanToken = Settings.string("meituan_token", "")
+        bikeSession = Settings.string("bike_session")
+        if bikeSession.isEmpty {
+            bikeSession = MeituanApi.newBikeSession()
+            Settings.set("bike_session", bikeSession)
+        }
     }
 
     // MARK: - 启动
@@ -116,57 +121,172 @@ final class AppModel: ObservableObject {
 
     // MARK: - 开锁
 
-    /// 扫码开锁：先连车锁，再取服务端下发的 btCommand 写入
-    func unlock(bikeNo: String) async {
+    /// 扫码开锁：只读校验可重试，command 只发一次，最终必须拿到服务端订单号。
+    func unlock(bikeNo rawBikeNo: String) async {
+        let bikeNo = rawBikeNo.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard account.hasLocalAccount else {
+            statusText = "请先登录并激活骑行侠账号"
+            return
+        }
         guard !meituanToken.isEmpty else {
             statusText = "请先登录美团账号"
+            return
+        }
+        guard bikeNo.count == 10, bikeNo.allSatisfy({ $0.isNumber }) else {
+            statusText = "车牌号无效，请重新扫码"
+            return
+        }
+        guard currentOrderId.isEmpty else {
+            statusText = "当前有进行中的订单，请先还车"
             return
         }
         guard let point = location.coordinate else {
             statusText = "等待定位"
             return
         }
+        guard !busy else { return }
         busy = true
         defer { busy = false }
-        statusText = "正在连接车锁"
 
-        let connected = await lock.connect(bikeNo: bikeNo)
-        if !connected {
-            statusText = "未找到车锁，请靠近车辆重试"
+        // 与 Android 一致：每次开锁生成新会话，后续还车继续使用。
+        bikeSession = MeituanApi.newBikeSession()
+        Settings.set("bike_session", bikeSession)
+        let lat = String(format: "%.7f", point.latitude)
+        let lng = String(format: "%.7f", point.longitude)
+
+        statusText = "正在校验车辆"
+        var check = await api.unlockCheckScan(token: meituanToken, bike: bikeNo, lat: lat, lng: lng,
+                                              bikeSession: bikeSession, uuid: uuid)
+        if check.hasPrefix("ERR") {
+            try? await Task.sleep(nanoseconds: 500_000_000)
+            check = await api.unlockCheckScan(token: meituanToken, bike: bikeNo, lat: lat, lng: lng,
+                                              bikeSession: bikeSession, uuid: uuid)
+        }
+        guard MeituanApi.isTokenValidResponse(check) else {
+            statusText = Self.actionError(check, fallback: "车辆校验未通过")
             return
         }
-        lock.clearFrames()
 
-        let lat = String(format: "%.6f", point.latitude)
-        let lng = String(format: "%.6f", point.longitude)
+        var responseBike = JsonScan.findField(check, "bikeNo")
+        if responseBike.count != 10 { responseBike = JsonScan.findField(check, "bikeId") }
+        if responseBike.count == 10, responseBike != bikeNo {
+            statusText = "车辆校验不一致，已停止开锁"
+            return
+        }
+
         let requestId = UUID().uuidString
-        let check = await api.unlockCheckScan(token: meituanToken, bike: bikeNo, lat: lat, lng: lng,
-                                              bikeSession: bikeSession, uuid: uuid)
-        if let orderId = MeituanApi.isTokenAccepted(check) ? JsonScan.findField(check, "orderId").nilIfEmpty : nil {
-            currentOrderId = orderId
-        }
-        if let command = JsonScan.findField(check, "btCommand").nilIfEmpty
-            ?? JsonScan.findField(check, "btData").nilIfEmpty {
-            statusText = "正在开锁"
-            if await lock.write(command: command) {
-                statusText = "开锁指令已发送"
-            } else {
-                statusText = "开锁指令发送失败"
-            }
+        statusText = "正在下发开锁指令"
+        let command = await api.unlockCommand(token: meituanToken, bike: bikeNo, lat: lat, lng: lng,
+                                              bikeSession: bikeSession, uuid: uuid, requestId: requestId)
+        guard MeituanApi.isTokenValidResponse(command) else {
+            statusText = Self.actionError(command, fallback: "开锁指令未受理")
+            return
         }
 
-        let query = await api.unlockQuery(token: meituanToken, bike: bikeNo, lat: lat, lng: lng,
-                                          bikeSession: bikeSession, uuid: uuid,
-                                          requestId: requestId, orderId: currentOrderId)
-        if MeituanApi.isTokenAccepted(query) {
-            currentBikeNo = bikeNo
-            currentBikeId = bikeNo
-            startRideTimer()
-            statusText = "开锁成功"
-        } else {
-            statusText = "开锁未确认：" + (JsonScan.findField(query, "msg").nilIfEmpty ?? "请重试")
+        pricing = MeituanApi.parsePricing(command)
+        currentOrderId = MeituanApi.orderId(from: command)
+        if currentOrderId.isEmpty { currentOrderId = MeituanApi.orderId(from: check) }
+        currentBikeNo = bikeNo
+        currentBikeId = bikeNo
+        statusText = "开锁指令已受理，正在确认订单"
+
+        var btCommand = JsonScan.findField(check, "btCommand")
+        if btCommand.count <= 10 || btCommand == "null" {
+            btCommand = JsonScan.findField(command, "btCommand")
         }
-        bleMap.putObserved(bikeNo: bikeNo, mac: "")
+        var mac = JsonScan.findField(check, "macAddress")
+        if mac.isEmpty || mac == "null" { mac = JsonScan.findField(check, "btMacAddress") }
+        if mac.isEmpty || mac == "null" { mac = JsonScan.findField(command, "macAddress") }
+        if mac == "null" { mac = "" }
+        if !mac.isEmpty { bleMap.put(bikeNo: bikeNo, mac: mac) }
+        if btCommand.count > 10, btCommand != "null" {
+            await sendUnlockFrame(btCommand, bikeNo: bikeNo, mac: mac)
+        }
+
+        let interval = min(5, max(1, Int(JsonScan.findField(command, "interval")) ?? 2))
+        let timeout = min(90, max(15, Int(JsonScan.findField(command, "timeout")) ?? 30))
+        let deadline = Date().addingTimeInterval(TimeInterval(timeout))
+        var attempt = 0
+        while Date() < deadline {
+            if attempt > 0 {
+                try? await Task.sleep(nanoseconds: UInt64(interval) * 1_000_000_000)
+            }
+            let query = await api.unlockQuery(token: meituanToken, bike: bikeNo, lat: lat, lng: lng,
+                                              bikeSession: bikeSession, uuid: uuid,
+                                              requestId: requestId, orderId: currentOrderId)
+            let confirmedOrder = MeituanApi.orderId(from: query)
+            if !confirmedOrder.isEmpty {
+                currentOrderId = confirmedOrder
+                startRideTimer()
+                statusText = "开锁成功"
+                await refreshFences()
+                return
+            }
+            if JsonScan.findCode(query) == "250" {
+                statusText = "美团登录已失效，请重新登录"
+                return
+            }
+            attempt += 1
+        }
+
+        // command 已返回订单号时先进入待确认骑行态，避免诱导用户重复下单。
+        if !currentOrderId.isEmpty { startRideTimer() }
+        statusText = "开锁结果待确认，请勿重复操作"
+    }
+
+    private func sendUnlockFrame(_ command: String, bikeNo: String, mac: String) async {
+        guard lock.bluetoothReady else {
+            statusText = "蓝牙未开启，继续远程确认开锁"
+            return
+        }
+        statusText = "正在连接车锁蓝牙"
+        guard await lock.connect(bikeNo: bikeNo, timeout: 4) else {
+            statusText = "未连上车锁，继续远程确认开锁"
+            return
+        }
+        bleMap.putObserved(bikeNo: bikeNo, mac: mac)
+        lock.clearFrames()
+        guard await lock.write(command: command) else {
+            statusText = "蓝牙写入失败，继续远程确认开锁"
+            return
+        }
+        _ = await api.btUpload(token: meituanToken, bikeId: bikeNo, orderId: currentOrderId,
+                               type: "2", success: true, responseInfo: "0", btData: command,
+                               bikeSession: bikeSession, uuid: uuid)
+
+        let frameDeadline = Date().addingTimeInterval(4.5)
+        while lock.joinedFrames.isEmpty, Date() < frameDeadline {
+            try? await Task.sleep(nanoseconds: 150_000_000)
+        }
+        let frames = lock.joinedFrames
+        if !frames.isEmpty {
+            _ = await api.btUpload(token: meituanToken, bikeId: bikeNo, orderId: currentOrderId,
+                                   type: "1", success: true, responseInfo: "0", btData: frames,
+                                   bikeSession: bikeSession, uuid: uuid)
+        }
+        statusText = "蓝牙指令已写入，正在确认订单"
+    }
+
+    private static func actionError(_ raw: String, fallback: String) -> String {
+        let code = JsonScan.findCode(raw)
+        let known = [
+            "103008": "车牌号无效，请核对后重新扫码",
+            "663": "该车为故障车，请换一辆",
+            "679": "扫码已失效，请重新扫码",
+            "250": "美团登录已失效，请重新登录",
+            "500": "有未结束的订单，请先处理上一辆",
+            "102504": "车辆处于临停状态，请先恢复骑行",
+            "505": "车仍在你名下（骑行/临停中）",
+            "627": "车辆骑行中，无需开锁"
+        ]
+        if let message = known[code] { return message }
+        let serverMessage = JsonScan.findField(raw, "message").nilIfEmpty
+            ?? JsonScan.findField(raw, "msg").nilIfEmpty
+        if let message = serverMessage, message != "OK", message != "null" {
+            return code.isEmpty ? message : "\(message)（code=\(code)）"
+        }
+        if raw.hasPrefix("ERR") { return "网络请求失败，请稍后重试" }
+        return code.isEmpty ? fallback : "\(fallback)（code=\(code)）"
     }
 
     // MARK: - 还车
