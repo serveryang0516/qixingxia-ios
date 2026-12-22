@@ -1,0 +1,81 @@
+import Foundation
+
+public struct HttpRequest {
+    public var method: String
+    public var url: URL
+    public var headers: [String: String]
+    public var body: Data
+    public var timeout: TimeInterval
+
+    public init(method: String, url: URL, headers: [String: String], body: Data, timeout: TimeInterval) {
+        self.method = method
+        self.url = url
+        self.headers = headers
+        self.body = body
+        self.timeout = timeout
+    }
+}
+
+public struct HttpResponse {
+    public var statusCode: Int
+    public var body: String
+    public var headers: [String: String]
+    /// 与 Android 端 Api 的返回格式保持一致：`HTTP200 {json}`
+    public var raw: String { "HTTP\(statusCode) \(body)" }
+
+    public init(statusCode: Int, body: String, headers: [String: String] = [:]) {
+        self.statusCode = statusCode
+        self.body = body
+        self.headers = headers
+    }
+}
+
+public protocol HttpTransport: AnyObject {
+    func send(_ request: HttpRequest) async throws -> HttpResponse
+}
+
+#if canImport(FoundationNetworking)
+import FoundationNetworking
+#endif
+
+/// 默认实现。Android 端用 HttpURLConnection + keep-alive，这里用 URLSession 单例复用连接。
+public final class URLSessionTransport: HttpTransport {
+
+    private let session: URLSession
+
+    public init() {
+        let config = URLSessionConfiguration.default
+        config.httpShouldUsePipelining = false
+        config.requestCachePolicy = .reloadIgnoringLocalCacheData
+        config.httpMaximumConnectionsPerHost = 4
+        config.timeoutIntervalForRequest = 8
+        session = URLSession(configuration: config)
+    }
+
+    public func send(_ request: HttpRequest) async throws -> HttpResponse {
+        var urlRequest = URLRequest(url: request.url)
+        urlRequest.httpMethod = request.method
+        urlRequest.timeoutInterval = request.timeout
+        urlRequest.cachePolicy = .reloadIgnoringLocalCacheData
+        for (key, value) in request.headers {
+            urlRequest.setValue(value, forHTTPHeaderField: key)
+        }
+        if !request.body.isEmpty {
+            urlRequest.httpBody = request.body
+        }
+
+        let (data, response) = try await session.data(for: urlRequest)
+        let http = response as? HTTPURLResponse
+        var headers: [String: String] = [:]
+        for (key, value) in http?.allHeaderFields ?? [:] {
+            if let name = key as? String, let text = value as? String {
+                headers[name] = text
+            }
+        }
+        return HttpResponse(
+            statusCode: http?.statusCode ?? 0,
+            body: String(data: data, encoding: .utf8) ?? "",
+            headers: headers
+        )
+    }
+}

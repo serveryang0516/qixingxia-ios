@@ -1,0 +1,331 @@
+<!DOCTYPE html>
+<html>
+<head>
+<meta charset="utf-8"/>
+<meta name="viewport" content="width=device-width,initial-scale=1.0,maximum-scale=1.0,user-scalable=no"/>
+<link rel="stylesheet" href="leaflet.css"/>
+<script src="leaflet.js"></script>
+<style>
+  html,body,#map{margin:0;padding:0;width:100%;height:100%;background:#EDEFF2;}
+  .leaflet-control-attribution{font-size:9px;opacity:.5;}
+  .bike-icon{width:34px;height:34px;}
+  .me-dot{width:20px;height:20px;border-radius:50%;background:#2E7CF6;
+          border:3px solid #fff;box-shadow:0 0 0 8px rgba(46,124,246,.16),0 2px 8px rgba(0,0,0,.2);}
+  .map-tip{position:absolute;top:12px;left:50%;transform:translateX(-50%);
+           background:rgba(31,33,41,.82);color:#fff;font-size:12px;
+           padding:6px 14px;border-radius:14px;z-index:999;display:none;}
+  .map-tip.show{display:block;}
+  .bike-label{font-size:10px;color:#666;background:#fff;border-radius:6px;
+              padding:1px 4px;box-shadow:0 1px 3px rgba(0,0,0,.15);white-space:nowrap;}
+</style>
+</head>
+<body>
+<div id="map"></div><div id="tip" class="map-tip"></div>
+<script>
+var map = L.map('map',{zoomControl:false,attributionControl:true}).setView([39.5072,121.3251],15);
+L.tileLayer('https://webrd0{s}.is.autonavi.com/appmaptile?lang=zh_cn&size=1&scale=1&style=7&x={x}&y={y}&z={z}',{
+  subdomains:'1234',
+  tileSize:256,
+  maxZoom:19,
+  minZoom:3
+}).addTo(map);
+
+var meMarker=null, bikeLayer=L.layerGroup().addTo(map);
+
+function wgs2gcj(lat,lng){
+  var a=6378245.0, ee=0.00669342162296594323;
+  function tlat(x,y){
+    var r=-100+2*x+3*y+0.2*y*y+0.1*x*y+0.2*Math.sqrt(Math.abs(x));
+    r+=(20*Math.sin(6*x*Math.PI)+20*Math.sin(2*x*Math.PI))*2/3;
+    r+=(20*Math.sin(y*Math.PI)+40*Math.sin(y/3*Math.PI))*2/3;
+    r+=(160*Math.sin(y/12*Math.PI)+320*Math.sin(y*Math.PI/30))*2/3;
+    return r;
+  }
+  function tlng(x,y){
+    var r=300+x+2*y+0.1*x*x+0.1*x*y+0.1*Math.sqrt(Math.abs(x));
+    r+=(20*Math.sin(6*x*Math.PI)+20*Math.sin(2*x*Math.PI))*2/3;
+    r+=(20*Math.sin(x*Math.PI)+40*Math.sin(x/3*Math.PI))*2/3;
+    r+=(150*Math.sin(x/12*Math.PI)+300*Math.sin(x/30*Math.PI))*2/3;
+    return r;
+  }
+  var dlat=tlat(lng-105,lat-35), dlng=tlng(lng-105,lat-35);
+  var rad=lat/180*Math.PI, magic=Math.sin(rad); magic=1-ee*magic*magic;
+  var sm=Math.sqrt(magic);
+  dlat=(dlat*180)/((a*(1-ee))/(magic*sm)*Math.PI);
+  dlng=(dlng*180)/(a/sm*Math.cos(rad)*Math.PI);
+  return [lat+dlat, lng+dlng];
+}
+
+window.setMe=function(lat,lng){
+  var p=wgs2gcj(lat,lng);
+  if(meMarker) map.removeLayer(meMarker);
+  meMarker=L.marker(p,{icon:L.divIcon({className:'',html:'<div class="me-dot"></div>',
+    iconSize:[18,18],iconAnchor:[9,9]})}).addTo(map);
+  map.setView(p,15);
+};
+window.MAP_READY=false;
+function _b64utf8(b64){
+  var bin=atob(b64);
+  var bytes=new Uint8Array(bin.length);
+  for(var i=0;i<bin.length;i++) bytes[i]=bin.charCodeAt(i);
+  if(window.TextDecoder) return new TextDecoder('utf-8').decode(bytes);
+  var out=''; for(var j=0;j<bytes.length;j++) out+=String.fromCharCode(bytes[j]);
+  return decodeURIComponent(escape(out));
+}
+window._PROBE="A_init";
+window._lastVer=-1;
+var fenceLayer=L.layerGroup().addTo(map);
+window.setFences=function(json){
+  try{
+    var o=JSON.parse(json);
+    var arr=(o.data&&o.data.uiData&&o.data.uiData.fenceData)||[];
+    fenceLayer.clearLayers();
+    var n102=0,n103=0;
+    for(var i=0;i<arr.length;i++){
+      var f=arr[i];
+      var ft=f.fenceType;
+      var gj=f.geoJson||'';
+      var pts=[];
+      var segs=gj.split(';');
+      for(var j=0;j<segs.length;j++){
+        var p2=segs[j].split(',');
+        if(p2.length===2){
+          var x=parseFloat(p2[0]), y=parseFloat(p2[1]);
+          if(!isNaN(x)&&!isNaN(y)) pts.push([y,x]);
+        }
+      }
+      if(pts.length<3) continue;
+      if(ft==='103'){
+        L.polygon(pts,{color:'#0A84FF',weight:2.5,fill:false,
+                       dashArray:'8,6',opacity:0.85}).addTo(fenceLayer);
+        n103++;
+      } else if(ft==='102'){
+        // P 点区域：蓝色实线边框 + 浅蓝填充
+        L.polygon(pts,{color:'#0A84FF',weight:2.5,
+                       fillColor:'#0A84FF',fillOpacity:0.18}).addTo(fenceLayer);
+        // 顶点标记（看清形状）
+        for(var vi=0;vi<pts.length;vi++){
+          L.circleMarker(pts[vi],{radius:2,color:'#0A84FF',fillColor:'#fff',
+                                  fillOpacity:1,weight:1.5}).addTo(fenceLayer);
+        }
+        var cp=pts.reduce(function(a,b){return [a[0]+b[0],a[1]+b[1]];},[0,0]);
+        var c=[cp[0]/pts.length, cp[1]/pts.length];
+        // 估算长宽（米）
+        var minLat=1e9,maxLat=-1e9,minLng=1e9,maxLng=-1e9;
+        for(var qi=0;qi<pts.length;qi++){
+          if(pts[qi][0]<minLat)minLat=pts[qi][0];
+          if(pts[qi][0]>maxLat)maxLat=pts[qi][0];
+          if(pts[qi][1]<minLng)minLng=pts[qi][1];
+          if(pts[qi][1]>maxLng)maxLng=pts[qi][1];
+        }
+        var hM=Math.round((maxLat-minLat)*111000);
+        var wM=Math.round((maxLng-minLng)*111000*Math.cos(c[0]*Math.PI/180));
+        L.marker(c,{icon:L.divIcon({className:'',html:
+          '<div style="text-align:center;pointer-events:none">'
+          +'<div style="width:26px;height:26px;border-radius:7px;background:#0A84FF;'
+          +'color:#fff;font-size:15px;font-weight:700;line-height:26px;text-align:center;'
+          +'border:2.5px solid #fff;box-shadow:0 2px 8px rgba(10,132,255,.5);margin:0 auto">P</div>'
+          +'<div style="background:#0A84FF;color:#fff;font-size:9px;border-radius:4px;'
+          +'padding:1px 3px;margin-top:1px;white-space:nowrap">'+wM+'×'+hM+'m</div>'
+          +'</div>',
+          iconSize:[60,48],iconAnchor:[30,13]})}).addTo(fenceLayer);
+        n102++;
+      }
+    }
+    console.log('FENCES drawn P='+n102+' region='+n103);
+  }catch(e){
+    console.log('setFences ERROR: '+e);
+  }
+};
+window.startPolling=function(){
+  setInterval(function(){
+    try{
+      if(!window.AndroidBike || !AndroidBike.getBikesVer) return;
+      var ver = AndroidBike.getBikesVer();
+      if(ver===undefined || ver===null) return;
+      if(ver==window._lastVer) return;
+      window._lastVer = ver;
+      var json = AndroidBike.getBikesJson();
+      window._PROBE = "C_poll"+ver;
+      console.log('POLL ver='+ver+' len='+(json?json.length:0));
+      window.setBikes(json);
+      try{
+        if(AndroidBike.getFencesVer){
+          var fv=AndroidBike.getFencesVer();
+          if(fv!=window._lastFv){
+            window._lastFv=fv;
+            var fj=AndroidBike.getFencesJson();
+            if(fj && fj.length>10) window.setFences(fj);
+          }
+        }
+      }catch(e){}
+    }catch(e){
+      console.log('POLL ERROR: '+e);
+    }
+  }, 600);
+};
+window._PROBE="A_init";
+window._PULL_COUNT=0;
+window.pullBikes=function(){
+  window._PULL_COUNT++;
+  window._PROBE="C_enter"+window._PULL_COUNT;
+  console.log('PULL#enter count='+window._PULL_COUNT);
+  try{
+    if(!window.AndroidBike || !AndroidBike.getBikesJson){
+      console.log('pullBikes: no bridge');
+      return;
+    }
+    var json = AndroidBike.getBikesJson();
+    console.log('pullBikes got len='+(json?json.length:0));
+    window.setBikes(json);
+  }catch(e){
+    console.log('pullBikes ERROR: '+e);
+  }
+};
+window.setBikesB64=function(b64){
+  try{
+    var json=_b64utf8(b64);
+    console.log('B64 decoded len='+json.length+' head='+json.substring(0,60));
+    window.setBikes(json);
+  }catch(e){
+    console.log('setBikesB64 ERROR: '+e);
+    if(window.AndroidBike && AndroidBike.onMapInfo) { try{AndroidBike.onMapInfo(-1);}catch(x){} }
+  }
+};
+window.setBikes=function(json){
+  try{
+    bikeLayer.clearLayers();
+    var arr=[];
+    try{
+      var o=JSON.parse(json);
+      if(o && o.bike) arr=o.bike;
+      else if(Array.isArray(o)) arr=o;
+      else arr=[];
+      console.log('parsed: keys='+(o?Object.keys(o).join(','):'null')+' bikes='+arr.length);
+    }catch(e){
+      console.log('JSON parse ERROR: '+e);
+      return;
+    }
+    window._LAST_BIKES=arr.length;
+    var tipEl=document.getElementById('tip');
+    if(arr.length===0){
+      if(tipEl){ tipEl.textContent='附近 500m 内暂无车辆'; tipEl.className='map-tip show';
+        setTimeout(function(){tipEl.className='map-tip';},2500); }
+      window._PROBE='D_empty';
+      console.log('DRAW empty');
+      if(window.AndroidBike&&AndroidBike.onMapInfo){ try{AndroidBike.onMapInfo(0);}catch(e){} }
+      return;
+    }
+    if(tipEl){ tipEl.textContent='附近 '+arr.length+' 辆车'; tipEl.className='map-tip show';
+      setTimeout(function(){tipEl.className='map-tip';},2500); }
+    var drawn=0,skip=0,errCount=0,errMsg='';
+    console.log('DRAW start arr='+arr.length);
+    // 聚合：同一网格内的车合并成一个数字气泡
+    var GRID=0.0006;   // 约 66 米
+    var groups={};
+    for(var i=0;i<arr.length;i++){
+      var b=arr[i];
+      var lat=b.distY, lng=b.distX;
+      if(lat===undefined||lng===undefined||lat===null||lng===null){
+        skip++;
+        if(i===0) console.log('bike[0] keys='+Object.keys(b).join(','));
+        continue;
+      }
+      var key=Math.round(lat/GRID)+'_'+Math.round(lng/GRID);
+      if(!groups[key]) groups[key]={lat:lat,lng:lng,list:[]};
+      groups[key].list.push(b);
+    }
+    console.log('DRAW groups='+Object.keys(groups).length+' from '+arr.length);
+    var _pts=[];
+    for(var _k in groups){ var _g=groups[_k]; _pts.push(wgs2gcj(_g.lat,_g.lng)); }
+    try{
+      for(var k in groups){
+        var g=groups[k];
+        var n=g.list.length;
+        try{
+          var p=wgs2gcj(g.lat,g.lng);
+          var pct='';
+          if(n===1){
+            var bi=g.list[0].batteryInfo;
+            if(bi && bi.batteryPowerPercentage!==undefined) pct=bi.batteryPowerPercentage+'%';
+          }
+          var inner;
+          if(n===1){
+            inner='<div style="width:36px;height:36px;border-radius:12px;background:#FFD100;'
+              +'border:2.5px solid #fff;box-shadow:0 3px 10px rgba(0,0,0,.25);'
+              +'display:flex;align-items:center;justify-content:center;'
+              +'font-size:19px">🚲</div>'
+              +(pct?'<div style="font-size:9px;color:#1F2129;background:#FFD100;'
+              +'border-radius:5px;padding:0 3px;margin:2px auto 0;width:fit-content;'
+              +'font-weight:600">'+pct+'</div>':'');
+          }else{
+            inner='<div style="width:38px;height:38px;border-radius:19px;background:#FFD100;'
+              +'border:2.5px solid #fff;box-shadow:0 3px 10px rgba(0,0,0,.25);'
+              +'display:flex;align-items:center;justify-content:center;'
+              +'font-size:15px;font-weight:700;color:#1F2129">'+n+'</div>';
+          }
+          var html='<div style="text-align:center;cursor:pointer">'+inner+'</div>';
+          var m=L.marker(p,{icon:L.divIcon({className:'',html:html,iconSize:[42,56],iconAnchor:[21,42]})});
+          m.on('click',(function(gg){
+            return function(){
+              if(window.AndroidBike){
+                var d=gg.list[0];
+                AndroidBike.onBikeClick(d.distId||'', '共'+gg.list.length+'辆', d.distance||'');
+              }
+            };
+          })(g));
+          bikeLayer.addLayer(m);
+          drawn++;
+        }catch(inner2){
+          errCount++; if(!errMsg) errMsg=String(inner2);
+        }
+      }
+    }catch(e){ errCount++; errMsg=String(e); }
+    try{
+      if(_pts.length>1 && meMarker){
+        var latlngs=_pts.concat([meMarker.getLatLng()]);
+        map.fitBounds(L.latLngBounds(latlngs).pad(0.25), {maxZoom:16});
+        console.log('FIT bounds applied, pts='+_pts.length);
+      } else if(_pts.length>0 && meMarker){
+        map.setView(meMarker.getLatLng(), 15);
+      }
+    }catch(e){ console.log('FIT error: '+e); }
+    window._PROBE='D_drawn'+drawn;
+    console.log('DRAW end drawn='+drawn+' skip='+skip+' err='+errCount+(errMsg?' msg='+errMsg:''));
+    if(window.AndroidBike&&AndroidBike.onMapInfo){ try{AndroidBike.onMapInfo(drawn);}catch(e){} }
+  }catch(outer){
+    console.log('setBikes OUTER ERROR: '+outer);
+  }
+};
+var _stdLayer=null,_satLayer=null,_satOn=false;
+window.toggleLayer=function(){
+  try{
+    if(!_satLayer){
+      _satLayer=L.tileLayer('https://webst0{s}.is.autonavi.com/appmaptile?style=6&x={x}&y={y}&z={z}',{
+        subdomains:'1234', maxZoom:19
+      });
+    }
+    if(_satOn){
+      map.removeLayer(_satLayer);
+      map.eachLayer(function(l){ if(l._url && l._url.indexOf('appmaptile')>=0 && l._url.indexOf('style=6')>=0) map.removeLayer(l); });
+      if(_stdLayer) _stdLayer.addTo(map);
+      _satOn=false;
+      console.log('layer: standard');
+    }else{
+      map.eachLayer(function(l){ if(l._url && l._url.indexOf('webrd')>=0) map.removeLayer(l); });
+      _satLayer.addTo(map);
+      _satOn=true;
+      console.log('layer: satellite');
+    }
+  }catch(e){ console.log('toggleLayer ERROR: '+e); }
+};
+window.MAP_READY=true;
+console.log('map ready probe='+window._PROBE);
+window.startPolling();
+window.moveTo=function(lat,lng){
+  var p=wgs2gcj(lat,lng);
+  map.setView(p,15);
+};
+</script>
+</body>
+</html>

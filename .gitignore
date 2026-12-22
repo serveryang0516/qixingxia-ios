@@ -1,0 +1,18 @@
+# Xcode / SwiftPM 产物
+.build/
+build/
+DerivedData/
+*.xcuserstate
+xcuserdata/
+*.xcworkspace/xcuserdata/
+QiXingXia.xcodeproj/
+
+# 打包产物
+*.ipa
+*.dSYM
+out/
+
+# 系统与编辑器
+.DS_Store
+__pycache__/
+*.swp

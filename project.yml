@@ -1,0 +1,35 @@
+name: QiXingXia
+options:
+  bundleIdPrefix: com.meituan
+  deploymentTarget:
+    iOS: "15.0"
+  createIntermediateGroups: true
+
+settings:
+  base:
+    MARKETING_VERSION: "6.60"
+    CURRENT_PROJECT_VERSION: "271"
+    SWIFT_VERSION: "5.9"
+    DEVELOPMENT_TEAM: ""
+    CODE_SIGN_STYLE: Automatic
+
+targets:
+  QiXingXia:
+    type: application
+    platform: iOS
+    sources:
+      - path: iOS/QXApp
+      - path: iOS/Resources
+      - path: Sources/QXCore
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: com.meituan.biketool
+        PRODUCT_NAME: QiXingXia
+        INFOPLIST_FILE: iOS/QiXingXia-Info.plist
+        TARGETED_DEVICE_FAMILY: "1"
+        GENERATE_INFOPLIST_FILE: NO
+        ENABLE_BITCODE: NO
+        # 手写 Info.plist 里的本地化与权限文案需要随包，禁止自动合并生成的键
+        SWIFT_EMIT_LOC_STRINGS: NO
+    info:
+      path: iOS/QiXingXia-Info.plist

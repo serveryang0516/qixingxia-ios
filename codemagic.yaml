@@ -1,0 +1,30 @@
+# Codemagic 备用方案：注册后连 GitHub 仓库即可构建，免费额度 500 分钟/月。
+# 与 GitHub Actions 二选一，作用相同：在云端 macOS 上跑 Xcode，产出未签名 IPA。
+workflows:
+  ios-unsigned:
+    name: iOS 未签名 IPA
+    instance_type: mac_mini_m2
+    max_build_duration: 40
+    environment:
+      xcode: latest
+      vars:
+        XCODE_PROJECT: "QiXingXia.xcodeproj"
+        XCODE_SCHEME: "QiXingXia"
+    scripts:
+      - name: 安装 XcodeGen
+        script: brew install xcodegen
+      - name: 生成工程
+        script: xcodegen generate
+      - name: 编译
+        script: |
+          xcodebuild -project "$XCODE_PROJECT" -scheme "$XCODE_SCHEME" \
+            -configuration Release -sdk iphoneos -derivedDataPath build \
+            CODE_SIGNING_ALLOWED=NO CODE_SIGNING_REQUIRED=NO \
+            CODE_SIGN_IDENTITY="" CODE_SIGN_ENTITLEMENTS="" ARCHS=arm64 build
+      - name: 打包
+        script: |
+          mkdir -p out/Payload
+          cp -R build/Build/Products/Release-iphoneos/QiXingXia.app out/Payload/
+          cd out && zip -qry QiXingXia-unsigned.ipa Payload
+    artifacts:
+      - out/QiXingXia-unsigned.ipa
