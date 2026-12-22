@@ -686,6 +686,99 @@ public final class MeituanApi {
         return value == "null" ? "" : value
     }
 
+    /// 只有业务 code=0 的订单快照才能改变本地状态，鉴权/限流错误不能当成「无订单」。
+    public static func isRideStateSuccess(_ raw: String?) -> Bool {
+        guard let text = raw, !text.hasPrefix("ERR") else { return false }
+        return JsonScan.findCode(text) == "0"
+    }
+
+    /// 订单状态 → 骑行快照；无活跃订单时 orderId 为空。
+    public static func parseRideState(_ raw: String?, now: Int64 = Int64(Date().timeIntervalSince1970 * 1000)) -> RideState {
+        var state = RideState()
+        guard isRideStateSuccess(raw) else { return state }
+        state.orderId = orderId(from: raw)
+        if state.orderId.isEmpty { return state }
+        state.bikeId = JsonScan.findField(raw, "bikeId")
+        if state.bikeId == "null" { state.bikeId = "" }
+        state.bikeNo = bikeNo(from: raw)
+        state.startedAt = Double(rideStartMillis(raw, now: now))
+        return state
+    }
+
+    /// 从订单状态里挖车牌：外部开锁时本地没有记录，只能从响应里取。
+    public static func bikeNo(from raw: String?) -> String {
+        let keys = ["bikeNo", "bikeNumber", "bikeNoStr", "bikePlate", "plateNo",
+                    "plateNumber", "bikeCode", "bikeSn", "sn"]
+        for key in keys {
+            let value = JsonScan.findField(raw, key)
+            if value.count == 10, value.allSatisfy({ $0.isNumber }) { return value }
+        }
+        let distId = JsonScan.findField(raw, "distId")
+        if distId.count == 11 {
+            let decoded = DistIdDecoder.decode(distId)
+            if !decoded.isEmpty { return decoded }
+        }
+        return ""
+    }
+
+    /// 订单开始时间（毫秒）；解析不到返回 0，调用方退回本地计时。
+    public static func rideStartMillis(_ raw: String?,
+                                       now: Int64 = Int64(Date().timeIntervalSince1970 * 1000)) -> Int64 {
+        guard let text = raw, !text.isEmpty else { return 0 }
+        let keys = ["startTime", "orderStartTime", "beginTime", "rideStartTime",
+                    "rentStartTime", "startRentTime", "orderBeginTime", "bikeRentTime", "rentTime",
+                    "startDate", "orderStartDate", "beginDate", "rideBeginTime", "createTime",
+                    "gmtCreate", "orderTime", "startTimestamp", "startTimeStamp",
+                    "unlockTime", "openTime", "orderCreateTime"]
+        for key in keys {
+            let value = JsonScan.findField(text, key)
+            let millis = parseTimeMillis(value, now: now)
+            if plausibleStart(millis, now: now) { return millis }
+        }
+        // 兜底：已骑行时长（秒/分钟）反推开始时间
+        for key in ["rideTime", "duration", "orderDuration", "rideDuration", "useTime",
+                    "ridingTime", "rideMinutes"] {
+            let value = JsonScan.findField(text, key).filter { $0.isNumber }
+            guard let seconds = Int64(value), seconds > 0, seconds < 86_400 * 2 else { continue }
+            return now - seconds * 1000
+        }
+        return 0
+    }
+
+    /// 只接受不晚于当前时间、且 6 小时以内的值，避免把服务器时间当成开始时间。
+    private static func plausibleStart(_ millis: Int64, now: Int64) -> Bool {
+        millis > 0 && millis <= now + 60_000 && millis >= now - 6 * 3_600 * 1_000
+    }
+
+    static func parseTimeMillis(_ value: String, now: Int64) -> Int64 {
+        let text = value.trimmingCharacters(in: .whitespaces)
+        guard !text.isEmpty, text != "null" else { return 0 }
+        if text.count == 13, text.allSatisfy({ $0.isNumber }) { return Int64(text) ?? 0 }
+        if text.count == 14, text.allSatisfy({ $0.isNumber }) {
+            let formatter = DateFormatter()
+            formatter.locale = Locale(identifier: "en_US_POSIX")
+            formatter.timeZone = TimeZone(identifier: "Asia/Shanghai")
+            formatter.dateFormat = "yyyyMMddHHmmss"
+            if let date = formatter.date(from: text) { return Int64(date.timeIntervalSince1970 * 1000) }
+            return 0
+        }
+        if text.count == 10, text.allSatisfy({ $0.isNumber }) {
+            return (Int64(text) ?? 0) * 1000
+        }
+        let formatter = DateFormatter()
+        formatter.locale = Locale(identifier: "en_US_POSIX")
+        formatter.timeZone = TimeZone(identifier: "Asia/Shanghai")
+        for pattern in ["yyyy-MM-dd HH:mm:ss", "yyyy/MM/dd HH:mm:ss",
+                        "yyyy-MM-dd HH:mm", "yyyy/MM/dd HH:mm",
+                        "yyyy-MM-dd'T'HH:mm:ss"] {
+            formatter.dateFormat = pattern
+            if let date = formatter.date(from: text) {
+                return Int64(date.timeIntervalSince1970 * 1000)
+            }
+        }
+        return 0
+    }
+
     public static func isTokenValidResponse(_ raw: String?) -> Bool {
         guard let text = raw, text.hasPrefix("HTTP200") else { return false }
         let code = JsonScan.codeValue(text)

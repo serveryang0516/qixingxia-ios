@@ -28,7 +28,9 @@ final class AppModel: ObservableObject {
 
     private var refreshTask: Task<Void, Never>?
     private var rideTimer: Timer?
+    private var rideStartedAt: Date?
     private var lastNearbyAt = Date.distantPast
+    private var lastActionAt = Date.distantPast
 
     init() {
         let support = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0]
@@ -68,6 +70,7 @@ final class AppModel: ObservableObject {
                 }
             }
             await refreshNearby(force: true)
+            await syncRideState()
             startRefreshLoop()
         }
     }
@@ -80,8 +83,41 @@ final class AppModel: ObservableObject {
             while !Task.isCancelled {
                 try? await Task.sleep(nanoseconds: 20_000_000_000)
                 await self?.refreshNearby(force: false)
+                await self?.syncRideState()
             }
         }
+    }
+
+    /// 与服务端订单对齐：App 重启、进程被回收、或在美团 App 里开锁/还车后，靠这一步恢复状态。
+    /// 只有业务成功的响应才会改动本地状态，网络抖动不能把进行中的骑行清掉。
+    func syncRideState() async {
+        guard !meituanToken.isEmpty, !busy else { return }
+        if Date().timeIntervalSince(lastActionAt) < 5 { return }
+        let raw = await api.rideState(token: meituanToken, bikeSession: bikeSession, uuid: uuid)
+        guard MeituanApi.isRideStateSuccess(raw) else { return }
+        let state = MeituanApi.parseRideState(raw)
+        guard !state.orderId.isEmpty else {
+            guard !currentOrderId.isEmpty else { return }
+            currentOrderId = ""
+            currentBikeId = ""
+            currentBikeNo = ""
+            stopRideTimer()
+            statusText = "订单已结束，可在账单中查看"
+            await refreshNearby(force: true)
+            return
+        }
+        guard state.orderId != currentOrderId else { return }
+        currentOrderId = state.orderId
+        if !state.bikeId.isEmpty { currentBikeId = state.bikeId }
+        if !state.bikeNo.isEmpty {
+            currentBikeNo = state.bikeNo
+        } else if currentBikeNo.isEmpty {
+            currentBikeNo = currentBikeId
+        }
+        let start = state.startedAt > 0
+            ? Date(timeIntervalSince1970: state.startedAt / 1000) : Date()
+        startRideTimer(at: start)
+        statusText = "骑行中"
     }
 
     func refreshNearby(force: Bool) async {
@@ -218,6 +254,7 @@ final class AppModel: ObservableObject {
             if !confirmedOrder.isEmpty {
                 currentOrderId = confirmedOrder
                 startRideTimer()
+                lastActionAt = Date()
                 statusText = "开锁成功"
                 await refreshFences()
                 return
@@ -230,7 +267,10 @@ final class AppModel: ObservableObject {
         }
 
         // command 已返回订单号时先进入待确认骑行态，避免诱导用户重复下单。
-        if !currentOrderId.isEmpty { startRideTimer() }
+        if !currentOrderId.isEmpty {
+            startRideTimer()
+            lastActionAt = Date()
+        }
         statusText = "开锁结果待确认，请勿重复操作"
     }
 
@@ -329,6 +369,7 @@ final class AppModel: ObservableObject {
             currentBikeId = ""
             currentBikeNo = ""
             currentOrderId = ""
+            lastActionAt = Date()
             await refreshNearby(force: true)
         } else {
             statusText = "还车未确认：" + (JsonScan.findField(lockRaw, "msg").nilIfEmpty ?? "请重试")
@@ -337,17 +378,23 @@ final class AppModel: ObservableObject {
 
     // MARK: - 骑行计时
 
-    func startRideTimer() {
+    /// 计时按服务端订单开始时间对齐，外部开锁时也能显示真实骑行时长。
+    func startRideTimer(at start: Date = Date()) {
         rideTimer?.invalidate()
-        ridingSeconds = 0
+        rideStartedAt = start
+        ridingSeconds = max(0, Int(Date().timeIntervalSince(start)))
         rideTimer = Timer.scheduledTimer(withTimeInterval: 1, repeats: true) { [weak self] _ in
-            Task { @MainActor in self?.ridingSeconds += 1 }
+            Task { @MainActor in
+                guard let self, let started = self.rideStartedAt else { return }
+                self.ridingSeconds = max(0, Int(Date().timeIntervalSince(started)))
+            }
         }
     }
 
     func stopRideTimer() {
         rideTimer?.invalidate()
         rideTimer = nil
+        rideStartedAt = nil
         ridingSeconds = 0
     }
 

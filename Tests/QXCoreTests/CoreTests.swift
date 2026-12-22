@@ -127,4 +127,35 @@ final class CoreTests: XCTestCase {
         XCTAssertEqual(MeituanApi.orderId(from: "HTTP200 {\"code\":0,\"orderId\":null}"), "")
         XCTAssertEqual(MeituanApi.orderId(from: "HTTP200 {\"code\":0}"), "")
     }
+
+    func testRideStateRequiresBusinessSuccess() {
+        let now: Int64 = 1_700_000_000_000
+        XCTAssertFalse(MeituanApi.isRideStateSuccess("ERR timeout"))
+        XCTAssertFalse(MeituanApi.isRideStateSuccess("HTTP200 {\"code\":250}"))
+
+        let active = "HTTP200 {\"code\":0,\"orderId\":\"O1\",\"bikeId\":\"8123456789\","
+            + "\"bikeNo\":\"8123456789\",\"startTime\":\"\(now - 600_000)\"}"
+        XCTAssertTrue(MeituanApi.isRideStateSuccess(active))
+        let state = MeituanApi.parseRideState(active, now: now)
+        XCTAssertEqual(state.orderId, "O1")
+        XCTAssertEqual(state.bikeNo, "8123456789")
+        XCTAssertEqual(Int64(state.startedAt), now - 600_000)
+
+        let ended = MeituanApi.parseRideState("HTTP200 {\"code\":0,\"orderId\":null}", now: now)
+        XCTAssertTrue(ended.orderId.isEmpty)
+    }
+
+    func testRideStartFallsBackToDuration() {
+        let now: Int64 = 1_700_000_000_000
+        let raw = "HTTP200 {\"code\":0,\"orderId\":\"O2\",\"rideTime\":\"120\"}"
+        XCTAssertEqual(MeituanApi.rideStartMillis(raw, now: now), now - 120_000)
+        // 明显不合理的值不能当成开始时间
+        XCTAssertEqual(MeituanApi.rideStartMillis("HTTP200 {\"startTime\":\"\(now + 3_600_000)\"}", now: now), 0)
+    }
+
+    func testBikeNoFromDistIdFallback() {
+        let decoded = DistIdDecoder.decode("81234567890")
+        XCTAssertEqual(MeituanApi.bikeNo(from: "HTTP200 {\"distId\":\"81234567890\"}"), decoded)
+        XCTAssertEqual(MeituanApi.bikeNo(from: "HTTP200 {\"bikeNo\":\"ab12\"}"), "")
+    }
 }
