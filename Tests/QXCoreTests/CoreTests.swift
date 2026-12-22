@@ -9,13 +9,13 @@ final class CoreTests: XCTestCase {
     }
 
     func testFormEncodingMatchesJavaURLEncoder() {
-        var form = Form()
+        var form = APIForm()
         form.put("bikeCode", "http://www.mobike.com/download/app.html?b=1234_1")
         XCTAssertEqual(
             form.encoded,
             "bikeCode=http%3A%2F%2Fwww.mobike.com%2Fdownload%2Fapp.html%3Fb%3D1234_1"
         )
-        var space = Form()
+        var space = APIForm()
         space.put("k", "a b")
         XCTAssertEqual(space.encoded, "k=a+b")
     }

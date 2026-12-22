@@ -66,7 +66,7 @@ public final class MeituanApi {
     }
 
     @discardableResult
-    private func post(_ path: String, form: Form, token: String, bikeSessionId: String,
+    private func post(_ path: String, form: APIForm, token: String, bikeSessionId: String,
                       uuid: String, extraHeaders: [String: String] = [:],
                       readTimeout: TimeInterval = 8) async -> String {
         var headers = baseHeaders(timestamp: Int64(Date().timeIntervalSince1970 * 1000))
@@ -154,7 +154,7 @@ public final class MeituanApi {
     // MARK: - 账号信息
 
     public func userInfo(token: String, bikeSession: String, uuid: String) async -> String {
-        var form = Form()
+        var form = APIForm()
         form.put("mtUid", "1458881143")
         form.put("citycode", "210200")
         form.put("client_id", "android")
@@ -167,7 +167,7 @@ public final class MeituanApi {
     public func unlockCheckScan(token: String, bike: String, lat: String, lng: String,
                                 bikeSession: String, uuid: String) async -> String {
         let now = Int64(Date().timeIntervalSince1970 * 1000)
-        var form = Form()
+        var form = APIForm()
         form.put("btEnabled", "1")
         form.put("btLinkStatus", "0")
         form.put("userid", "1458881143")
@@ -195,7 +195,7 @@ public final class MeituanApi {
     }
 
     public func unlockCheck(token: String, bikeSession: String, city: String) async -> String {
-        var form = Form()
+        var form = APIForm()
         form.put("mtUid", "1458881143")
         form.put("citycode", city)
         form.put("client_id", "android")
@@ -206,7 +206,7 @@ public final class MeituanApi {
     public func unlockCommand(token: String, bike: String, lat: String, lng: String,
                               bikeSession: String, uuid: String, requestId: String) async -> String {
         let now = Int64(Date().timeIntervalSince1970 * 1000)
-        var form = Form()
+        var form = APIForm()
         form.put("latitude", lat)
         form.put("longitude", lng)
         form.put("accuracy", "2.0")
@@ -231,7 +231,7 @@ public final class MeituanApi {
                             bikeSession: String, uuid: String, requestId: String,
                             orderId: String) async -> String {
         let now = Int64(Date().timeIntervalSince1970 * 1000)
-        var form = Form()
+        var form = APIForm()
         form.put("latitude", lat)
         form.put("longitude", lng)
         form.put("accuracy", "2.0")
@@ -255,7 +255,7 @@ public final class MeituanApi {
                           orderId: String, bikeSession: String, uuid: String) async -> String {
         let now = Int64(Date().timeIntervalSince1970 * 1000)
         let ts = String(now)
-        var form = Form()
+        var form = APIForm()
         form.put("latitude", lat)
         form.put("longitude", lng)
         form.put("accuracy", MeituanApi.accuracyOfficial)
@@ -279,7 +279,7 @@ public final class MeituanApi {
                             orderId: String, warnCodes: String, bikeSession: String, uuid: String,
                             btLinkStatus: String = "0", mac: String = "", mplId: String = "") async -> String {
         let ts = String(Int64(Date().timeIntervalSince1970 * 1000))
-        var form = Form()
+        var form = APIForm()
         if !mplId.isEmpty && mplId != "null" { form.put("mplId", mplId) }
         form.put("latitude", lat)
         form.put("longitude", lng)
@@ -304,7 +304,7 @@ public final class MeituanApi {
                           orderId: String, bikeSession: String, uuid: String,
                           btLinkStatus: String = "", mac: String = "") async -> String {
         let now = Int64(Date().timeIntervalSince1970 * 1000)
-        var form = Form()
+        var form = APIForm()
         form.put("btLinkStatus", btLinkStatus.isEmpty ? "0" : btLinkStatus)
         if !mac.isEmpty { form.put("macAddress", mac) }
         form.put("latitude", lat)
@@ -328,9 +328,9 @@ public final class MeituanApi {
     public func prepareLock(token: String, lat: String, lng: String, bikeSession: String,
                             uuid: String, triggerCode: String,
                             extraHeaders: [String: String] = [:],
-                            bodyExtra: Form = Form()) async -> String {
+                            bodyExtra: APIForm = APIForm()) async -> String {
         let now = String(Int64(Date().timeIntervalSince1970 * 1000))
-        var form = Form()
+        var form = APIForm()
         form.put("latitude", lat)
         form.put("longitude", lng)
         form.put("accuracy", "2.0813036")
@@ -370,7 +370,7 @@ public final class MeituanApi {
     public func btUpload(token: String, bikeId: String, orderId: String, type: String,
                          success: Bool, responseInfo: String, btData: String,
                          bikeSession: String, uuid: String) async -> String {
-        var form = Form()
+        var form = APIForm()
         form.put("type", type)
         form.put("isSuccess", success ? "true" : "false")
         form.put("responseInfo", responseInfo)
@@ -384,7 +384,7 @@ public final class MeituanApi {
     // MARK: - 行程与账单
 
     public func rideState(token: String, bikeSession: String, uuid: String) async -> String {
-        var form = Form()
+        var form = APIForm()
         form.put("bikeSessionId", bikeSession)
         form.put("bikeUuid", "")
         form.put("uuid", uuid)
@@ -394,7 +394,7 @@ public final class MeituanApi {
 
     public func endPage(token: String, orderId: String, bike: String,
                         bikeSession: String, uuid: String) async -> String {
-        var form = Form()
+        var form = APIForm()
         form.put("orderId", orderId)
         form.put("bikeId", bike)
         form.put("citycode", "210200")
@@ -404,7 +404,7 @@ public final class MeituanApi {
     }
 
     public func ridingHistory(token: String, pageNo: Int, pageSize: Int) async -> String {
-        var form = Form()
+        var form = APIForm()
         form.put("mtUid", "1458881143")
         form.put("citycode", "210200")
         form.put("client_id", "android")
@@ -420,7 +420,7 @@ public final class MeituanApi {
     public func settlePage(token: String, orderId: String, lat: String, lng: String,
                            bikeSession: String, uuid: String) async -> String {
         let now = Int64(Date().timeIntervalSince1970 * 1000)
-        var form = Form()
+        var form = APIForm()
         form.put("latitude", lat)
         form.put("longitude", lng)
         form.put("accuracy", "320")
@@ -462,7 +462,7 @@ public final class MeituanApi {
     public func tempLock(token: String, bike: String, lat: String, lng: String,
                          orderId: String, bikeSession: String, uuid: String) async -> String {
         let now = Int64(Date().timeIntervalSince1970 * 1000)
-        var form = Form()
+        var form = APIForm()
         form.put("latitude", lat)
         form.put("longitude", lng)
         form.put("accuracy", "2.3")
@@ -481,7 +481,7 @@ public final class MeituanApi {
     public func tempUnlock(token: String, bike: String, lat: String, lng: String,
                            orderId: String, bikeSession: String, uuid: String) async -> String {
         let now = Int64(Date().timeIntervalSince1970 * 1000)
-        var form = Form()
+        var form = APIForm()
         form.put("latitude", lat)
         form.put("longitude", lng)
         form.put("accuracy", "2.4")
@@ -500,7 +500,7 @@ public final class MeituanApi {
     public func findBike(token: String, bike: String, lat: String, lng: String,
                          bikeSession: String, uuid: String) async -> String {
         let now = Int64(Date().timeIntervalSince1970 * 1000)
-        var form = Form()
+        var form = APIForm()
         form.put("latitude", lat)
         form.put("longitude", lng)
         form.put("accuracy", "2.4")
@@ -515,7 +515,7 @@ public final class MeituanApi {
     /// 按编号直查单车位置（只读）
     public func bikeLocationByNumber(token: String, bikeNo: String, lat: String, lng: String) async -> String {
         let now = String(Int64(Date().timeIntervalSince1970 * 1000))
-        var form = Form()
+        var form = APIForm()
         form.put("confusedBikeId", bikeNo)
         form.put("biketype", "3")
         form.put("longitude", lng)
@@ -558,7 +558,7 @@ public final class MeituanApi {
     public func nearbyBikesJson(token: String, lat: String, lng: String,
                                 bikeSession: String, uuid: String) async -> String {
         let now = Int64(Date().timeIntervalSince1970 * 1000)
-        var form = Form()
+        var form = APIForm()
         form.put("latitude", lat)
         form.put("longitude", lng)
         form.put("accuracy", "2.0")
@@ -591,7 +591,7 @@ public final class MeituanApi {
                             uuid: String, bike: String = "", orderId: String = "",
                             queryType: String = "2") async -> String {
         let now = Int64(Date().timeIntervalSince1970 * 1000)
-        var form = Form()
+        var form = APIForm()
         form.put("latitude", lat)
         form.put("longitude", lng)
         form.put("accuracy", "2.4")
@@ -828,7 +828,7 @@ public final class MeituanApi {
     /// 按 distId 查车辆详情（GET，需节流），原始响应
     private func bikeDetailRaw(distId: String?, lat: String, lng: String, distance: String) async -> String? {
         guard let id = distId, !id.isEmpty else { return nil }
-        var form = Form()
+        var form = APIForm()
         form.put("latitude", lat)
         form.put("longitude", lng)
         form.put("accuracy", "300")
@@ -878,7 +878,7 @@ public final class MeituanApi {
     /// 按车牌号查电量（地图还没加载附近车辆时用）
     public func bikeBattery(token: String, bikeNo: String, lat: String, lng: String) async -> Int {
         if bikeNo.isEmpty { return -1 }
-        var form = Form()
+        var form = APIForm()
         form.put("bikeNo", bikeNo)
         form.put("latitude", lat)
         form.put("longitude", lng)

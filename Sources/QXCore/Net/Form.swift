@@ -2,7 +2,7 @@ import Foundation
 
 /// 有序表单，对应 Android 端的 LinkedHashMap<String, String>。
 /// 美团接口对参数顺序敏感（部分接口顺序错了会返回 data=null），必须保持 put 的先后。
-public struct Form {
+public struct APIForm {
 
     public private(set) var items: [(key: String, value: String)] = []
 
@@ -13,12 +13,12 @@ public struct Form {
     }
 
     @discardableResult
-    public mutating func put(_ key: String, _ value: String?) -> Form {
+    public mutating func put(_ key: String, _ value: String?) -> APIForm {
         items.append((key: key, value: value ?? ""))
         return self
     }
 
-    public mutating func putAll(_ other: Form) {
+    public mutating func putAll(_ other: APIForm) {
         items.append(contentsOf: other.items)
     }
 
@@ -29,7 +29,7 @@ public struct Form {
     }
 
     public var encoded: String {
-        items.map { "\(Form.encode($0.key))=\(Form.encode($0.value))" }.joined(separator: "&")
+        items.map { "\(APIForm.encode($0.key))=\(APIForm.encode($0.value))" }.joined(separator: "&")
     }
 
     /// 与 java.net.URLEncoder.encode(s, "UTF-8") 完全一致：
