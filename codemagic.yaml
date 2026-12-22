@@ -4,12 +4,21 @@ workflows:
   ios-unsigned:
     name: iOS 未签名 IPA
     max_build_duration: 40
+    triggering:
+      events:
+        - push
+      branch_patterns:
+        - pattern: main
+          include: true
+      cancel_previous_builds: true
     environment:
       xcode: latest
       vars:
         XCODE_PROJECT: "QiXingXia.xcodeproj"
         XCODE_SCHEME: "QiXingXia"
     scripts:
+      - name: 核心层测试
+        script: swift test
       - name: 安装 XcodeGen
         script: brew install xcodegen
       - name: 生成工程
