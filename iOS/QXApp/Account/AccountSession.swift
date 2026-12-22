@@ -223,7 +223,7 @@ final class AccountSession: ObservableObject {
             }
             return VersionInfo(
                 latestVersion: latest,
-                updateURL: trustedUpdateURL(resp["updateUrl"] as? String ?? ""),
+                updateURL: Self.trustedUpdateURL(resp["updateUrl"] as? String ?? ""),
                 notes: notes.joined(separator: "\n"),
                 versionName: resp["latestVersionName"] as? String ?? ""
             )
@@ -326,17 +326,22 @@ final class AccountSession: ObservableObject {
     }
 
     private func failure(_ response: [String: Any]) -> Result {
-        var error = response["error"] as? String ?? ""
-        if error.isEmpty { error = response["code"] as? String ?? "" }
-        if error.isEmpty { error = "NETWORK" }
+        let error = AccountSession.errorOf(response)
         let body = Result(
             ok: false,
             error: error,
             latestVersion: (response["latestVersion"] as? NSNumber)?.intValue ?? 0,
-            updateURL: Self.trustedUpdateURL(response["updateUrl"] as? String ?? "")
+            updateURL: AccountSession.trustedUpdateURL(response["updateUrl"] as? String ?? "")
         )
         lastError = error
         return body
+    }
+
+    /// 服务端错误码：error 优先，其次 code，都没有按网络错误处理
+    private static func errorOf(_ response: [String: Any]) -> String {
+        var error = response["error"] as? String ?? ""
+        if error.isEmpty { error = response["code"] as? String ?? "" }
+        return error.isEmpty ? "NETWORK" : error
     }
 
     private func authBody(user: String, password: String) throws -> [String: Any] {

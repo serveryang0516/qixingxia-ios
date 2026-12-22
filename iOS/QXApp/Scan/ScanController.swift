@@ -2,7 +2,7 @@ import UIKit
 import CoreVideo
 import CoreMedia
 import Foundation
-import AVFoundation
+@preconcurrency import AVFoundation
 import Vision
 import SwiftUI
 

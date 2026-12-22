@@ -34,7 +34,6 @@ struct MainView: View {
         }
         .sheet(item: $pickedBike) { bike in
             BikeActionSheet(bike: bike)
-                .presentationDetents([.height(260)])
         }
     }
 
