@@ -23,7 +23,7 @@ targets:
           - Resources
       - path: Sources/QXCore
       # 单文件资源复制到 bundle 根目录，UIImage(named:) 才能直接读取
-      - path: iOS/QXApp/Resources/reward_qr.png
+      - path: iOS/Resources/reward_qr.png
         buildPhase: resources
       # 地图页面按目录整体打包，保证运行时能按 map/index.html 取到
       - path: iOS/Resources/map
