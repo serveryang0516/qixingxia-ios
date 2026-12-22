@@ -1,3 +1,6 @@
+import UIKit
+import CoreVideo
+import CoreMedia
 import Foundation
 import AVFoundation
 import Vision
