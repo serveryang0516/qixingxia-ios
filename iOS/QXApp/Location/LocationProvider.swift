@@ -1,6 +1,5 @@
 import Foundation
 import CoreLocation
-import QXCore
 
 /// 定位：手机给 WGS-84，地图要 GCJ-02。
 @MainActor

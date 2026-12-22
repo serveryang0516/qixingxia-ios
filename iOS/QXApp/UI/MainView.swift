@@ -1,5 +1,4 @@
 import SwiftUI
-import QXCore
 
 enum AppSheet: String, Identifiable {
     case login, ble, bills, settings, about, qr, scan

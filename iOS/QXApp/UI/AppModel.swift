@@ -1,7 +1,6 @@
 import Foundation
 import SwiftUI
 import CoreLocation
-import QXCore
 
 /// 应用总状态：把 QXCore 的接口、定位、蓝牙和账号串起来。
 @MainActor

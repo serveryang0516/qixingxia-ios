@@ -19,8 +19,10 @@ targets:
     platform: iOS
     sources:
       - path: iOS/QXApp
-      - path: iOS/Resources
       - path: Sources/QXCore
+      # 地图页面按目录整体打包，保证运行时能按 map/index.html 取到
+      - path: iOS/Resources/map
+        type: folder
     settings:
       base:
         PRODUCT_BUNDLE_IDENTIFIER: com.meituan.biketool
@@ -31,5 +33,3 @@ targets:
         ENABLE_BITCODE: NO
         # 手写 Info.plist 里的本地化与权限文案需要随包，禁止自动合并生成的键
         SWIFT_EMIT_LOC_STRINGS: NO
-    info:
-      path: iOS/QiXingXia-Info.plist

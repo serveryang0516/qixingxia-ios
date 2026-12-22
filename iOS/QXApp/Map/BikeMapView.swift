@@ -1,6 +1,5 @@
 import SwiftUI
 import WebKit
-import QXCore
 
 /// 地图：直接复用 Android 端 assets/map 里的 Leaflet + 高德瓦片页面。
 ///

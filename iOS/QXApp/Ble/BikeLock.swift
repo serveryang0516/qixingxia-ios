@@ -1,6 +1,5 @@
 import Foundation
 import CoreBluetooth
-import QXCore
 
 /// 车锁 BLE 通道（对应 Android BikeBle）。
 ///

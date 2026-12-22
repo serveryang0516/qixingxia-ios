@@ -1,7 +1,6 @@
 import SwiftUI
 import WebKit
 import CoreImage.CIFilterBuiltins
-import QXCore
 
 // MARK: - 登录
 
