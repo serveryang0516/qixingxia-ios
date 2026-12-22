@@ -68,16 +68,56 @@ public struct RideState: Hashable {
 }
 
 /// 账单条目
-public struct Bill: Identifiable, Hashable {
+public struct Bill: Identifiable, Hashable, Codable {
     public var orderId: String = ""
     public var bikeNo: String = ""
     public var startTime: String = ""
     public var endTime: String = ""
     public var durationSeconds: Double = 0
+    /// 应付金额（元）
     public var fee: Double = 0
     public var distanceMeters: Double = 0
+    /// 实付与抵扣合计（元）
+    public var actualPay: Double = 0
+    public var desc: String = ""
+    public var paid: Bool = false
+    public var settling: Bool = false
+    public var estimated: Bool = false
+    public var payUrl: String = ""
+    public var startMs: Double = 0
+    public var endMs: Double = 0
 
     public var id: String { orderId }
+    /// 未付金额（元）；半分以内视为已付清。
+    public var due: Double {
+        if paid { return 0 }
+        let value = fee - actualPay
+        return value > 0.005 + 1e-12 ? value : 0
+    }
 
     public init() {}
+
+    private enum CodingKeys: String, CodingKey {
+        case orderId, bikeNo, startTime, endTime, durationSeconds, fee, distanceMeters
+        case actualPay, desc, paid, settling, estimated, payUrl, startMs, endMs
+    }
+
+    public init(from decoder: Decoder) throws {
+        let container = try decoder.container(keyedBy: CodingKeys.self)
+        orderId = try container.decodeIfPresent(String.self, forKey: .orderId) ?? ""
+        bikeNo = try container.decodeIfPresent(String.self, forKey: .bikeNo) ?? ""
+        startTime = try container.decodeIfPresent(String.self, forKey: .startTime) ?? ""
+        endTime = try container.decodeIfPresent(String.self, forKey: .endTime) ?? ""
+        durationSeconds = try container.decodeIfPresent(Double.self, forKey: .durationSeconds) ?? 0
+        fee = try container.decodeIfPresent(Double.self, forKey: .fee) ?? 0
+        distanceMeters = try container.decodeIfPresent(Double.self, forKey: .distanceMeters) ?? 0
+        actualPay = try container.decodeIfPresent(Double.self, forKey: .actualPay) ?? 0
+        desc = try container.decodeIfPresent(String.self, forKey: .desc) ?? ""
+        paid = try container.decodeIfPresent(Bool.self, forKey: .paid) ?? false
+        settling = try container.decodeIfPresent(Bool.self, forKey: .settling) ?? false
+        estimated = try container.decodeIfPresent(Bool.self, forKey: .estimated) ?? false
+        payUrl = try container.decodeIfPresent(String.self, forKey: .payUrl) ?? ""
+        startMs = try container.decodeIfPresent(Double.self, forKey: .startMs) ?? 0
+        endMs = try container.decodeIfPresent(Double.self, forKey: .endMs) ?? 0
+    }
 }

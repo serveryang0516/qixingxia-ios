@@ -8,60 +8,108 @@
 <style>
   html,body,#map{margin:0;padding:0;width:100%;height:100%;background:#EDEFF2;}
   .leaflet-control-attribution{font-size:9px;opacity:.5;}
-  .bike-icon{width:34px;height:34px;}
   .me-dot{width:20px;height:20px;border-radius:50%;background:#2E7CF6;
           border:3px solid #fff;box-shadow:0 0 0 8px rgba(46,124,246,.16),0 2px 8px rgba(0,0,0,.2);}
+  .drop-dot{width:20px;height:20px;border-radius:50%;border:3px solid #fff;
+            box-shadow:0 2px 8px rgba(0,0,0,.3);}
+  .drop-dot.inside{background:#34C759;}
+  .drop-dot.outside{background:#FF3B30;}
+  .bike-marker{text-align:center;cursor:pointer;white-space:nowrap;}
+  .bike-pin{display:inline-flex;align-items:center;justify-content:center;box-sizing:border-box;
+            background:#FFD100;border:2.5px solid #fff;color:#1F2129;
+            box-shadow:0 3px 10px rgba(0,0,0,.25);}
+  .bike-pin.selected{background:#0A84FF;color:#fff;
+                     box-shadow:0 0 0 4px rgba(10,132,255,.24),0 3px 10px rgba(0,0,0,.25);}
+  .bike-number{min-width:76px;max-width:112px;height:32px;padding:0 6px;border-radius:12px;
+               font-size:11px;font-weight:700;}
+  .bike-cluster{width:38px;height:38px;border-radius:19px;font-size:15px;font-weight:700;}
+  .bike-meta{display:table;margin:2px auto 0;padding:1px 4px;background:#fff;border-radius:5px;
+             color:#1F2129;font-size:9px;font-weight:600;box-shadow:0 1px 3px rgba(0,0,0,.15);}
+  .bike-meta.ble{color:#0A84FF;}
   .map-tip{position:absolute;top:12px;left:50%;transform:translateX(-50%);
            background:rgba(31,33,41,.82);color:#fff;font-size:12px;
            padding:6px 14px;border-radius:14px;z-index:999;display:none;}
   .map-tip.show{display:block;}
-  .bike-label{font-size:10px;color:#666;background:#fff;border-radius:6px;
-              padding:1px 4px;box-shadow:0 1px 3px rgba(0,0,0,.15);white-space:nowrap;}
 </style>
 </head>
 <body>
 <div id="map"></div><div id="tip" class="map-tip"></div>
 <script>
 var map = L.map('map',{zoomControl:false,attributionControl:true}).setView([39.5072,121.3251],15);
-L.tileLayer('https://webrd0{s}.is.autonavi.com/appmaptile?lang=zh_cn&size=1&scale=1&style=7&x={x}&y={y}&z={z}',{
+var _stdLayer=L.tileLayer('https://webrd0{s}.is.autonavi.com/appmaptile?lang=zh_cn&size=1&scale=1&style=7&x={x}&y={y}&z={z}',{
   subdomains:'1234',
   tileSize:256,
   maxZoom:19,
   minZoom:3
 }).addTo(map);
 
-var meMarker=null, bikeLayer=L.layerGroup().addTo(map);
+var meMarker=null, dropMarker=null, parkingAreas=[];
+var bikeLayer=L.layerGroup().addTo(map);
 
-function wgs2gcj(lat,lng){
-  var a=6378245.0, ee=0.00669342162296594323;
-  function tlat(x,y){
-    var r=-100+2*x+3*y+0.2*y*y+0.1*x*y+0.2*Math.sqrt(Math.abs(x));
-    r+=(20*Math.sin(6*x*Math.PI)+20*Math.sin(2*x*Math.PI))*2/3;
-    r+=(20*Math.sin(y*Math.PI)+40*Math.sin(y/3*Math.PI))*2/3;
-    r+=(160*Math.sin(y/12*Math.PI)+320*Math.sin(y*Math.PI/30))*2/3;
-    return r;
-  }
-  function tlng(x,y){
-    var r=300+x+2*y+0.1*x*x+0.1*x*y+0.1*Math.sqrt(Math.abs(x));
-    r+=(20*Math.sin(6*x*Math.PI)+20*Math.sin(2*x*Math.PI))*2/3;
-    r+=(20*Math.sin(x*Math.PI)+40*Math.sin(x/3*Math.PI))*2/3;
-    r+=(150*Math.sin(x/12*Math.PI)+300*Math.sin(x/30*Math.PI))*2/3;
-    return r;
-  }
-  var dlat=tlat(lng-105,lat-35), dlng=tlng(lng-105,lat-35);
-  var rad=lat/180*Math.PI, magic=Math.sin(rad); magic=1-ee*magic*magic;
-  var sm=Math.sqrt(magic);
-  dlat=(dlat*180)/((a*(1-ee))/(magic*sm)*Math.PI);
-  dlng=(dlng*180)/(a/sm*Math.cos(rad)*Math.PI);
-  return [lat+dlat, lng+dlng];
+// Swift 已在定位入口完成 WGS-84 → GCJ-02；页面、车辆和接口统一使用 GCJ-02。
+function postMapPoint(type,p){
+  try{
+    window.webkit.messageHandlers.qx.postMessage({type:type,lat:p.lat,lng:p.lng});
+  }catch(e){}
 }
+map.on('moveend',function(){ postMapPoint('center',map.getCenter()); });
 
+var _meAutoCentered=false;
 window.setMe=function(lat,lng){
-  var p=wgs2gcj(lat,lng);
-  if(meMarker) map.removeLayer(meMarker);
-  meMarker=L.marker(p,{icon:L.divIcon({className:'',html:'<div class="me-dot"></div>',
-    iconSize:[18,18],iconAnchor:[9,9]})}).addTo(map);
-  map.setView(p,15);
+  var p=[lat,lng];
+  if(meMarker){
+    meMarker.setLatLng(p);
+  }else{
+    meMarker=L.marker(p,{icon:L.divIcon({className:'',html:'<div class="me-dot"></div>',
+      iconSize:[18,18],iconAnchor:[9,9]})}).addTo(map);
+  }
+  if(!_meAutoCentered){
+    _meAutoCentered=true;
+    map.setView(p,15);
+  }
+};
+
+function pointInArea(p,pts){
+  var x=p.lng, y=p.lat, inside=false;
+  for(var i=0,j=pts.length-1;i<pts.length;j=i++){
+    var xi=pts[i][1], yi=pts[i][0], xj=pts[j][1], yj=pts[j][0];
+    var cross=(x-xi)*(yj-yi)-(y-yi)*(xj-xi);
+    if(Math.abs(cross)<1e-12 && x>=Math.min(xi,xj)-1e-12 && x<=Math.max(xi,xj)+1e-12
+       && y>=Math.min(yi,yj)-1e-12 && y<=Math.max(yi,yj)+1e-12) return true;
+    if(((yi>y)!==(yj>y)) && x<(xj-xi)*(y-yi)/(yj-yi)+xi) inside=!inside;
+  }
+  return inside;
+}
+function isInParking(p){
+  for(var i=0;i<parkingAreas.length;i++) if(pointInArea(p,parkingAreas[i])) return true;
+  return false;
+}
+function dropIcon(inside){
+  return L.divIcon({className:'',html:'<div class="drop-dot '+(inside?'inside':'outside')+'"></div>',
+    iconSize:[20,20],iconAnchor:[10,10]});
+}
+function refreshDropMarker(){
+  if(dropMarker) dropMarker.setIcon(dropIcon(isInParking(dropMarker.getLatLng())));
+}
+window.setDrop=function(lat,lng,locked){
+  if(lat===null || lat===undefined || lng===null || lng===undefined){
+    if(dropMarker){ map.removeLayer(dropMarker); dropMarker=null; }
+    return;
+  }
+  var p=[lat,lng];
+  if(dropMarker){
+    dropMarker.setLatLng(p);
+  }else{
+    dropMarker=L.marker(p,{draggable:true,zIndexOffset:1000,icon:dropIcon(false)}).addTo(map);
+    dropMarker.on('dragend',function(){
+      refreshDropMarker();
+      postMapPoint('drop',dropMarker.getLatLng());
+    });
+  }
+  if(dropMarker.dragging){
+    if(locked) dropMarker.dragging.disable(); else dropMarker.dragging.enable();
+  }
+  refreshDropMarker();
 };
 window.MAP_READY=false;
 function _b64utf8(b64){
@@ -80,6 +128,7 @@ window.setFences=function(json){
     var o=JSON.parse(json);
     var arr=(o.data&&o.data.uiData&&o.data.uiData.fenceData)||[];
     fenceLayer.clearLayers();
+    parkingAreas=[];
     var n102=0,n103=0;
     for(var i=0;i<arr.length;i++){
       var f=arr[i];
@@ -100,6 +149,7 @@ window.setFences=function(json){
                        dashArray:'8,6',opacity:0.85}).addTo(fenceLayer);
         n103++;
       } else if(ft==='102'){
+        parkingAreas.push(pts);
         // P 点区域：蓝色实线边框 + 浅蓝填充
         L.polygon(pts,{color:'#0A84FF',weight:2.5,
                        fillColor:'#0A84FF',fillOpacity:0.18}).addTo(fenceLayer);
@@ -132,6 +182,7 @@ window.setFences=function(json){
         n102++;
       }
     }
+    refreshDropMarker();
     console.log('FENCES drawn P='+n102+' region='+n103);
   }catch(e){
     console.log('setFences ERROR: '+e);
@@ -236,36 +287,38 @@ window.setBikes=function(json){
       groups[key].list.push(b);
     }
     console.log('DRAW groups='+Object.keys(groups).length+' from '+arr.length);
-    var _pts=[];
-    for(var _k in groups){ var _g=groups[_k]; _pts.push(wgs2gcj(_g.lat,_g.lng)); }
     try{
       for(var k in groups){
         var g=groups[k];
         var n=g.list.length;
         try{
-          var p=wgs2gcj(g.lat,g.lng);
-          var pct='';
-          if(n===1){
-            var bi=g.list[0].batteryInfo;
-            if(bi && bi.batteryPowerPercentage!==undefined) pct=bi.batteryPowerPercentage+'%';
+          var p=[g.lat,g.lng];
+          var groupSelected=false, groupBle=false;
+          for(var gi=0;gi<g.list.length;gi++){
+            if(g.list[gi].selected) groupSelected=true;
+            if(g.list[gi].ble) groupBle=true;
           }
+          var pinClass='bike-pin'+(groupSelected?' selected':'');
           var inner;
           if(n===1){
-            inner='<div style="width:36px;height:36px;border-radius:12px;background:#FFD100;'
-              +'border:2.5px solid #fff;box-shadow:0 3px 10px rgba(0,0,0,.25);'
-              +'display:flex;align-items:center;justify-content:center;'
-              +'font-size:19px">🚲</div>'
-              +(pct?'<div style="font-size:9px;color:#1F2129;background:#FFD100;'
-              +'border-radius:5px;padding:0 3px;margin:2px auto 0;width:fit-content;'
-              +'font-weight:600">'+pct+'</div>':'');
+            var one=g.list[0];
+            var bikeNo=String(one.bikeNo||one.distId||'')
+              .replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;');
+            var pct='';
+            var bi=one.batteryInfo;
+            if(bi && bi.batteryPowerPercentage!==undefined) pct=bi.batteryPowerPercentage+'%';
+            inner='<div class="'+pinClass+' bike-number">'+bikeNo+'</div>';
+            var meta=pct;
+            if(groupBle) meta+=(meta?' · ':'')+'蓝牙';
+            if(meta) inner+='<div class="bike-meta'+(groupBle?' ble':'')+'">'+meta+'</div>';
           }else{
-            inner='<div style="width:38px;height:38px;border-radius:19px;background:#FFD100;'
-              +'border:2.5px solid #fff;box-shadow:0 3px 10px rgba(0,0,0,.25);'
-              +'display:flex;align-items:center;justify-content:center;'
-              +'font-size:15px;font-weight:700;color:#1F2129">'+n+'</div>';
+            inner='<div class="'+pinClass+' bike-cluster">'+n+'</div>';
+            if(groupBle) inner+='<div class="bike-meta ble">蓝牙</div>';
           }
-          var html='<div style="text-align:center;cursor:pointer">'+inner+'</div>';
-          var m=L.marker(p,{icon:L.divIcon({className:'',html:html,iconSize:[42,56],iconAnchor:[21,42]})});
+          var html='<div class="bike-marker">'+inner+'</div>';
+          var size=n===1?[100,58]:[50,58];
+          var anchor=n===1?[50,44]:[25,44];
+          var m=L.marker(p,{icon:L.divIcon({className:'',html:html,iconSize:size,iconAnchor:anchor})});
           m.on('click',(function(gg){
             return function(){
               if(window.AndroidBike){
@@ -281,15 +334,6 @@ window.setBikes=function(json){
         }
       }
     }catch(e){ errCount++; errMsg=String(e); }
-    try{
-      if(_pts.length>1 && meMarker){
-        var latlngs=_pts.concat([meMarker.getLatLng()]);
-        map.fitBounds(L.latLngBounds(latlngs).pad(0.25), {maxZoom:16});
-        console.log('FIT bounds applied, pts='+_pts.length);
-      } else if(_pts.length>0 && meMarker){
-        map.setView(meMarker.getLatLng(), 15);
-      }
-    }catch(e){ console.log('FIT error: '+e); }
     window._PROBE='D_drawn'+drawn;
     console.log('DRAW end drawn='+drawn+' skip='+skip+' err='+errCount+(errMsg?' msg='+errMsg:''));
     if(window.AndroidBike&&AndroidBike.onMapInfo){ try{AndroidBike.onMapInfo(drawn);}catch(e){} }
@@ -297,34 +341,31 @@ window.setBikes=function(json){
     console.log('setBikes OUTER ERROR: '+outer);
   }
 };
-var _stdLayer=null,_satLayer=null,_satOn=false;
-window.toggleLayer=function(){
-  try{
+var _satLayer=null,_satOn=false;
+window.setSatellite=function(enabled){
+  enabled=!!enabled;
+  if(enabled===_satOn) return;
+  if(enabled){
     if(!_satLayer){
       _satLayer=L.tileLayer('https://webst0{s}.is.autonavi.com/appmaptile?style=6&x={x}&y={y}&z={z}',{
         subdomains:'1234', maxZoom:19
       });
     }
-    if(_satOn){
-      map.removeLayer(_satLayer);
-      map.eachLayer(function(l){ if(l._url && l._url.indexOf('appmaptile')>=0 && l._url.indexOf('style=6')>=0) map.removeLayer(l); });
-      if(_stdLayer) _stdLayer.addTo(map);
-      _satOn=false;
-      console.log('layer: standard');
-    }else{
-      map.eachLayer(function(l){ if(l._url && l._url.indexOf('webrd')>=0) map.removeLayer(l); });
-      _satLayer.addTo(map);
-      _satOn=true;
-      console.log('layer: satellite');
-    }
-  }catch(e){ console.log('toggleLayer ERROR: '+e); }
+    map.removeLayer(_stdLayer);
+    _satLayer.addTo(map);
+  }else{
+    if(_satLayer) map.removeLayer(_satLayer);
+    _stdLayer.addTo(map);
+  }
+  _satOn=enabled;
+  console.log('layer: '+(_satOn?'satellite':'standard'));
 };
+window.toggleLayer=function(){ window.setSatellite(!_satOn); };
 window.MAP_READY=true;
 console.log('map ready probe='+window._PROBE);
 window.startPolling();
 window.moveTo=function(lat,lng){
-  var p=wgs2gcj(lat,lng);
-  map.setView(p,15);
+  map.setView([lat,lng],15);
 };
 </script>
 </body>

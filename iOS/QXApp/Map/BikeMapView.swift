@@ -2,16 +2,23 @@ import UIKit
 import SwiftUI
 import WebKit
 
-/// 地图：直接复用 Android 端 assets/map 里的 Leaflet + 高德瓦片页面。
-///
-/// 页面原本靠 `window.AndroidBike` 这个 JSBridge 取数据，这里在文档开始阶段注入
-/// 同名 shim，把取车、取围栏、点击车辆这三个回调转给 Swift，页面本身不用改。
+/// 地图：复用本地 Leaflet + 高德瓦片页面，全部坐标统一为 GCJ-02。
+/// 通过 AndroidBike shim 推送车辆/围栏，并用 qx 回传点击、还车点和地图中心。
 struct BikeMapView: UIViewRepresentable {
 
     var userPoint: GeoPoint?
     var bikes: [BikePin]
     var fences: [Fence]
+    var bleBikes: [String]
+    var selectedDistId: String?
+    var dropPoint: GeoPoint?
+    var dropLocked: Bool
+    var satellite: Bool
+    var focusPoint: GeoPoint?
+    var focusVersion: Int
     var onSelectBike: (BikePin) -> Void
+    var onDropMoved: (GeoPoint) -> Void
+    var onMapCenter: (GeoPoint) -> Void
 
     func makeUIView(context: Context) -> WKWebView {
         let controller = WKUserContentController()
@@ -40,11 +47,17 @@ struct BikeMapView: UIViewRepresentable {
     }
 
     func updateUIView(_ webView: WKWebView, context: Context) {
-        context.coordinator.apply(userPoint: userPoint, bikes: bikes, fences: fences)
+        context.coordinator.updateCallbacks(onSelectBike: onSelectBike, onDropMoved: onDropMoved,
+                                            onMapCenter: onMapCenter)
+        context.coordinator.apply(userPoint: userPoint, bikes: bikes, fences: fences,
+                                  bleBikes: bleBikes, selectedDistId: selectedDistId,
+                                  dropPoint: dropPoint, dropLocked: dropLocked,
+                                  satellite: satellite, focusPoint: focusPoint,
+                                  focusVersion: focusVersion)
     }
 
     func makeCoordinator() -> Coordinator {
-        Coordinator(onSelectBike: onSelectBike)
+        Coordinator(onSelectBike: onSelectBike, onDropMoved: onDropMoved, onMapCenter: onMapCenter)
     }
 
     /// 页面里的桥接对象：数据由 Swift 侧通过 window.__qxBikes / __qxFences 推送
@@ -55,7 +68,7 @@ struct BikeMapView: UIViewRepresentable {
       getFencesVer: function(){ return window.__qxFencesVer || 0; },
       getFencesJson: function(){ return window.__qxFences || '{}'; },
       onBikeClick: function(distId, label, distance){
-        try { window.webkit.messageHandlers.qx.postMessage({distId: distId, label: label, distance: distance}); } catch(e){}
+        try { window.webkit.messageHandlers.qx.postMessage({type: 'bike', distId: distId, label: label, distance: distance}); } catch(e){}
       },
       onMapInfo: function(){}
     };
@@ -64,17 +77,34 @@ struct BikeMapView: UIViewRepresentable {
     final class Coordinator: NSObject, WKNavigationDelegate, WKScriptMessageHandler {
 
         weak var webView: WKWebView?
-        private let onSelectBike: (BikePin) -> Void
+        private var onSelectBike: (BikePin) -> Void
+        private var onDropMoved: (GeoPoint) -> Void
+        private var onMapCenter: (GeoPoint) -> Void
         private var ready = false
         private var pending: [String] = []
         private var lastBikesKey = ""
         private var lastFencesKey = ""
+        private var lastDropKey: String?
+        private var lastSatellite: Bool?
+        private var lastFocusVersion: Int?
         private var bikesVersion = 0
         private var fencesVersion = 0
         private var latestBikes: [BikePin] = []
 
-        init(onSelectBike: @escaping (BikePin) -> Void) {
+        init(onSelectBike: @escaping (BikePin) -> Void,
+             onDropMoved: @escaping (GeoPoint) -> Void,
+             onMapCenter: @escaping (GeoPoint) -> Void) {
             self.onSelectBike = onSelectBike
+            self.onDropMoved = onDropMoved
+            self.onMapCenter = onMapCenter
+        }
+
+        func updateCallbacks(onSelectBike: @escaping (BikePin) -> Void,
+                             onDropMoved: @escaping (GeoPoint) -> Void,
+                             onMapCenter: @escaping (GeoPoint) -> Void) {
+            self.onSelectBike = onSelectBike
+            self.onDropMoved = onDropMoved
+            self.onMapCenter = onMapCenter
         }
 
         func webView(_ webView: WKWebView, didFinish navigation: WKNavigation!) {
@@ -83,13 +113,30 @@ struct BikeMapView: UIViewRepresentable {
             pending.removeAll()
         }
 
-        func apply(userPoint: GeoPoint?, bikes: [BikePin], fences: [Fence]) {
+        func apply(userPoint: GeoPoint?, bikes: [BikePin], fences: [Fence],
+                   bleBikes: [String], selectedDistId: String?, dropPoint: GeoPoint?,
+                   dropLocked: Bool, satellite: Bool, focusPoint: GeoPoint?, focusVersion: Int) {
             if let point = userPoint {
                 run("window.setMe && window.setMe(\(point.lat), \(point.lng))")
             }
 
-            let fenceKey = fences.map { "\($0.id)\($0.points.count)" }.joined(separator: ",")
-            if fenceKey != lastFencesKey, !fences.isEmpty {
+            if satellite != lastSatellite {
+                lastSatellite = satellite
+                run("window.setSatellite && window.setSatellite(\(satellite))")
+            }
+
+            if focusVersion != lastFocusVersion {
+                lastFocusVersion = focusVersion
+                if let point = focusPoint {
+                    run("window.moveTo && window.moveTo(\(point.lat), \(point.lng))")
+                }
+            }
+
+            let fenceKey = fences.map { fence in
+                let points = fence.points.map { "\($0.lat),\($0.lng)" }.joined(separator: ";")
+                return "\(fence.id):\(fence.type):\(points)"
+            }.joined(separator: "|")
+            if fenceKey != lastFencesKey {
                 lastFencesKey = fenceKey
                 fencesVersion += 1
                 let payload: [String: Any] = [
@@ -110,9 +157,22 @@ struct BikeMapView: UIViewRepresentable {
                      versionKey: "__qxFencesVer", call: "window.setFences")
             }
 
+            let dropKey = (dropPoint.map { "\($0.lat),\($0.lng)" } ?? "nil") + ":\(dropLocked)"
+            if dropKey != lastDropKey {
+                lastDropKey = dropKey
+                if let point = dropPoint {
+                    run("window.setDrop && window.setDrop(\(point.lat), \(point.lng), \(dropLocked))")
+                } else {
+                    run("window.setDrop && window.setDrop(null, null, \(dropLocked))")
+                }
+            }
+
             latestBikes = bikes
-            let bikeKey = bikes.map { "\($0.distId):\(Int($0.lat * 1e5)):\(Int($0.lng * 1e5)):\($0.battery)" }
-                .joined(separator: ",")
+            let bleSet = Set(bleBikes)
+            let bikeKey = bikes.map { bike in
+                let selected = selectedDistId.map { $0 == bike.distId } ?? false
+                return "\(bike.distId)|\(bike.bikeNo)|\(bike.lat)|\(bike.lng)|\(bike.battery)|\(bleSet.contains(bike.bikeNo))|\(selected)"
+            }.joined(separator: ",")
             guard bikeKey != lastBikesKey else { return }
             lastBikesKey = bikeKey
             bikesVersion += 1
@@ -121,9 +181,12 @@ struct BikeMapView: UIViewRepresentable {
                 "bike": bikes.map { bike in
                     var item: [String: Any] = [
                         "distId": bike.distId,
+                        "bikeNo": bike.bikeNo,
                         "distX": bike.lng,
                         "distY": bike.lat,
-                        "distance": bike.serverDistance
+                        "distance": bike.serverDistance,
+                        "ble": bleSet.contains(bike.bikeNo),
+                        "selected": selectedDistId.map { $0 == bike.distId } ?? false
                     ]
                     if bike.battery >= 0 {
                         item["batteryInfo"] = ["batteryPowerPercentage": bike.battery]
@@ -157,8 +220,20 @@ struct BikeMapView: UIViewRepresentable {
 
         func userContentController(_ userContentController: WKUserContentController,
                                    didReceive message: WKScriptMessage) {
-            guard let body = message.body as? [String: Any],
-                  let distId = body["distId"] as? String, !distId.isEmpty else { return }
+            guard let body = message.body as? [String: Any] else { return }
+            let type = body["type"] as? String ?? "bike"
+            if type == "center" || type == "drop" {
+                guard let lat = body["lat"] as? Double,
+                      let lng = body["lng"] as? Double else { return }
+                let point = GeoPoint(lat: lat, lng: lng)
+                if type == "drop" {
+                    onDropMoved(point)
+                } else {
+                    onMapCenter(point)
+                }
+                return
+            }
+            guard type == "bike", let distId = body["distId"] as? String, !distId.isEmpty else { return }
             if let pin = latestBikes.first(where: { $0.distId == distId }) {
                 onSelectBike(pin)
             } else {

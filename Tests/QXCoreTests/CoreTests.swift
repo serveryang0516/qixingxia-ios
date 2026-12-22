@@ -158,4 +158,255 @@ final class CoreTests: XCTestCase {
         XCTAssertEqual(MeituanApi.bikeNo(from: "HTTP200 {\"distId\":\"81234567890\"}"), decoded)
         XCTAssertEqual(MeituanApi.bikeNo(from: "HTTP200 {\"bikeNo\":\"ab12\"}"), "")
     }
+
+    func testBillDueAndCodableCompatibility() throws {
+        var bill = Bill()
+        bill.orderId = "O1"
+        bill.fee = 1
+        bill.actualPay = 0.995
+        bill.desc = "骑行卡"
+        bill.startMs = 1_700_000_000_000
+        bill.endMs = 1_700_000_060_000
+        XCTAssertEqual(bill.due, 0, accuracy: 0.000_001)
+        bill.actualPay = 0.9949
+        XCTAssertEqual(bill.due, 0.0051, accuracy: 0.000_001)
+        bill.paid = true
+        bill.actualPay = 0
+        XCTAssertEqual(bill.due, 0)
+
+        let data = try JSONEncoder().encode(bill)
+        XCTAssertEqual(try JSONDecoder().decode(Bill.self, from: data), bill)
+        let oldData = Data(#"{"orderId":"old","fee":1.5}"#.utf8)
+        let old = try JSONDecoder().decode(Bill.self, from: oldData)
+        XCTAssertEqual(old.orderId, "old")
+        XCTAssertEqual(old.fee, 1.5)
+        XCTAssertEqual(old.actualPay, 0)
+        XCTAssertFalse(old.paid)
+    }
+
+    func testParseBillsPaymentStatesMissingAmountSortAndDedup() throws {
+        let raw = #"""
+        HTTP200 {"code":0,"data":{"records":[
+          {"orderId":"U1","bikeId":"8123456789","startTime":1700000000000,
+           "endTime":1700000400000,"originFee":200,"actualFee":150,
+           "ridingPayStatus":1,"discountDesc":"骑行卡抵扣0.5元","distance":321},
+          {"orderId":"F0","bikeId":8123456788,"startTime":"1700000000000",
+           "endTime":"1700000300000","originFee":150,"actualFee":"0",
+           "ridingPayStatus":1,"discountDesc":"骑行卡抵扣1.5元"}
+        ]},"extra":{"orders":[
+          {"orderId":"P2","bikeId":"8123456787","startTime":1700000000000,
+           "endTime":1700000200000,"originFee":150,"actualFee":50,"ridingPayStatus":2},
+          {"orderId":"M0","bikeId":"8123456786","startTime":1700000000000,
+           "endTime":1700000100000,"originFee":150,"actualFee":null,"ridingPayStatus":1},
+          {"orderId":"U1","originFee":999,"actualFee":999,"endTime":1700000400000}
+        ]}}
+        """#
+        let bills = MeituanApi.parseBills(raw)
+        XCTAssertEqual(bills.map(\.orderId), ["U1", "F0", "P2", "M0"])
+
+        let unpaid = try XCTUnwrap(bills.first { $0.orderId == "U1" })
+        XCTAssertEqual(unpaid.bikeNo, "8123456789")
+        XCTAssertEqual(unpaid.startMs, 1_700_000_000_000)
+        XCTAssertEqual(unpaid.endMs, 1_700_000_400_000)
+        XCTAssertEqual(unpaid.durationSeconds, 400, accuracy: 0.000_001)
+        XCTAssertEqual(unpaid.distanceMeters, 321)
+        XCTAssertEqual(unpaid.fee, 2, accuracy: 0.000_001)
+        XCTAssertEqual(unpaid.actualPay, 0.5, accuracy: 0.000_001)
+        XCTAssertEqual(unpaid.due, 1.5, accuracy: 0.000_001)
+        XCTAssertEqual(unpaid.desc, "骑行卡抵扣0.5元")
+        XCTAssertFalse(unpaid.paid)
+        XCTAssertTrue(unpaid.settling)
+        XCTAssertTrue(unpaid.estimated)
+
+        let free = try XCTUnwrap(bills.first { $0.orderId == "F0" })
+        XCTAssertTrue(free.paid)
+        XCTAssertEqual(free.actualPay, 1.5, accuracy: 0.000_001)
+        XCTAssertEqual(free.due, 0)
+        XCTAssertFalse(free.settling)
+        XCTAssertFalse(free.estimated)
+
+        let settled = try XCTUnwrap(bills.first { $0.orderId == "P2" })
+        XCTAssertTrue(settled.paid)
+        XCTAssertEqual(settled.due, 0)
+
+        let missing = try XCTUnwrap(bills.first { $0.orderId == "M0" })
+        XCTAssertFalse(missing.paid, "actualFee 缺失不能当成明确 0")
+        XCTAssertEqual(missing.fee, 1.5, accuracy: 0.000_001)
+        XCTAssertEqual(missing.actualPay, 0)
+        XCTAssertEqual(missing.due, 1.5, accuracy: 0.000_001)
+        XCTAssertTrue(missing.estimated)
+    }
+
+    func testParseBillsLegacyFieldsWithoutInventingPaidState() {
+        let raw = #"{"data":[{"orderid":"L1","bikeNo":"8123456789","totalAmount":"2.50元","actualPay":"0.5","paid":true},{"orderId":"L2","amount":1.5}]}"#
+        let bills = MeituanApi.parseBills(raw)
+        XCTAssertEqual(bills.count, 2)
+        XCTAssertEqual(bills[0].fee, 2.5, accuracy: 0.000_001)
+        XCTAssertEqual(bills[0].actualPay, 0.5, accuracy: 0.000_001)
+        XCTAssertTrue(bills[0].paid)
+        XCTAssertFalse(bills[1].paid)
+        XCTAssertEqual(bills[1].actualPay, 0)
+    }
+
+    func testParseSettlementDiscountAndMissingShouldPay() throws {
+        let raw = #"HTTP200 {"data":{"marketDescModel":{"shouldPay":"2.0元","actualPay":"0","marketDesc":"骑行卡抵扣1.5元","payLink":"https:\/\/pay.meituan.com\/cashier?id=O1"}}}"#
+        let bill = try XCTUnwrap(MeituanApi.parseSettlement(
+            raw, orderId: "O1", bikeNo: "8123456789",
+            startMs: 1_700_000_000_000, endMs: 1_700_000_090_000
+        ))
+        XCTAssertEqual(bill.orderId, "O1")
+        XCTAssertEqual(bill.fee, 2, accuracy: 0.000_001)
+        XCTAssertEqual(bill.actualPay, 1.5, accuracy: 0.000_001)
+        XCTAssertEqual(bill.due, 0.5, accuracy: 0.000_001)
+        XCTAssertEqual(bill.desc, "骑行卡抵扣1.5元")
+        XCTAssertFalse(bill.paid)
+        XCTAssertFalse(bill.estimated)
+        XCTAssertEqual(bill.durationSeconds, 90)
+        XCTAssertEqual(bill.payUrl, "https://pay.meituan.com/cashier?id=O1")
+
+        let full = try XCTUnwrap(MeituanApi.parseSettlement(
+            #"{"shouldPay":1.5,"realPay":0,"discountDesc":"骑行卡抵扣1.5元"}"#,
+            orderId: "F1", bikeNo: "B1", startMs: 0, endMs: 0
+        ))
+        XCTAssertTrue(full.paid)
+        XCTAssertEqual(full.due, 0)
+        XCTAssertEqual(full.actualPay, 1.5, accuracy: 0.000_001)
+        XCTAssertNil(MeituanApi.parseSettlement(
+            #"{"actualPay":0,"marketDesc":"骑行卡抵扣1.5元"}"#,
+            orderId: "missing", bikeNo: "B1", startMs: 0, endMs: 0
+        ))
+        XCTAssertTrue(MeituanApi.parseSettlement(
+            #"{"shouldPay":0}"#, orderId: "zero", bikeNo: "B1", startMs: 0, endMs: 0
+        )?.paid == true)
+    }
+
+    func testPickPayURLPrioritySchemesAndEscapedSlashes() {
+        let raw = #"{"orderUrl":"https:\/\/www.meituan.com\/order","cashier":"https:\/\/pay.meituan.com\/cashier?id=1","app":"imeituan://www.meituan.com/bike/order_page"}"#
+        XCTAssertEqual(MeituanApi.pickPayURL(raw), "https://pay.meituan.com/cashier?id=1")
+        XCTAssertEqual(
+            MeituanApi.pickPayURL(#"{"scheme":"imeituan:\/\/www.meituan.com\/bike\/order_page"}"#),
+            "imeituan://www.meituan.com/bike/order_page"
+        )
+        XCTAssertEqual(MeituanApi.pickPayURL(#"{"url":"weixin://wxpay"}"#), "weixin://wxpay")
+        XCTAssertEqual(MeituanApi.pickPayURL(#"{"url":"https://www.meituan.com/order"}"#), "")
+        XCTAssertEqual(MeituanApi.pickPayURL(nil), "")
+    }
+
+    func testApplySettlePageAuthoritativeAmountAndPayURL() {
+        var original = Bill()
+        original.orderId = "O1"
+        original.fee = 2
+        original.actualPay = 0
+        original.paid = false
+        original.settling = true
+        original.estimated = true
+        var other = Bill()
+        other.orderId = "O2"
+        other.fee = 9
+
+        let raw = #"HTTP200 {"orderDetail":{"unpaidFee":50,"deductionFee":150},"payLink":"https:\/\/pay.meituan.com\/settle?id=O1"}"#
+        let updated = MeituanApi.applySettlePage(raw, orderId: "O1", to: [original, other])
+        XCTAssertEqual(updated[0].fee, 2, accuracy: 0.000_001)
+        XCTAssertEqual(updated[0].actualPay, 1.5, accuracy: 0.000_001)
+        XCTAssertEqual(updated[0].due, 0.5, accuracy: 0.000_001)
+        XCTAssertFalse(updated[0].paid)
+        XCTAssertTrue(updated[0].settling)
+        XCTAssertFalse(updated[0].estimated)
+        XCTAssertEqual(updated[0].payUrl, "https://pay.meituan.com/settle?id=O1")
+        XCTAssertEqual(updated[1], other)
+
+        let paid = MeituanApi.applySettlePage(
+            #"{"unpaidFee":0,"deductionFee":200}"#, orderId: "O1", to: updated
+        )
+        XCTAssertTrue(paid[0].paid)
+        XCTAssertEqual(paid[0].due, 0)
+        XCTAssertEqual(paid[0].actualPay, 2, accuracy: 0.000_001)
+        XCTAssertFalse(paid[0].settling)
+
+        let missing = MeituanApi.applySettlePage(
+            #"{"deductionFee":200,"payLink":"alipays://platformapi/startapp"}"#, orderId: "O1", to: [original]
+        )
+        XCTAssertEqual(missing[0].fee, original.fee)
+        XCTAssertEqual(missing[0].actualPay, original.actualPay)
+        XCTAssertTrue(missing[0].estimated)
+        XCTAssertEqual(missing[0].payUrl, "alipays://platformapi/startapp")
+    }
+
+    func testLockResponseAcceptanceAndPhysicalConfirmation() {
+        XCTAssertFalse(MeituanApi.isLockCheckAccepted(nil))
+        XCTAssertFalse(MeituanApi.isLockCheckAccepted("ERR timeout"))
+        XCTAssertFalse(MeituanApi.isLockCheckAccepted("HTTP200 {}"))
+        for code in ["500400", "250", "103008"] {
+            XCTAssertFalse(MeituanApi.isLockCheckAccepted("HTTP200 {\"code\":\(code)}"))
+        }
+        for code in ["0", "102200", "500200", "692"] {
+            XCTAssertTrue(MeituanApi.isLockCheckAccepted("HTTP200 {\"code\":\(code)}"))
+        }
+        XCTAssertTrue(MeituanApi.isLockCommandAccepted("HTTP200 {\"code\":0}"))
+        XCTAssertTrue(MeituanApi.isLockCommandAccepted("HTTP200 {\"code\":\"102200\"}"))
+        XCTAssertFalse(MeituanApi.isLockCommandAccepted("HTTP200 {\"code\":500200}"))
+        XCTAssertFalse(MeituanApi.isLockCommandAccepted("HTTP200 {}"))
+
+        XCTAssertTrue(MeituanApi.isPhysicalLockConfirmed(#"{"physicalLockTime":1700000000000}"#))
+        XCTAssertTrue(MeituanApi.isPhysicalLockConfirmed(#"{"data":{"physicalLockTime":"2026-01-01 10:00:00"}}"#))
+        for raw in [
+            #"{"physicalLockTime":0}"#, #"{"physicalLockTime":"0"}"#,
+            #"{"physicalLockTime":null}"#, #"{"physicalLockTime":""}"#,
+            #"{"code":0,"orderId":null}"#
+        ] {
+            XCTAssertFalse(MeituanApi.isPhysicalLockConfirmed(raw))
+        }
+    }
+
+    func testGeoGeometryParkingNoParkAndNearestCenter() {
+        func fence(_ type: Int, lat: Double, lng: Double) -> Fence {
+            var fence = Fence()
+            fence.type = type
+            fence.points = [
+                GeoPoint(lat: lat, lng: lng),
+                GeoPoint(lat: lat, lng: lng + 0.01),
+                GeoPoint(lat: lat + 0.01, lng: lng + 0.01),
+                GeoPoint(lat: lat + 0.01, lng: lng)
+            ]
+            return fence
+        }
+        let parking = fence(102, lat: 0, lng: 0)
+        let noPark = fence(103, lat: 0.02, lng: 0)
+        let otherType = fence(101, lat: 0.04, lng: 0)
+        let fences = [parking, noPark, otherType]
+        let inside = GeoPoint(lat: 0.005, lng: 0.005)
+        XCTAssertTrue(GeoGeometry.contains(inside, in: parking))
+        XCTAssertTrue(GeoGeometry.contains(GeoPoint(lat: 0, lng: 0.005), in: parking))
+        XCTAssertTrue(GeoGeometry.isInParking(inside, fences: fences))
+        XCTAssertFalse(GeoGeometry.isInNoPark(inside, fences: fences))
+        XCTAssertTrue(GeoGeometry.isInNoPark(GeoPoint(lat: 0.025, lng: 0.005), fences: fences))
+        XCTAssertFalse(GeoGeometry.isInNoPark(GeoPoint(lat: 0.045, lng: 0.005), fences: fences))
+        XCTAssertFalse(GeoGeometry.isInNoPark(GeoPoint(lat: 0.019999, lng: 0.005), fences: fences))
+        XCTAssertFalse(GeoGeometry.isInParking(GeoPoint(lat: -0.000001, lng: 0.005), fences: fences))
+
+        let farParking = fence(102, lat: 0.1, lng: 0)
+        let center = GeoGeometry.nearestParkingCenter(inside, fences: [farParking, noPark, parking])
+        XCTAssertEqual(center?.lat, 0.005)
+        XCTAssertEqual(center?.lng, 0.005)
+        XCTAssertEqual(
+            GeoGeometry.nearestParkingDistance(inside, fences: [farParking, noPark, parking]),
+            0, accuracy: 0.000_001
+        )
+        XCTAssertEqual(GeoGeometry.nearestParkingDistance(inside, fences: [noPark]), -1)
+        XCTAssertNil(GeoGeometry.nearestParkingCenter(inside, fences: [noPark]))
+        XCTAssertEqual(
+            GeoGeometry.distanceMeters(GeoPoint(lat: 0, lng: 0), GeoPoint(lat: 1, lng: 0)),
+            111_195, accuracy: 100
+        )
+    }
+
+    func testGCJToWGSIterativeRoundTrip() {
+        let original = GeoPoint(lat: 38.9140, lng: 121.6147)
+        let gcj = CoordConvert.wgs2gcj(lat: original.lat, lng: original.lng)
+        let restored = CoordConvert.gcj2wgs(lat: gcj.lat, lng: gcj.lng)
+        XCTAssertEqual(restored.lat, original.lat, accuracy: 1e-8)
+        XCTAssertEqual(restored.lng, original.lng, accuracy: 1e-8)
+        let outside = CoordConvert.gcj2wgs(lat: 48.8566, lng: 2.3522)
+        XCTAssertEqual(outside, GeoPoint(lat: 48.8566, lng: 2.3522))
+    }
 }

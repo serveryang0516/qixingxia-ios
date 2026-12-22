@@ -16,6 +16,7 @@ final class ScanController: NSObject, ObservableObject {
     @Published private(set) var lastCode = ""
     @Published private(set) var hint = "把车锁二维码放入取景框"
     @Published private(set) var running = false
+    @Published private(set) var torchOn = false
 
     /// 识别成功后回调（车号或原始字符串）
     var onCode: ((String) -> Void)?
@@ -23,6 +24,7 @@ final class ScanController: NSObject, ObservableObject {
     let session = AVCaptureSession()
     private var output = AVCaptureVideoDataOutput()
     private let queue = DispatchQueue(label: "qx.scan.frames")
+    private var captureDevice: AVCaptureDevice?
     /// 只在采集串行队列里读写，不参与主线程隔离
     private nonisolated(unsafe) var lastAttemptTime: CFTimeInterval = 0
     private var configured = false
@@ -32,6 +34,7 @@ final class ScanController: NSObject, ObservableObject {
     }
 
     func start() {
+        lastCode = ""
         AVCaptureDevice.requestAccess(for: .video) { [weak self] granted in
             Task { @MainActor in
                 guard let self else { return }
@@ -46,10 +49,42 @@ final class ScanController: NSObject, ObservableObject {
     }
 
     func stop() {
+        if torchOn { setTorch(false) }
         if session.isRunning {
             session.stopRunning()
         }
         running = false
+    }
+
+    func toggleTorch() {
+        setTorch(!torchOn)
+    }
+
+    private func setTorch(_ on: Bool) {
+        guard let device = captureDevice ?? AVCaptureDevice.default(for: .video), device.hasTorch else {
+            hint = "当前设备手电筒不可用"
+            return
+        }
+        do {
+            try device.lockForConfiguration()
+            device.torchMode = on ? .on : .off
+            device.unlockForConfiguration()
+            torchOn = on
+        } catch {
+            hint = "手电筒切换失败"
+        }
+    }
+
+    /// 相册图片识别，复用与实时扫码相同的 Vision 引擎。
+    func recognize(_ image: UIImage) async -> String? {
+        guard let cgImage = image.cgImage else { return nil }
+        return await Task.detached(priority: .userInitiated) {
+            let request = VNDetectBarcodesRequest()
+            request.symbologies = [.qr]
+            let handler = VNImageRequestHandler(cgImage: cgImage, orientation: .up, options: [:])
+            guard let _ = try? handler.perform([request]) else { return nil }
+            return request.results?.first(where: { $0.symbology == .qr })?.payloadStringValue
+        }.value
     }
 
     private func configureIfNeeded() {
@@ -60,6 +95,7 @@ final class ScanController: NSObject, ObservableObject {
         if let device = AVCaptureDevice.default(.builtInWideAngleCamera, for: .video, position: .back),
            let input = try? AVCaptureDeviceInput(device: device),
            session.canAddInput(input) {
+            captureDevice = device
             session.addInput(input)
         }
         output.videoSettings = [kCVPixelBufferPixelFormatTypeKey as String: kCVPixelFormatType_420YpCbCr8BiPlanarFullRange]
@@ -82,8 +118,8 @@ final class ScanController: NSObject, ObservableObject {
     private func handle(codes: [VNBarcodeObservation]) {
         guard running, let code = codes.first(where: { $0.symbology == .qr })?.payloadStringValue,
               !code.isEmpty else { return }
-        // 一帧识别成功就关闭回调闸门，避免连续帧触发多次开锁。
-        running = false
+        // 同一码不重复回调；有效码由界面停止，不支持的码仍可继续扫描下一辆。
+        guard code != lastCode else { return }
         lastCode = code
         onCode?(code)
     }

@@ -232,28 +232,34 @@ final class AccountSession: ObservableObject {
         }
     }
 
-    /// 上传本机真实扫描到的「编号|MAC」
-    func uploadBleSeen(_ pairs: [String]) async {
+    /// 上传本机真实扫描到的「编号|MAC」，只有服务端明确确认才算成功。
+    @discardableResult
+    func uploadBleSeen(_ pairs: [String]) async -> Bool {
         load()
-        guard !session.isEmpty else { return }
+        guard !session.isEmpty, !pairs.isEmpty else { return false }
         var body = bleBody()
         body["pairs"] = pairs
-        _ = try? await PinnedSession.shared.postJSON(
-            url: Self.host.appendingPathComponent("v2/ble/seen"), body: body)
+        do {
+            let response = try await PinnedSession.shared.postJSON(
+                url: Self.host.appendingPathComponent("v2/ble/seen"), body: body)
+            return response["ok"] as? Bool == true
+        } catch {
+            return false
+        }
     }
 
-    /// 拉取云端合并后的全量蓝牙车辆数据
-    func fetchBleVehicles() async -> [String] {
+    /// 拉取云端合并后的全量蓝牙车辆数据；nil 表示请求失败，空数组才是云端无数据。
+    func fetchBleVehicles() async -> [String]? {
         load()
-        guard !session.isEmpty else { return [] }
+        guard !session.isEmpty else { return nil }
         do {
             let resp = try await PinnedSession.shared.postJSON(
                 url: Self.host.appendingPathComponent("v2/ble/vehicles"), body: bleBody())
-            guard resp["ok"] as? Bool == true else { return [] }
+            guard resp["ok"] as? Bool == true else { return nil }
             let raw = (resp["vehicles"] as? [Any]) ?? (resp["pairs"] as? [Any]) ?? []
             return raw.compactMap { $0 as? String }
         } catch {
-            return []
+            return nil
         }
     }
 

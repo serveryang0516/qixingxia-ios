@@ -1,4 +1,5 @@
 import Foundation
+import CoreFoundation
 
 #if canImport(FoundationNetworking)
 import FoundationNetworking
@@ -1050,6 +1051,400 @@ public final class MeituanApi {
             return "EXPIRED"
         }
         return MeituanApi.isTokenAccepted(raw) ? "OK" : "ERR"
+    }
+
+    // MARK: - 账单、结算与还车结果
+
+    /// totalRidingHistory 原始响应 → 账单；金额字段 originFee/actualFee 的单位都是分。
+    public static func parseBills(_ raw: String) -> [Bill] {
+        guard let root = jsonObject(from: raw) else { return [] }
+        var items: [[String: Any]] = []
+        collectOrderItems(from: root, into: &items)
+        var seen = Set<String>()
+        var bills: [Bill] = []
+        for item in items {
+            let orderId = directText(item, keys: ["orderId", "orderid", "orderID", "order_id"])
+            guard !orderId.isEmpty, !seen.contains(orderId) else { continue }
+            seen.insert(orderId)
+
+            var bill = Bill()
+            bill.orderId = orderId
+            bill.bikeNo = directText(item, keys: ["bikeId", "bikeNo", "bikeNumber", "bikeno"])
+            bill.startMs = directTimestamp(item, keys: [
+                "startTime", "startTimeStr", "beginTime", "rideStartTime", "orderStartTime"
+            ])
+            bill.endMs = directTimestamp(item, keys: [
+                "endTime", "endTimeStr", "finishTime", "rideEndTime", "orderEndTime"
+            ])
+            bill.startTime = directText(item, keys: ["startTime", "startTimeStr", "beginTime"])
+            bill.endTime = directText(item, keys: ["endTime", "endTimeStr", "finishTime"])
+            if bill.startTime.isEmpty { bill.startTime = formatBillTime(bill.startMs) }
+            if bill.endTime.isEmpty { bill.endTime = formatBillTime(bill.endMs) }
+            if bill.startMs > 0 && bill.endMs > bill.startMs {
+                bill.durationSeconds = (bill.endMs - bill.startMs) / 1000
+            } else {
+                bill.durationSeconds = directNumber(item, keys: [
+                    "durationSeconds", "duration", "ridingTime", "rideTime"
+                ]) ?? 0
+            }
+            bill.distanceMeters = directNumber(item, keys: ["distance", "distanceMeters"]) ?? 0
+            bill.desc = directText(item, keys: [
+                "discountDesc", "marketDesc", "cardDesc", "marketTagDesc"
+            ])
+
+            let originCents = directNumber(item, keys: ["originFee", "originAmount"])
+            let actualCents = directNumber(item, keys: ["actualFee"])
+            let due = actualCents.map { $0 / 100 }
+            var origin = originCents.map { $0 / 100 }
+            if (origin ?? 0) <= 0, let due, due > 0 { origin = due }
+            let legacyFee = directMoney(item, keys: [
+                "totalAmount", "amount", "shouldPay", "fee"
+            ])
+            bill.fee = origin ?? due ?? legacyFee ?? 0
+
+            let status = directText(item, keys: ["ridingPayStatus", "payStatus"])
+            let explicitZero = actualCents.map { $0 <= 0.5 } ?? false
+            let settled = status == "2" || status.lowercased() == "paid" || status == "已支付"
+            let legacyPaid = directBool(item, keys: ["paid", "isPaid"])
+            bill.paid = settled || explicitZero || (status.isEmpty && legacyPaid == true)
+
+            let legacyActual = directMoney(item, keys: [
+                "actualPay", "realPay", "paidAmount", "payAmount"
+            ])
+            if let due {
+                bill.actualPay = max(bill.fee - due, 0)
+            } else if let legacyActual {
+                bill.actualPay = legacyActual
+            } else if bill.paid {
+                // 已付状态足以确认无待付，但不能反作用于未付且缺金额的记录。
+                bill.actualPay = max(bill.fee, 0)
+            } else {
+                bill.actualPay = 0
+            }
+            bill.settling = !bill.paid
+            bill.estimated = bill.settling
+            bill.payUrl = directText(item, keys: ["payUrl", "payURL"])
+            bills.append(bill)
+        }
+        return bills.enumerated().sorted { lhs, rhs in
+            if lhs.element.endMs == rhs.element.endMs { return lhs.offset < rhs.offset }
+            return lhs.element.endMs > rhs.element.endMs
+        }.map { $0.element }
+    }
+
+    /// 从还车、endPage 或 riding/status 响应中生成真实结算账单；缺应付字段时不编造账单。
+    public static func parseSettlement(_ raw: String?, orderId: String, bikeNo: String,
+                                       startMs: Double, endMs: Double) -> Bill? {
+        guard let root = jsonObject(from: raw),
+              let should = moneyValue(firstJSONValue(root, keys: [
+                "shouldPay", "totalAmount", "amount", "orderAmount"
+              ])), should >= 0 else { return nil }
+        let actual = moneyValue(firstJSONValue(root, keys: [
+            "actualPay", "realPay", "paidAmount", "payAmount"
+        ])) ?? 0
+        let discount = settlementDiscount(root)
+        // 与 MainActivity.showFee 一致：有骑行卡/券抵扣时，actualPay 是折后金额，
+        // 不能再按「应付 - 实付 - 优惠」重复扣除。
+        let due = max(0, discount > 0 ? should - discount : should - actual)
+
+        var bill = Bill()
+        let responseOrderId = textValue(firstJSONValue(root, keys: ["orderId", "orderid"]))
+        bill.orderId = responseOrderId.isEmpty || responseOrderId == "null" ? orderId : responseOrderId
+        bill.bikeNo = bikeNo
+        bill.startMs = startMs
+        bill.endMs = endMs
+        bill.startTime = formatBillTime(startMs)
+        bill.endTime = formatBillTime(endMs)
+        bill.durationSeconds = endMs > startMs ? (endMs - startMs) / 1000 : 0
+        bill.fee = should
+        bill.actualPay = max(should - due, 0)
+        bill.desc = textValue(firstJSONValue(root, keys: [
+            "marketDesc", "discountDesc", "cardDesc", "marketTagDesc"
+        ]))
+        bill.paid = due <= 0.005 + 1e-12
+        bill.settling = false
+        bill.estimated = false
+        bill.payUrl = pickPayURL(raw)
+        return bill
+    }
+
+    /// 从未支付拦截页挑选收银台或支付深链。
+    public static func pickPayURL(_ raw: String?) -> String {
+        guard let raw, !raw.isEmpty else { return "" }
+        let text = raw.replacingOccurrences(of: "\\/", with: "/")
+        let pattern = "(?:https?|imeituan|meituan|alipays|weixin)://[^\"'\\\\\\s]{4,900}"
+        guard let regex = try? NSRegularExpression(pattern: pattern) else { return "" }
+        let range = NSRange(text.startIndex..<text.endIndex, in: text)
+        let urls = regex.matches(in: text, range: range).compactMap { match -> String? in
+            guard let range = Range(match.range, in: text) else { return nil }
+            return String(text[range])
+        }
+        // 先全局找收银台，避免前面的普通订单链接抢走后面的支付链接。
+        for url in urls {
+            let lower = url.lowercased()
+            if lower.contains("pay") || lower.contains("cashier") || lower.contains("settle") {
+                return url
+            }
+        }
+        // 普通 H5 订单页通常没有支付能力；美团/支付宝/微信深链可作为兜底。
+        for url in urls {
+            let lower = url.lowercased()
+            if lower.hasPrefix("imeituan://") || lower.hasPrefix("meituan://")
+                || lower.hasPrefix("alipays://") || lower.hasPrefix("weixin://") {
+                return url
+            }
+        }
+        return ""
+    }
+
+    /// 用拦截页权威金额（分）覆盖对应订单，并保存支付地址。
+    public static func applySettlePage(_ raw: String?, orderId: String,
+                                       to bills: [Bill]) -> [Bill] {
+        guard !orderId.isEmpty else { return bills }
+        var result = bills
+        let root = jsonObject(from: raw)
+        let unpaidCents = root.flatMap {
+            strictNumber(firstJSONValue($0, keys: ["unpaidFee"]))
+        }.flatMap { $0 >= 0 ? $0 : nil }
+        let deductionCents = max(0, root.flatMap {
+            strictNumber(firstJSONValue($0, keys: ["deductionFee"]))
+        } ?? 0)
+        let payUrl = pickPayURL(raw)
+
+        for index in result.indices where result[index].orderId == orderId {
+            if let unpaidCents {
+                let unpaid = unpaidCents / 100
+                let deduction = deductionCents / 100
+                result[index].fee = unpaid + deduction
+                result[index].actualPay = deduction
+                result[index].paid = unpaid <= 0.005 + 1e-12
+                result[index].settling = !result[index].paid
+                result[index].estimated = false
+            }
+            if !payUrl.isEmpty { result[index].payUrl = payUrl }
+        }
+        return result
+    }
+
+    /// 与 Android 一致：check 只排除鉴权、无订单和明确位置拒绝，其余业务码允许继续探测。
+    public static func isLockCheckAccepted(_ raw: String?) -> Bool {
+        guard let raw, !raw.hasPrefix("ERR"), raw.contains("\"code\"") else { return false }
+        let code = businessCode(raw)
+        return !code.isEmpty && code != "500400" && code != "250" && code != "103008"
+    }
+
+    /// command 只表示指令受理，不能代替物理关锁确认。
+    public static func isLockCommandAccepted(_ raw: String?) -> Bool {
+        guard let raw, !raw.hasPrefix("ERR") else { return false }
+        let code = businessCode(raw)
+        return code == "0" || code == "102200"
+    }
+
+    /// 仅 physicalLockTime 能在此确认物理关锁；无活跃订单由调用方结合 rideState 另行判断。
+    public static func isPhysicalLockConfirmed(_ raw: String?) -> Bool {
+        guard let root = jsonObject(from: raw),
+              let value = firstJSONValue(root, keys: ["physicalLockTime"]) else { return false }
+        if value is NSNull || isBoolean(value) { return false }
+        if let number = strictNumber(value) { return number != 0 }
+        let text = textValue(value).trimmingCharacters(in: .whitespacesAndNewlines)
+        return !text.isEmpty && text != "0" && text.lowercased() != "null"
+    }
+
+    private static func jsonObject(from raw: String?) -> Any? {
+        guard var text = raw?.trimmingCharacters(in: .whitespacesAndNewlines), !text.isEmpty else {
+            return nil
+        }
+        if text.hasPrefix("HTTP") {
+            guard let start = text.firstIndex(where: { $0 == "{" || $0 == "[" }) else { return nil }
+            text = String(text[start...])
+        }
+        guard let data = text.data(using: .utf8) else { return nil }
+        return try? JSONSerialization.jsonObject(with: data)
+    }
+
+    private static func embeddedJSONObject(_ text: String) -> Any? {
+        let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard trimmed.hasPrefix("{") || trimmed.hasPrefix("[") else { return nil }
+        return jsonObject(from: trimmed)
+    }
+
+    /// 只收集数组里的订单对象，同时递归穿透 data/list/orderList 等任意层级。
+    private static func collectOrderItems(from value: Any, into out: inout [[String: Any]]) {
+        if let dictionary = value as? [String: Any] {
+            for key in dictionary.keys.sorted() {
+                if let nested = dictionary[key] { collectOrderItems(from: nested, into: &out) }
+            }
+        } else if let array = value as? [Any] {
+            for element in array {
+                if let dictionary = element as? [String: Any],
+                   !directText(dictionary, keys: ["orderId", "orderid", "orderID", "order_id"]).isEmpty {
+                    out.append(dictionary)
+                }
+                collectOrderItems(from: element, into: &out)
+            }
+        }
+    }
+
+    private static func firstJSONValue(_ value: Any, keys: [String]) -> Any? {
+        if let dictionary = value as? [String: Any] {
+            for key in keys {
+                if let result = dictionary[key], !(result is NSNull) { return result }
+            }
+            for key in dictionary.keys.sorted() {
+                guard let nested = dictionary[key] else { continue }
+                if let result = firstJSONValue(nested, keys: keys) { return result }
+            }
+        } else if let array = value as? [Any] {
+            for nested in array {
+                if let result = firstJSONValue(nested, keys: keys) { return result }
+            }
+        } else if let text = value as? String, let nested = embeddedJSONObject(text) {
+            return firstJSONValue(nested, keys: keys)
+        }
+        return nil
+    }
+
+    private static func allJSONValues(_ value: Any, keys: Set<String>) -> [Any] {
+        var result: [Any] = []
+        if let dictionary = value as? [String: Any] {
+            for key in dictionary.keys.sorted() {
+                guard let nested = dictionary[key] else { continue }
+                if keys.contains(key), !(nested is NSNull) { result.append(nested) }
+                result.append(contentsOf: allJSONValues(nested, keys: keys))
+            }
+        } else if let array = value as? [Any] {
+            for nested in array { result.append(contentsOf: allJSONValues(nested, keys: keys)) }
+        } else if let text = value as? String, let nested = embeddedJSONObject(text) {
+            result.append(contentsOf: allJSONValues(nested, keys: keys))
+        }
+        return result
+    }
+
+    private static func directText(_ dictionary: [String: Any], keys: [String]) -> String {
+        for key in keys {
+            guard let value = dictionary[key] else { continue }
+            let text = textValue(value)
+            if !text.isEmpty && text.lowercased() != "null" { return text }
+        }
+        return ""
+    }
+
+    private static func textValue(_ value: Any?) -> String {
+        guard let value, !(value is NSNull), !isBoolean(value) else { return "" }
+        if let text = value as? String {
+            return text.trimmingCharacters(in: .whitespacesAndNewlines)
+        }
+        if let number = value as? NSNumber { return number.stringValue }
+        return ""
+    }
+
+    private static func isBoolean(_ value: Any) -> Bool {
+        guard let number = value as? NSNumber else { return value is Bool }
+        return CFGetTypeID(number) == CFBooleanGetTypeID()
+    }
+
+    /// 严格数值转换：缺失、空串、null、布尔值和带单位文案都不是数值 0。
+    private static func strictNumber(_ value: Any?) -> Double? {
+        guard let value, !(value is NSNull), !isBoolean(value) else { return nil }
+        let number: Double?
+        if let value = value as? NSNumber {
+            number = value.doubleValue
+        } else if let text = value as? String {
+            number = Double(text.trimmingCharacters(in: .whitespacesAndNewlines))
+        } else {
+            number = nil
+        }
+        guard let number, number.isFinite else { return nil }
+        return number
+    }
+
+    private static func moneyValue(_ value: Any?) -> Double? {
+        if let number = strictNumber(value) { return number }
+        guard let text = textValue(value).nilIfEmpty,
+              let match = text.firstMatch(of: "([0-9]+(?:\\.[0-9]+)?)"),
+              let number = Double(match), number.isFinite else { return nil }
+        return number
+    }
+
+    private static func directNumber(_ dictionary: [String: Any], keys: [String]) -> Double? {
+        for key in keys {
+            if let number = strictNumber(dictionary[key]), number >= 0 { return number }
+        }
+        return nil
+    }
+
+    private static func directMoney(_ dictionary: [String: Any], keys: [String]) -> Double? {
+        for key in keys {
+            if let number = moneyValue(dictionary[key]), number >= 0 { return number }
+        }
+        return nil
+    }
+
+    private static func directBool(_ dictionary: [String: Any], keys: [String]) -> Bool? {
+        for key in keys {
+            guard let value = dictionary[key] else { continue }
+            if let bool = value as? Bool { return bool }
+            if let text = value as? String {
+                switch text.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() {
+                case "true", "1", "yes": return true
+                case "false", "0", "no": return false
+                default: break
+                }
+            }
+        }
+        return nil
+    }
+
+    private static func directTimestamp(_ dictionary: [String: Any], keys: [String]) -> Double {
+        for key in keys {
+            guard let value = dictionary[key] else { continue }
+            if let number = strictNumber(value), number > 0 {
+                // 兼容少数旧接口的秒时间戳，新接口的 13 位毫秒原样保留。
+                return number < 100_000_000_000 ? number * 1000 : number
+            }
+            if let text = value as? String {
+                let millis = parseTimeMillis(text, now: Int64(Date().timeIntervalSince1970 * 1000))
+                if millis > 0 { return Double(millis) }
+            }
+        }
+        return 0
+    }
+
+    private static func settlementDiscount(_ root: Any) -> Double {
+        let structuredKeys: Set<String> = [
+            "discountAmount", "couponAmount", "cardDiscount", "deductAmount",
+            "reduceAmount", "preferentialAmount", "marketAmount", "payDiscount"
+        ]
+        var discount = 0.0
+        for value in allJSONValues(root, keys: structuredKeys) {
+            if let amount = moneyValue(value), amount > discount { discount = amount }
+        }
+        let descriptionKeys: Set<String> = [
+            "marketDesc", "marketTagDesc", "discountDesc", "cardDesc"
+        ]
+        for value in allJSONValues(root, keys: descriptionKeys) {
+            let text = textValue(value)
+            guard text.contains("抵扣") || text.contains("优惠") || text.contains("减免")
+                    || text.contains("已减") || text.contains("卡") else { continue }
+            if let amount = moneyValue(text), amount > discount { discount = amount }
+        }
+        return discount
+    }
+
+    private static func businessCode(_ raw: String) -> String {
+        if let root = jsonObject(from: raw) {
+            return textValue(firstJSONValue(root, keys: ["code"]))
+        }
+        return JsonScan.findCode(raw)
+    }
+
+    private static func formatBillTime(_ milliseconds: Double) -> String {
+        guard milliseconds > 0, milliseconds.isFinite else { return "" }
+        let formatter = DateFormatter()
+        formatter.locale = Locale(identifier: "en_US_POSIX")
+        formatter.timeZone = TimeZone.current
+        formatter.dateFormat = "yyyy-MM-dd HH:mm:ss"
+        return formatter.string(from: Date(timeIntervalSince1970: milliseconds / 1000))
     }
 
     // MARK: - 内部

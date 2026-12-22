@@ -8,15 +8,18 @@ final class LocationProvider: NSObject, ObservableObject {
     @Published private(set) var coordinate: CLLocationCoordinate2D?
     @Published private(set) var gcj: GeoPoint?
     @Published private(set) var accuracy: Double = -1
+    @Published private(set) var heading: Double?
     @Published private(set) var denied = false
 
     private let manager = CLLocationManager()
+    private var compassActive = false
 
     override init() {
         super.init()
         manager.delegate = self
         manager.desiredAccuracy = kCLLocationAccuracyBest
         manager.distanceFilter = 3
+        manager.headingFilter = 2
         manager.allowsBackgroundLocationUpdates = false
     }
 
@@ -33,11 +36,23 @@ final class LocationProvider: NSObject, ObservableObject {
 
     func stop() {
         manager.stopUpdatingLocation()
+        manager.stopUpdatingHeading()
+    }
+
+    func setCompassActive(_ active: Bool) {
+        compassActive = active
+        guard active else {
+            manager.stopUpdatingHeading()
+            return
+        }
+        if CLLocationManager.headingAvailable() {
+            manager.startUpdatingHeading()
+        }
     }
 
     /// 上报接口用的字符串坐标（保留 6 位）
-    var latText: String { text(coordinate?.latitude) }
-    var lngText: String { text(coordinate?.longitude) }
+    var latText: String { text(gcj?.lat) }
+    var lngText: String { text(gcj?.lng) }
 
     private func text(_ value: Double?) -> String {
         guard let value else { return "" }
@@ -66,6 +81,11 @@ extension LocationProvider: CLLocationManagerDelegate {
             self.gcj = converted
             self.accuracy = latest.horizontalAccuracy
         }
+    }
+
+    nonisolated func locationManager(_ manager: CLLocationManager, didUpdateHeading newHeading: CLHeading) {
+        let value = newHeading.trueHeading >= 0 ? newHeading.trueHeading : newHeading.magneticHeading
+        Task { @MainActor in self.heading = value }
     }
 
     nonisolated func locationManager(_ manager: CLLocationManager, didFailWithError error: Error) {

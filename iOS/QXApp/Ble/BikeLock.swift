@@ -16,6 +16,7 @@ final class BikeLock: NSObject, ObservableObject {
         var brand: String
         var name: String
         var rssi: Int
+        var battery: Int = -1
         var lastSeen: Date
     }
 
@@ -23,10 +24,18 @@ final class BikeLock: NSObject, ObservableObject {
     @Published private(set) var bluetoothReady = false
     @Published private(set) var connectedBikeNo: String = ""
     @Published private(set) var frames: [String] = []
+    @Published private(set) var scanStatus = "准备扫描…"
+
+    /// 每次可靠解出车号时回调；iOS 无 MAC，由调用方以空地址记录观察证据。
+    var onObserved: ((String) -> Void)?
+    /// 从 AppModel.bikes 查询电量，未知返回 -1；BikeLock 本身不发起网络请求。
+    var batteryProvider: ((String) -> Int)?
 
     private var central: CBCentralManager!
     private var scanTimer: Timer?
+    private var refreshTimer: Timer?
     private var stopTimer: Timer?
+    private var deviceOrder: [String] = []
     private var target: CBPeripheral?
     private var writeCharacteristic: CBCharacteristic?
     private var notifyReady = false
@@ -42,8 +51,10 @@ final class BikeLock: NSObject, ObservableObject {
     // MARK: - 扫描
 
     func startScan() {
-        guard bluetoothReady else { return }
-        devices.removeAll()
+        guard bluetoothReady else {
+            scanStatus = "蓝牙未开启或未授权"
+            return
+        }
         central.scanForPeripherals(
             withServices: nil,
             options: [CBCentralManagerScanOptionAllowDuplicatesKey: true]
@@ -53,14 +64,22 @@ final class BikeLock: NSObject, ObservableObject {
         scanTimer = Timer.scheduledTimer(withTimeInterval: 20, repeats: true) { [weak self] _ in
             Task { @MainActor in self?.restartScan() }
         }
+        refreshTimer?.invalidate()
+        refreshTimer = Timer.scheduledTimer(withTimeInterval: 1, repeats: true) { [weak self] _ in
+            Task { @MainActor in self?.refreshDevices() }
+        }
+        refreshDevices()
     }
 
     func stopScan() {
         scanTimer?.invalidate()
         scanTimer = nil
+        refreshTimer?.invalidate()
+        refreshTimer = nil
         stopTimer?.invalidate()
         stopTimer = nil
         central.stopScan()
+        scanStatus = "扫描已停止"
     }
 
     private func restartScan() {
@@ -179,6 +198,7 @@ final class BikeLock: NSObject, ObservableObject {
     }
 
     private func finishConnectionIfPossible(_ peripheral: CBPeripheral) {
+        guard target?.identifier == peripheral.identifier else { return }
         guard let pending = connectContinuation, writeCharacteristic != nil, notifyReady else { return }
         connectContinuation = nil
         connectAttempt = nil
@@ -187,13 +207,23 @@ final class BikeLock: NSObject, ObservableObject {
         pending.resume(returning: true)
     }
 
+    func refreshBatteries() {
+        var refreshed = devices
+        for index in refreshed.indices {
+            refreshed[index].battery = batteryProvider?(refreshed[index].bikeNo) ?? -1
+        }
+        if refreshed != devices { devices = refreshed }
+    }
+
     private func upsert(from advertisement: BikeAdvertisement.Result, name: String,
                         peripheral: CBPeripheral, rssi: Int) {
         let now = Date()
+        let battery = batteryProvider?(advertisement.bikeNo) ?? -1
         if let index = devices.firstIndex(where: { $0.bikeNo == advertisement.bikeNo }) {
             devices[index].rssi = (devices[index].rssi + rssi * 3) / 4
             devices[index].lastSeen = now
             devices[index].name = name.isEmpty ? devices[index].name : name
+            devices[index].battery = battery
         } else {
             devices.append(LockDevice(
                 id: peripheral.identifier,
@@ -201,9 +231,48 @@ final class BikeLock: NSObject, ObservableObject {
                 brand: advertisement.brand,
                 name: name,
                 rssi: rssi,
+                battery: battery,
                 lastSeen: now
             ))
         }
+        onObserved?(advertisement.bikeNo)
+        refreshDevices(now: now)
+    }
+
+    /// 沿用上次的展示顺序，只有相邻两台 RSSI 相差至少 4 dBm 才换位。
+    private func refreshDevices(now: Date = Date()) {
+        let fresh = devices.filter { now.timeIntervalSince($0.lastSeen) <= 10 }
+        var byBikeNo: [String: LockDevice] = [:]
+        for device in fresh { byBikeNo[device.bikeNo] = device }
+
+        deviceOrder.removeAll { byBikeNo[$0] == nil }
+        for device in fresh where !deviceOrder.contains(device.bikeNo) {
+            let position = deviceOrder.firstIndex { bikeNo in
+                guard let other = byBikeNo[bikeNo] else { return false }
+                return device.rssi > other.rssi
+            } ?? deviceOrder.count
+            deviceOrder.insert(device.bikeNo, at: position)
+        }
+
+        var index = 1
+        while index < deviceOrder.count {
+            guard let current = byBikeNo[deviceOrder[index]],
+                  let previous = byBikeNo[deviceOrder[index - 1]] else {
+                index += 1
+                continue
+            }
+            if current.rssi - previous.rssi >= 4 {
+                deviceOrder.swapAt(index, index - 1)
+                index = max(1, index - 1)
+            } else {
+                index += 1
+            }
+        }
+
+        let sorted = deviceOrder.compactMap { byBikeNo[$0] }
+        if sorted != devices { devices = sorted }
+        let status = devices.isEmpty ? "正在扫描附近车锁…" : "扫描中 · 已发现 \(devices.count) 台车锁"
+        if scanStatus != status { scanStatus = status }
     }
 }
 
@@ -214,7 +283,12 @@ extension BikeLock: CBCentralManagerDelegate {
     nonisolated func centralManagerDidUpdateState(_ central: CBCentralManager) {
         Task { @MainActor in
             self.bluetoothReady = central.state == .poweredOn
-            if self.bluetoothReady { self.startScan() }
+            if self.bluetoothReady {
+                self.startScan()
+            } else {
+                self.stopScan()
+                self.scanStatus = "蓝牙未开启或未授权"
+            }
         }
     }
 
@@ -243,6 +317,7 @@ extension BikeLock: CBCentralManagerDelegate {
     nonisolated func centralManager(_ central: CBCentralManager, didFailToConnect peripheral: CBPeripheral,
                                     error: Error?) {
         Task { @MainActor in
+            guard self.target?.identifier == peripheral.identifier else { return }
             self.connectAttempt = nil
             self.connectContinuation?.resume(returning: false)
             self.connectContinuation = nil
@@ -252,6 +327,8 @@ extension BikeLock: CBCentralManagerDelegate {
     nonisolated func centralManager(_ central: CBCentralManager, didDisconnectPeripheral peripheral: CBPeripheral,
                                     error: Error?) {
         Task { @MainActor in
+            // 旧连接的延迟回调不能取消下一次连接或清掉新连接状态。
+            guard self.target?.identifier == peripheral.identifier else { return }
             self.connectedBikeNo = ""
             self.writeCharacteristic = nil
             self.notifyReady = false
