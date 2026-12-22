@@ -23,7 +23,8 @@ final class ScanController: NSObject, ObservableObject {
     let session = AVCaptureSession()
     private var output = AVCaptureVideoDataOutput()
     private let queue = DispatchQueue(label: "qx.scan.frames")
-    private var lastAttemptTime: CFTimeInterval = 0
+    /// 只在采集串行队列里读写，不参与主线程隔离
+    private nonisolated(unsafe) var lastAttemptTime: CFTimeInterval = 0
     private var configured = false
 
     func setHint(_ text: String) {
