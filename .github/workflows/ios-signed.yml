@@ -89,7 +89,9 @@ jobs:
         run: |
           APP="build/Build/Products/Release-iphoneos/QiXingXia.app"
           test -d "$APP" || { echo "未找到 $APP"; exit 1; }
-          test -f "$APP/reward_qr.png" || { echo "缺少 reward_qr.png"; ls -1 "$APP"; exit 1; }
+          test -f "$APP/Assets.car" || { echo "缺少 Assets.car"; ls -1 "$APP"; exit 1; }
+          xcrun assetutil --info "$APP/Assets.car" | grep -q reward_qr \
+            || { echo "Assets.car 中没有 reward_qr"; exit 1; }
           test -f "$APP/map/index.html" || { echo "缺少 map/index.html"; exit 1; }
           test -f "$APP/embedded.mobileprovision" || { echo "描述文件未嵌入，签名未生效"; exit 1; }
 

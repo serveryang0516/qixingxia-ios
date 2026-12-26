@@ -67,10 +67,10 @@ final class ScreenshotUITests: XCTestCase {
             return
         }
         button.tap()
-        Thread.sleep(forTimeInterval: 2.5)
+        Thread.sleep(forTimeInterval: 4)
         shoot(name)
         dismissSheet()
-        Thread.sleep(forTimeInterval: 1)
+        Thread.sleep(forTimeInterval: 2)
     }
 
     private func dismissSheet() {

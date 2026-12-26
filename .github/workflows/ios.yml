@@ -53,8 +53,10 @@ jobs:
           fi
           rm -rf out && mkdir -p out/Payload
           cp -R "$APP_PATH" out/Payload/
-          # 资源自检：赞赏码和地图页面必须真的在 app 里，缺失则立即失败
-          test -f "$APP_PATH/reward_qr.png" || { echo "缺少 reward_qr.png"; ls -1 "$APP_PATH"; exit 1; }
+          # 资源自检：赞赏码与地图页面必须真的在 app 里，缺失则立即失败
+          test -f "$APP_PATH/Assets.car" || { echo "缺少 Assets.car"; ls -1 "$APP_PATH"; exit 1; }
+          xcrun assetutil --info "$APP_PATH/Assets.car" | grep -q reward_qr \
+            || { echo "Assets.car 中没有 reward_qr"; exit 1; }
           test -f "$APP_PATH/map/index.html" || { echo "缺少 map/index.html"; exit 1; }
           ls -1 "$APP_PATH"
           cd out
