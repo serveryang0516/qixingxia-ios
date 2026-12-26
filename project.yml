@@ -38,3 +38,34 @@ targets:
         ENABLE_BITCODE: NO
         # 手写 Info.plist 里的本地化与权限文案需要随包，禁止自动合并生成的键
         SWIFT_EMIT_LOC_STRINGS: NO
+
+  # 仅用于模拟器截图，不参与正式安装包
+  QiXingXiaUITests:
+    type: bundle.ui-testing
+    platform: iOS
+    sources:
+      - path: iOS/QXAppUITests
+    dependencies:
+      - target: QiXingXia
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: com.meituan.biketool.uitests
+        TEST_TARGET_NAME: QiXingXia
+        GENERATE_INFOPLIST_FILE: YES
+
+schemes:
+  QiXingXia:
+    build:
+      targets:
+        QiXingXia: all
+    run:
+      config: Debug
+
+  QiXingXiaUITests:
+    build:
+      targets:
+        QiXingXia: all
+        QiXingXiaUITests: [test]
+    test:
+      targets:
+        - QiXingXiaUITests

@@ -1,0 +1,111 @@
+name: build-ios-signed-ipa
+
+# 用你自己的 Apple 签名材料在 CI 里完成签名，产出可直接安装的 IPA。
+#
+# 前置：仓库 Settings → Secrets and variables → Actions 中配置
+#   BUILD_CERTIFICATE_BASE64      .p12 证书（必须含私钥）的 base64
+#   P12_PASSWORD                  .p12 导出时设置的密码
+#   PROVISIONING_PROFILE_BASE64   .mobileprovision 的 base64
+#   KEYCHAIN_PASSWORD             临时钥匙串密码，随便设一个字符串，不需要记
+#
+# 注意：签名材料只能由你自己提供，CI 不会也无法替你申请证书。
+on:
+  workflow_dispatch:
+
+jobs:
+  build:
+    runs-on: macos-14
+    timeout-minutes: 40
+    env:
+      CERT_B64: ${{ secrets.BUILD_CERTIFICATE_BASE64 }}
+      P12_PASSWORD: ${{ secrets.P12_PASSWORD }}
+      PROFILE_B64: ${{ secrets.PROVISIONING_PROFILE_BASE64 }}
+      KEYCHAIN_PASSWORD: ${{ secrets.KEYCHAIN_PASSWORD }}
+
+    steps:
+      - name: 检出代码
+        uses: actions/checkout@v4
+
+      - name: 检查签名材料
+        run: |
+          if [ -z "$CERT_B64" ] || [ -z "$PROFILE_B64" ] || [ -z "$P12_PASSWORD" ]; then
+            echo "缺少签名材料：请先在 Settings → Secrets 配置"
+            echo "BUILD_CERTIFICATE_BASE64 / P12_PASSWORD / PROVISIONING_PROFILE_BASE64"
+            exit 1
+          fi
+
+      - name: 核心层测试
+        run: swift test
+
+      - name: 安装 XcodeGen
+        run: brew install xcodegen
+
+      - name: 生成 Xcode 工程
+        run: xcodegen generate
+
+      - name: 导入证书与描述文件
+        run: |
+          set -e
+          KEYCHAIN="$RUNNER_TEMP/sign.keychain-db"
+          CERT="$RUNNER_TEMP/cert.p12"
+          PROFILE="$RUNNER_TEMP/profile.mobileprovision"
+
+          python3 -c "import base64,sys;open(sys.argv[2],'wb').write(base64.b64decode(sys.argv[1]))" "$CERT_B64" "$CERT"
+          python3 -c "import base64,sys;open(sys.argv[2],'wb').write(base64.b64decode(sys.argv[1]))" "$PROFILE_B64" "$PROFILE"
+
+          security create-keychain -p "$KEYCHAIN_PASSWORD" "$KEYCHAIN"
+          security set-keychain-settings -lut 21600 "$KEYCHAIN"
+          security unlock-keychain -p "$KEYCHAIN_PASSWORD" "$KEYCHAIN"
+          security import "$CERT" -P "$P12_PASSWORD" -A -t cert -f pkcs12 -k "$KEYCHAIN"
+          security set-key-partition-list -S apple-tool:,apple: -k "$KEYCHAIN_PASSWORD" "$KEYCHAIN"
+          security list-keychain -d user -s "$KEYCHAIN"
+
+          mkdir -p "$HOME/Library/MobileDevice/Provisioning Profiles"
+          cp "$PROFILE" "$HOME/Library/MobileDevice/Provisioning Profiles/"
+
+          security cms -D -i "$PROFILE" > "$RUNNER_TEMP/profile.plist"
+          TEAM_ID=$(/usr/libexec/PlistBuddy -c 'Print :TeamIdentifier:0' "$RUNNER_TEMP/profile.plist")
+          PROFILE_NAME=$(/usr/libexec/PlistBuddy -c 'Print :Name' "$RUNNER_TEMP/profile.plist")
+          echo "TEAM_ID=$TEAM_ID" >> "$GITHUB_ENV"
+          echo "PROFILE_NAME=$PROFILE_NAME" >> "$GITHUB_ENV"
+          echo "Team=$TEAM_ID Profile=$PROFILE_NAME"
+
+      - name: 编译并签名
+        run: |
+          xcodebuild \
+            -project QiXingXia.xcodeproj \
+            -scheme QiXingXia \
+            -configuration Release \
+            -sdk iphoneos \
+            -derivedDataPath build \
+            -destination 'generic/platform=iOS' \
+            CODE_SIGN_STYLE=Manual \
+            DEVELOPMENT_TEAM="$TEAM_ID" \
+            PROVISIONING_PROFILE_SPECIFIER="$PROFILE_NAME" \
+            ARCHS=arm64 \
+            build
+
+      - name: 打包并校验签名
+        run: |
+          APP="build/Build/Products/Release-iphoneos/QiXingXia.app"
+          test -d "$APP" || { echo "未找到 $APP"; exit 1; }
+          test -f "$APP/reward_qr.png" || { echo "缺少 reward_qr.png"; ls -1 "$APP"; exit 1; }
+          test -f "$APP/map/index.html" || { echo "缺少 map/index.html"; exit 1; }
+          test -f "$APP/embedded.mobileprovision" || { echo "描述文件未嵌入，签名未生效"; exit 1; }
+
+          codesign --verify --deep --strict --verbose=2 "$APP"
+          codesign -dvv "$APP" 2>&1 | grep -E 'Identifier|Authority|TeamIdentifier' || true
+
+          rm -rf out && mkdir -p out/Payload
+          cp -R "$APP" out/Payload/
+          cd out
+          zip -qry QiXingXia-signed.ipa Payload
+          ls -lh QiXingXia-signed.ipa
+
+      - name: 上传产物
+        uses: actions/upload-artifact@v4
+        with:
+          name: QiXingXia-signed-ipa
+          path: out/QiXingXia-signed.ipa
+          if-no-files-found: error
+          retention-days: 14

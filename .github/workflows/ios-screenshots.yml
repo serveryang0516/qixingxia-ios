@@ -1,0 +1,100 @@
+name: ios-screenshots
+
+# 在 macOS 运行器的 iOS 模拟器里跑起来并自动截图。
+# 不需要证书、不需要签名、不产生安装包，产出的 PNG 可以直接在手机浏览器里看。
+on:
+  workflow_dispatch:
+  push:
+    branches: [main, master]
+    paths:
+      - 'iOS/**'
+      - 'Sources/**'
+      - 'project.yml'
+      - '.github/workflows/ios-screenshots.yml'
+
+jobs:
+  shots:
+    runs-on: macos-14
+    timeout-minutes: 40
+    env:
+      APP_BUNDLE_ID: com.meituan.biketool
+
+    steps:
+      - name: 检出代码
+        uses: actions/checkout@v4
+
+      - name: 安装 XcodeGen
+        run: brew install xcodegen
+
+      - name: 生成 Xcode 工程
+        run: xcodegen generate
+
+      - name: 选择可用的 iPhone 模拟器
+        run: |
+          xcrun simctl list devices available | grep -E 'iPhone' | head -20
+          DEVICE=$(xcrun simctl list devices available | grep -E '^[[:space:]]+iPhone' | head -1 \
+            | sed -E 's/^[[:space:]]+//; s/ \([0-9A-F-]{36}\).*//')
+          test -n "$DEVICE" || { echo "没有可用的 iPhone 模拟器"; exit 1; }
+          echo "DEVICE=$DEVICE" >> "$GITHUB_ENV"
+          echo "使用模拟器：$DEVICE"
+
+      - name: 编译测试包
+        run: |
+          rm -rf build
+          xcodebuild build-for-testing \
+            -project QiXingXia.xcodeproj \
+            -scheme QiXingXiaUITests \
+            -configuration Debug \
+            -destination "platform=iOS Simulator,name=$DEVICE" \
+            -derivedDataPath build
+
+      - name: 预授权并启动模拟器
+        run: |
+          xcrun simctl boot "$DEVICE" 2>/dev/null || true
+          xcrun simctl bootstatus "$DEVICE" -b
+          APP_PATH=$(find build/Build/Products -maxdepth 3 -name "QiXingXia.app" | head -1)
+          test -n "$APP_PATH" || { echo "未找到模拟器产物"; exit 1; }
+          xcrun simctl install "$DEVICE" "$APP_PATH"
+          # 预授权定位与相册，避免权限弹窗挡住截图
+          xcrun simctl privacy "$DEVICE" grant location-always "$APP_BUNDLE_ID" || true
+          xcrun simctl privacy "$DEVICE" grant photos "$APP_BUNDLE_ID" || true
+
+      - name: 运行截图测试
+        run: |
+          mkdir -p shots
+          rm -rf build/shots.xcresult
+          xcodebuild test-without-building \
+            -project QiXingXia.xcodeproj \
+            -scheme QiXingXiaUITests \
+            -configuration Debug \
+            -destination "platform=iOS Simulator,name=$DEVICE" \
+            -derivedDataPath build \
+            -resultBundlePath build/shots.xcresult \
+            || echo "测试步骤结束（截图尽量保留）"
+
+      - name: 导出截图
+        if: always()
+        run: |
+          mkdir -p shots
+          xcrun xcresulttool export attachments \
+            --path build/shots.xcresult \
+            --output-path shots || echo "附件导出失败，改用宿主机截图兜底"
+          ls -lh shots || true
+
+      - name: 宿主机兜底截图
+        if: always()
+        run: |
+          mkdir -p shots
+          xcrun simctl launch "$DEVICE" "$APP_BUNDLE_ID" || true
+          sleep 8
+          xcrun simctl io "$DEVICE" screenshot "shots/00-主界面.png" || true
+          ls -lh shots
+
+      - name: 上传截图
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: QiXingXia-screenshots
+          path: shots
+          if-no-files-found: warn
+          retention-days: 14

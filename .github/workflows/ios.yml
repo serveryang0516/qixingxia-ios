@@ -9,7 +9,8 @@ on:
 
 jobs:
   build:
-    runs-on: macos-latest
+    # macos-latest 曾连续两次排队 15 分钟分不到机器被取消，改用固定规格避开调度拥堵
+    runs-on: macos-14
     timeout-minutes: 40
 
     steps:
@@ -53,6 +54,10 @@ jobs:
           fi
           rm -rf out && mkdir -p out/Payload
           cp -R "$APP_PATH" out/Payload/
+          # 资源自检：赞赏码和地图页面必须真的在 app 里，缺失则立即失败
+          test -f "$APP_PATH/reward_qr.png" || { echo "缺少 reward_qr.png"; ls -1 "$APP_PATH"; exit 1; }
+          test -f "$APP_PATH/map/index.html" || { echo "缺少 map/index.html"; exit 1; }
+          ls -1 "$APP_PATH"
           cd out
           zip -qry QiXingXia-unsigned.ipa Payload
           ls -lh QiXingXia-unsigned.ipa
