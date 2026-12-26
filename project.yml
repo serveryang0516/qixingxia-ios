@@ -20,7 +20,7 @@ targets:
     sources:
       - path: iOS/QXApp
         excludes:
-          - Resources
+          - iOS/QXApp/Resources
       - path: Sources/QXCore
       # 单文件资源复制到 bundle 根目录，UIImage(named:) 才能直接读取
       - path: iOS/Resources/reward_qr.png
