@@ -55,9 +55,10 @@ jobs:
           APP_PATH=$(find build/Build/Products -maxdepth 3 -name "QiXingXia.app" | head -1)
           test -n "$APP_PATH" || { echo "未找到模拟器产物"; exit 1; }
           xcrun simctl install "$DEVICE" "$APP_PATH"
-          # 预授权定位与相册，避免权限弹窗挡住截图
+          # 预授权定位、相册与相机，避免权限弹窗挡住截图
           xcrun simctl privacy "$DEVICE" grant location-always "$APP_BUNDLE_ID" || true
           xcrun simctl privacy "$DEVICE" grant photos "$APP_BUNDLE_ID" || true
+          xcrun simctl privacy "$DEVICE" grant camera "$APP_BUNDLE_ID" || true
 
       - name: 运行截图测试
         run: |

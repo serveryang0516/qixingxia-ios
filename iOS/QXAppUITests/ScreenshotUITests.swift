@@ -34,10 +34,29 @@ final class ScreenshotUITests: XCTestCase {
 
         capture("账单", "02-账单")
         capture("设置", "03-设置")
-        capture("关于", "04-关于")
+        captureAbout()
         capture("列表", "05-车辆列表")
         capture("蓝牙", "06-蓝牙")
         capture("扫码", "07-扫码")
+    }
+
+    /// 关于页内容较长，滚动到底再拍一张，用于确认赞赏码等资源确实打进包里
+    private func captureAbout() {
+        let button = app.buttons["关于"]
+        guard button.waitForExistence(timeout: 6) else {
+            shoot("04-关于-入口未找到")
+            return
+        }
+        button.tap()
+        Thread.sleep(forTimeInterval: 2.5)
+        shoot("04-关于")
+        app.swipeUp()
+        Thread.sleep(forTimeInterval: 1)
+        app.swipeUp()
+        Thread.sleep(forTimeInterval: 2)
+        shoot("04b-关于-赞赏码")
+        dismissSheet()
+        Thread.sleep(forTimeInterval: 1)
     }
 
     /// 点开某个入口截图后关闭，失败也继续下一个
