@@ -581,7 +581,7 @@ enum MapArt {
                 UIBezierPath(roundedRect: barRect, cornerRadius: 3).fill()
                 let level = CGFloat(max(0, min(100, pin.battery))) / 100
                 let color = pin.battery >= 60 ? UIColor(red: 0x12 / 255, green: 0xB7 / 255, blue: 0x6A / 255, alpha: 1)
-                    : pin.battery >= 25 ? UIColor(red: 1, green: 0x8A / 255, blue: 0)
+                    : pin.battery >= 25 ? UIColor(red: 1, green: 0x8A / 255, blue: 0, alpha: 1)
                     : UIColor(red: 0xE5 / 255, green: 0x48 / 255, blue: 0x4D / 255, alpha: 1)
                 color.setFill()
                 UIBezierPath(roundedRect: CGRect(x: 8, y: 36, width: max(1.5, 18 * level), height: 6),
