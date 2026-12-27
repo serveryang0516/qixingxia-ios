@@ -75,10 +75,12 @@ public final class BleMapStore {
         let value = BleMapStore.normMac(mac)
         if bike.isEmpty && value.isEmpty { return false }
         let line = "\(bike)|\(value)"
-        if written.contains(line) { return false }
+        let alreadyWritten = written.contains(line)
+        let mappingNeeded = needsMapping(bike: bike, mac: value)
+        if alreadyWritten && !mappingNeeded { return false }
         merge(bike: bike, mac: value)
-        written.insert(line)
-        append([line], fileName: BleMapStore.mapFileName)
+        if mappingNeeded || !alreadyWritten,
+           append([line], fileName: BleMapStore.mapFileName) { written.insert(line) }
         return true
     }
 
@@ -91,53 +93,45 @@ public final class BleMapStore {
         let value = BleMapStore.normMac(mac)
         if bike.isEmpty && value.isEmpty { return false }
         let line = "\(bike)|\(value)"
-        var changed = false
-        if !written.contains(line) {
+        let alreadyWritten = written.contains(line)
+        let mappingNeeded = needsMapping(bike: bike, mac: value)
+        let changed = mappingNeeded || !alreadyWritten
+        if changed {
             merge(bike: bike, mac: value)
-            written.insert(line)
-            append([line], fileName: BleMapStore.mapFileName)
-            changed = true
+            if mappingNeeded || !alreadyWritten,
+               append([line], fileName: BleMapStore.mapFileName) { written.insert(line) }
         }
         if !bike.isEmpty { seenBikes.insert(bike) }
         if !value.isEmpty { seenMacs.insert(value) }
-        if seenWritten.insert(line).inserted {
-            append([line], fileName: BleMapStore.seenFileName)
+        if !seenWritten.contains(line), append([line], fileName: BleMapStore.seenFileName) {
+            seenWritten.insert(line)
         }
         return changed
     }
 
-    /// 合并云端下发的记录，返回新增的完整记录条数
+    /// 合并云端下发的地址映射，返回新增的完整映射条数。
+    /// 云端记录不是本机扫描证据，不写 seen 文件，也不能再次作为本机记录上传。
     @discardableResult
     public func mergeCloud(_ lines: [String]) -> Int {
         lock.lock(); defer { lock.unlock() }
         load()
         if lines.isEmpty { return 0 }
         var forMap: [String] = []
-        var forSeen: [String] = []
-        var added = 0
+        var pending: Set<String> = []
         for raw in lines {
             guard let index = raw.firstIndex(of: "|") else { continue }
             let bike = BleMapStore.normBike(String(raw[raw.startIndex..<index]))
             let mac = BleMapStore.normMac(String(raw[raw.index(after: index)...]))
             guard !bike.isEmpty, !mac.isEmpty else { continue }
-            // 本机已有地址时保留本机记录，云端只补齐没见过或没解出 MAC 的车辆
+            // 本机已有不同地址时保留本机记录；相同地址但未落盘时允许重试。
             let localMac = byBike[bike] ?? ""
-            let mapChanged = localMac.isEmpty
-            if mapChanged { merge(bike: bike, mac: mac) }
-            seenBikes.insert(bike)
-            seenMacs.insert(mac)
+            guard localMac.isEmpty || localMac == mac else { continue }
+            if localMac.isEmpty { merge(bike: bike, mac: mac) }
             let line = "\(bike)|\(mac)"
-            if seenWritten.insert(line).inserted {
-                forSeen.append(line)
-                added += 1
-            }
-            if mapChanged && written.insert(line).inserted {
-                forMap.append(line)
-            }
+            if !written.contains(line), pending.insert(line).inserted { forMap.append(line) }
         }
-        append(forMap, fileName: BleMapStore.mapFileName)
-        append(forSeen, fileName: BleMapStore.seenFileName)
-        return added
+        if append(forMap, fileName: BleMapStore.mapFileName) { written.formUnion(pending) }
+        return forMap.count
     }
 
     // MARK: - 内部
@@ -168,9 +162,25 @@ public final class BleMapStore {
         }
     }
 
-    /// 空值不覆盖已有值，非空值覆盖旧值
+    private func needsMapping(bike: String, mac: String) -> Bool {
+        if !bike.isEmpty && !mac.isEmpty {
+            return byBike[bike] != mac || byMac[mac] != bike
+        }
+        if !bike.isEmpty { return byBike[bike] == nil }
+        return byMac[mac] == nil
+    }
+
+    /// 空值不覆盖已有值；完整新映射会清理失效的反向索引。
     private func merge(bike: String, mac: String) {
         if bike.isEmpty && mac.isEmpty { return }
+        if !bike.isEmpty, !mac.isEmpty {
+            if let oldMac = byBike[bike], !oldMac.isEmpty, oldMac != mac, byMac[oldMac] == bike {
+                byMac.removeValue(forKey: oldMac)
+            }
+            if let oldBike = byMac[mac], !oldBike.isEmpty, oldBike != bike, byBike[oldBike] == mac {
+                byBike.removeValue(forKey: oldBike)
+            }
+        }
         if !bike.isEmpty {
             let old = byBike[bike] ?? ""
             if old.isEmpty || !mac.isEmpty { byBike[bike] = mac }
@@ -181,8 +191,8 @@ public final class BleMapStore {
         }
     }
 
-    private func append(_ lines: [String], fileName: String) {
-        guard !lines.isEmpty else { return }
+    private func append(_ lines: [String], fileName: String) -> Bool {
+        guard !lines.isEmpty else { return true }
         do {
             try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
             let url = directory.appendingPathComponent(fileName)
@@ -194,21 +204,29 @@ public final class BleMapStore {
             } else {
                 try text.write(to: url, atomically: true, encoding: .utf8)
             }
+            return true
         } catch {
-            // 落盘失败不影响内存映射，下次启动会重新累积
+            // 不登记 written，下一次相同记录仍可重试落盘。
+            return false
         }
     }
 
     static func normBike(_ value: String?) -> String {
         guard let raw = value?.trimmingCharacters(in: .whitespacesAndNewlines) else { return "" }
         if raw.isEmpty || raw.lowercased() == "null" { return "" }
-        guard raw.count >= 6, raw.count <= 14, raw.allSatisfy({ $0.isNumber }) else { return "" }
+        guard raw.count >= 6, raw.count <= 14, raw.isASCIIDigits else { return "" }
         return raw
     }
 
     static func normMac(_ value: String?) -> String {
         guard let raw = value?.trimmingCharacters(in: .whitespacesAndNewlines) else { return "" }
-        let hex = String(raw.uppercased().filter { $0.isHexDigit })
+        if raw.isEmpty || raw.lowercased() == "null" { return "" }
+        // 只允许 ASCII 十六进制与常见分隔符，避免夹带其它字符的串被截成 12 位假 MAC。
+        let hexSet = Set("0123456789abcdefABCDEF")
+        guard raw.allSatisfy({ hexSet.contains($0) || $0 == ":" || $0 == "-" || $0 == " " }) else {
+            return ""
+        }
+        let hex = String(raw.uppercased().filter { hexSet.contains($0) })
         guard hex.count == 12 else { return "" }
         var out: [String] = []
         var index = hex.startIndex

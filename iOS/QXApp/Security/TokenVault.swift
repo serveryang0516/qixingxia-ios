@@ -10,6 +10,9 @@ enum TokenVault {
 
     private static let prefix = "enc1:"
     private static let keyAccount = "qx_token_aes_key"
+    /// 首次使用时只生成一把密钥；并发加密/解密必须拿到同一把，否则先写入的密文会解不开。
+    private static let keyLock = NSLock()
+    private static var cachedKey: SymmetricKey?
 
     static func encrypt(_ plain: String) -> String {
         guard !plain.isEmpty, let key = symmetricKey() else { return "" }
@@ -40,13 +43,19 @@ enum TokenVault {
     }
 
     private static func symmetricKey() -> SymmetricKey? {
+        keyLock.lock()
+        defer { keyLock.unlock() }
+        if let cachedKey { return cachedKey }
         if let stored = Keychain.string(for: keyAccount),
            let data = Data(base64Encoded: stored), data.count == 32 {
-            return SymmetricKey(data: data)
+            let key = SymmetricKey(data: data)
+            cachedKey = key
+            return key
         }
         let fresh = SymmetricKey(size: .bits256)
         let data = fresh.withUnsafeBytes { Data($0) }
         guard Keychain.set(data.base64EncodedString(), for: keyAccount) else { return nil }
+        cachedKey = fresh
         return fresh
     }
 }

@@ -37,23 +37,43 @@ struct RootView: View {
 }
 
 struct SplashView: View {
+
+    @State private var visible = false
+
     var body: some View {
         ZStack {
-            LinearGradient(colors: [Color(red: 1.0, green: 0.82, blue: 0.0),
-                                    Color(red: 1.0, green: 0.72, blue: 0.0)],
-                           startPoint: .top, endPoint: .bottom)
-                .ignoresSafeArea()
-            VStack(spacing: 14) {
-                Image(systemName: "bicycle")
-                    .font(.system(size: 64, weight: .bold))
-                    .foregroundColor(Color(red: 0.12, green: 0.13, blue: 0.16))
-                Text("骑行侠")
-                    .font(.system(size: 30, weight: .heavy))
-                    .foregroundColor(Color(red: 0.12, green: 0.13, blue: 0.16))
-                Text("6.60 (271)")
-                    .font(.footnote.weight(.medium))
-                    .foregroundColor(Color(red: 0.12, green: 0.13, blue: 0.16).opacity(0.6))
+            Color.white.ignoresSafeArea()
+            Text("扫码骑行，就用骑行侠")
+                .font(.system(size: 26, weight: .black))
+                .kerning(3.6)
+                .foregroundColor(Color(red: 0xC2 / 255, green: 0xC7 / 255, blue: 0xCF / 255))
+                .offset(y: -20)
+                .opacity(visible ? 1 : 0)
+            VStack {
+                Spacer()
+                HStack(spacing: 12) {
+                    ZStack {
+                        RoundedRectangle(cornerRadius: 12).fill(QXColor.yellow)
+                        Image(systemName: "bicycle")
+                            .font(.system(size: 28, weight: .bold))
+                            .foregroundColor(QXColor.text)
+                    }
+                    .frame(width: 54, height: 54)
+                    VStack(alignment: .leading, spacing: 3) {
+                        Text("骑行侠")
+                            .font(.system(size: 21, weight: .bold))
+                            .foregroundColor(QXColor.text)
+                        Text("美团电单车工具")
+                            .font(.system(size: 12))
+                            .foregroundColor(Color(red: 0x9A / 255, green: 0xA0 / 255, blue: 0xA8 / 255))
+                    }
+                }
+                .padding(.bottom, 56)
+                .opacity(visible ? 1 : 0)
             }
+        }
+        .onAppear {
+            withAnimation(.easeOut(duration: 0.5)) { visible = true }
         }
     }
 }

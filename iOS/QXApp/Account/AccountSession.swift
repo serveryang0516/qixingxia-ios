@@ -54,6 +54,9 @@ final class AccountSession: ObservableObject {
     private var offlineClaims: OfflineToken.Claims?
     private var validUntil: Date = .distantPast
     private var loaded = false
+    private var authGeneration = 0
+    private var validateTask: Task<Result, Never>?
+    private var validateSerial = 0
 
     // MARK: - 状态
 
@@ -129,21 +132,48 @@ final class AccountSession: ObservableObject {
         } catch {
             return .failure("LOCAL_ERROR")
         }
+        authGeneration += 1
+        let generation = authGeneration
         do {
             let resp = try await PinnedSession.shared.postJSON(
                 url: Self.host.appendingPathComponent("v2/auth/login"), body: body)
+            guard generation == authGeneration else { return .failure("SESSION_INVALID") }
             guard resp["ok"] as? Bool == true else { return failure(resp) }
             return save(session: resp["session"] as? String ?? "", response: resp)
         } catch {
-            return .failure("NETWORK")
+            return .failure(generation == authGeneration ? "NETWORK" : "SESSION_INVALID")
         }
     }
 
-    /// 在线校验；失败时按错误类型决定是否清本地会话
+    /// 在线校验；失败时按错误类型决定是否清本地会话。
+    /// 同时发起的多个校验共享同一请求，避免后发请求把先发请求判成会话失效。
     func validate() async -> Result {
         load()
-        let requested = session
-        guard !requested.isEmpty else { return .failure("SESSION_INVALID") }
+        let result: Result
+        if let task = validateTask {
+            result = await task.value
+        } else {
+            guard !session.isEmpty else { return .failure("SESSION_INVALID") }
+            validateSerial += 1
+            let serial = validateSerial
+            let requested = session
+            let generation = authGeneration
+            let task = Task { [weak self] () -> Result in
+                guard let self else { return .failure("LOCAL_ERROR") }
+                return await self.performValidate(requested: requested, generation: generation)
+            }
+            validateTask = task
+            result = await task.value
+            if validateSerial == serial { validateTask = nil }
+        }
+        // 校验期间账号被重新登录或刷新：当前会话有效就不能把用户当成失效踢出。
+        if !result.ok, result.error == "SESSION_INVALID", hasValidSession {
+            return .success()
+        }
+        return result
+    }
+
+    private func performValidate(requested: String, generation: Int) async -> Result {
         var body: [String: Any]
         do {
             body = [
@@ -162,18 +192,17 @@ final class AccountSession: ObservableObject {
         do {
             let resp = try await PinnedSession.shared.postJSON(
                 url: Self.host.appendingPathComponent("v2/auth/validate"), body: body)
+            guard requested == session, generation == authGeneration else {
+                return .failure("SESSION_INVALID")
+            }
             guard resp["ok"] as? Bool == true else {
                 let error = Self.errorOf(resp)
-                if Self.isDefinitiveFailure(error), requested == session {
-                    clearLocal()
-                }
+                if Self.isDefinitiveFailure(error) { clearLocal() }
                 return failure(resp)
             }
-            // 退出或新登录后，旧请求不得覆盖新状态
-            guard requested == session else { return .failure("SESSION_INVALID") }
             return save(session: requested, response: resp)
         } catch {
-            return .failure("NETWORK")
+            return .failure(generation == authGeneration ? "NETWORK" : "SESSION_INVALID")
         }
     }
 
@@ -191,6 +220,7 @@ final class AccountSession: ObservableObject {
     }
 
     func clearLocal() {
+        authGeneration += 1
         session = ""
         username = ""
         offlineToken = ""
@@ -236,12 +266,15 @@ final class AccountSession: ObservableObject {
     @discardableResult
     func uploadBleSeen(_ pairs: [String]) async -> Bool {
         load()
-        guard !session.isEmpty, !pairs.isEmpty else { return false }
+        let requested = session
+        let generation = authGeneration
+        guard !requested.isEmpty, !pairs.isEmpty else { return false }
         var body = bleBody()
         body["pairs"] = pairs
         do {
             let response = try await PinnedSession.shared.postJSON(
                 url: Self.host.appendingPathComponent("v2/ble/seen"), body: body)
+            guard requested == session, generation == authGeneration else { return false }
             return response["ok"] as? Bool == true
         } catch {
             return false
@@ -251,11 +284,14 @@ final class AccountSession: ObservableObject {
     /// 拉取云端合并后的全量蓝牙车辆数据；nil 表示请求失败，空数组才是云端无数据。
     func fetchBleVehicles() async -> [String]? {
         load()
-        guard !session.isEmpty else { return nil }
+        let requested = session
+        let generation = authGeneration
+        guard !requested.isEmpty else { return nil }
         do {
             let resp = try await PinnedSession.shared.postJSON(
                 url: Self.host.appendingPathComponent("v2/ble/vehicles"), body: bleBody())
-            guard resp["ok"] as? Bool == true else { return nil }
+            guard requested == session, generation == authGeneration,
+                  resp["ok"] as? Bool == true else { return nil }
             let raw = (resp["vehicles"] as? [Any]) ?? (resp["pairs"] as? [Any]) ?? []
             return raw.compactMap { $0 as? String }
         } catch {
@@ -304,7 +340,9 @@ final class AccountSession: ObservableObject {
         guard !value.isEmpty, value.count <= 4096 else { return .failure("SESSION_INVALID") }
         let name = response["username"] as? String ?? ""
         let remaining = (response["remainingSeconds"] as? NSNumber)?.int64Value ?? -1
-        guard remaining > 0 else { return .failure("ACCOUNT_EXPIRED") }
+        guard let newValidUntil = AccountLogic.sessionValidUntil(remainingSeconds: remaining) else {
+            return .failure("ACCOUNT_EXPIRED")
+        }
         guard name.range(of: "^[A-Za-z0-9_]{3,32}$", options: .regularExpression) != nil else {
             return .failure("SESSION_INVALID")
         }
@@ -317,10 +355,10 @@ final class AccountSession: ObservableObject {
         username = name
         expiresAt = (response["expiresAt"] as? NSNumber)?.int64Value ?? 0
         Settings.set(Self.expiryKey, String(expiresAt))
-        // 会话剩余秒数只保留在内存
-        let remainingMs = remaining > Int64.max / 1000 ? TimeInterval(Int64.max / 1000) : TimeInterval(remaining) / 1000
-        validUntil = Date().addingTimeInterval(max(0, remainingMs))
+        // 会话剩余秒数只保留在内存。
+        validUntil = newValidUntil
         onlineValid = validUntil > Date()
+        lastError = ""
         loaded = true
         if let offline = response["offlineToken"] as? String, !offline.isEmpty, offline.count <= 4096 {
             writeOfflineToken(offline)
@@ -372,15 +410,12 @@ final class AccountSession: ObservableObject {
     }
 
     private static func validateInput(user: String, password: String) -> String? {
-        if user.range(of: "^[A-Za-z0-9_]{3,32}$", options: .regularExpression) == nil {
-            return "INVALID_INPUT"
-        }
-        if password.count < 8 || password.count > 128 { return "INVALID_INPUT" }
-        return nil
+        AccountLogic.inputError(user: user, password: password)
     }
 
     private static func isDefinitiveFailure(_ error: String) -> Bool {
-        ["SESSION_INVALID", "ACCOUNT_PENDING", "ACCOUNT_DISABLED", "ACCOUNT_EXPIRED", "APP_MISMATCH"]
+        // 与 Android 一致：只有账号确实失效/被停用/到期/设备不符才清本地会话。
+        ["SESSION_INVALID", "DEVICE_MISMATCH", "ACCOUNT_DISABLED", "ACCOUNT_EXPIRED"]
             .contains(error)
     }
 

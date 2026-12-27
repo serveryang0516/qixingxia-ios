@@ -10,6 +10,14 @@ public enum BleProtocol {
     public static let writeCharacteristicB = "a000fde0-0047-005a-0052-6d6f62696b65"
     public static let notifyCharacteristicB = "a000fde1-0047-005a-0052-6d6f62696b65"
 
+    public static func notifyCharacteristic(forWrite uuid: String) -> String? {
+        switch uuid.lowercased() {
+        case writeCharacteristic: return notifyCharacteristic
+        case writeCharacteristicB: return notifyCharacteristicB
+        default: return nil
+        }
+    }
+
     public static let frameLength = 120
     public static let padding = UInt8(ascii: "B")
 

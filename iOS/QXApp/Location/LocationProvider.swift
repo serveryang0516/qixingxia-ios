@@ -28,9 +28,14 @@ final class LocationProvider: NSObject, ObservableObject {
         case .notDetermined:
             manager.requestWhenInUseAuthorization()
         case .denied, .restricted:
-            denied = true
+            markDenied()
         default:
+            // 用户在系统设置里重新授权后，回到 App 时不能继续保留旧的 denied 状态。
+            denied = false
             manager.startUpdatingLocation()
+            if compassActive, CLLocationManager.headingAvailable() {
+                manager.startUpdatingHeading()
+            }
         }
     }
 
@@ -58,6 +63,16 @@ final class LocationProvider: NSObject, ObservableObject {
         guard let value else { return "" }
         return String(format: "%.6f", value)
     }
+
+    private func markDenied() {
+        denied = true
+        manager.stopUpdatingLocation()
+        manager.stopUpdatingHeading()
+        coordinate = nil
+        gcj = nil
+        accuracy = -1
+        heading = nil
+    }
 }
 
 extension LocationProvider: CLLocationManagerDelegate {
@@ -65,9 +80,16 @@ extension LocationProvider: CLLocationManagerDelegate {
     nonisolated func locationManagerDidChangeAuthorization(_ manager: CLLocationManager) {
         let status = manager.authorizationStatus
         Task { @MainActor in
-            self.denied = status == .denied || status == .restricted
+            if status == .denied || status == .restricted {
+                self.markDenied()
+            } else {
+                self.denied = false
+            }
             if status == .authorizedWhenInUse || status == .authorizedAlways {
                 manager.startUpdatingLocation()
+                if self.compassActive, CLLocationManager.headingAvailable() {
+                    manager.startUpdatingHeading()
+                }
             }
         }
     }
@@ -75,6 +97,11 @@ extension LocationProvider: CLLocationManagerDelegate {
     nonisolated func locationManager(_ manager: CLLocationManager, didUpdateLocations locations: [CLLocation]) {
         guard let latest = locations.last else { return }
         let coordinate = latest.coordinate
+        // 与 Android 一致：忽略无效坐标、300 米以上粗定位和超过 2 分钟的缓存点。
+        guard CLLocationCoordinate2DIsValid(coordinate),
+              latest.horizontalAccuracy >= 0,
+              latest.horizontalAccuracy <= 300,
+              abs(latest.timestamp.timeIntervalSinceNow) <= 120 else { return }
         let converted = CoordConvert.wgs2gcj(lat: coordinate.latitude, lng: coordinate.longitude)
         Task { @MainActor in
             self.coordinate = coordinate
@@ -89,6 +116,10 @@ extension LocationProvider: CLLocationManagerDelegate {
     }
 
     nonisolated func locationManager(_ manager: CLLocationManager, didFailWithError error: Error) {
-        // 定位失败时保持上一次坐标，界面上给出提示即可
+        // 权限被关掉时系统不再回调授权变化，只能从这里拿到 denied，否则界面会一直显示“等待定位”。
+        let isDenied = (error as? CLError)?.code == .denied
+        Task { @MainActor in
+            if isDenied { self.markDenied() }
+        }
     }
 }

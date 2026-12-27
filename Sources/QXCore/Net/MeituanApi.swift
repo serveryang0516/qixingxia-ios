@@ -204,6 +204,11 @@ public final class MeituanApi {
                           bikeSessionId: bikeSession, uuid: "")
     }
 
+    /// 与 Android probeToken 一致，通过 unlock/check 验证 Cookie 候选登录态。
+    public func probeToken(token: String, bikeSession: String = "", uuid: String = "") async -> String {
+        await unlockCheck(token: token, bikeSession: bikeSession, city: "210200")
+    }
+
     public func unlockCommand(token: String, bike: String, lat: String, lng: String,
                               bikeSession: String, uuid: String, requestId: String) async -> String {
         let now = Int64(Date().timeIntervalSince1970 * 1000)
@@ -659,6 +664,14 @@ public final class MeituanApi {
         return out
     }
 
+    /// 长候选优先；长候选失败时仍须尝试支持的 60–99 字符登录态。
+    public static func probeCandidates(cookie: String?) -> [String] {
+        let all = candidates(cookie: cookie)
+        let long = all.filter { $0.count >= 100 }
+        let medium = all.filter { $0.count >= 60 && $0.count < 100 }
+        return long + medium
+    }
+
     /// Cookie 里最像 accesstoken 的那个值
     public static func pickToken(cookie: String?) -> String {
         guard let text = cookie, !text.isEmpty else { return "" }
@@ -678,6 +691,7 @@ public final class MeituanApi {
     /// 每次开锁使用新的短会话 ID，还车时沿用同一 ID。
     public static func newBikeSession() -> String {
         let hex = UUID().uuidString.replacingOccurrences(of: "-", with: "").lowercased()
+        // 与 Android genSessionId 一致：11hex-4hex-4hex-4hex。
         return "\(hex.prefix(11))-\(hex.dropFirst(11).prefix(4))-"
             + "\(hex.dropFirst(15).prefix(4))-\(hex.dropFirst(19).prefix(4))"
     }
@@ -687,10 +701,38 @@ public final class MeituanApi {
         return value == "null" ? "" : value
     }
 
-    /// 只有业务 code=0 的订单快照才能改变本地状态，鉴权/限流错误不能当成「无订单」。
+    /// 根响应的 code 优先；只有非 JSON 文本才退回旧游标解析。
+    public static func responseCode(_ raw: String?) -> String {
+        guard let raw, !raw.isEmpty else { return "" }
+        return businessCode(raw)
+    }
+
+    private static func hasSuccessfulTransportStatus(_ raw: String) -> Bool {
+        guard !raw.hasPrefix("ERR") else { return false }
+        // 纯 JSON 仍可供离线解析和测试使用；带传输状态时只接受明确的 HTTP 200。
+        return !raw.hasPrefix("HTTP") || raw.hasPrefix("HTTP200 ")
+    }
+
+    /// 只有 HTTP 200 且业务 code=0 的订单快照才能改变本地状态。
     public static func isRideStateSuccess(_ raw: String?) -> Bool {
-        guard let text = raw, !text.hasPrefix("ERR") else { return false }
-        return JsonScan.findCode(text) == "0"
+        guard let text = raw, hasSuccessfulTransportStatus(text) else { return false }
+        return responseCode(text) == "0"
+    }
+
+    /// 骑行历史接口在 H5 白名单里成功码是 200，而 App 内接口多用 0/102200；
+    /// 两边都要接受，否则账单永远同步不下来（Android 端本身不校验业务码）。
+    public static func isBillListSuccess(_ raw: String?) -> Bool {
+        guard let text = raw, hasSuccessfulTransportStatus(text) else { return false }
+        let code = responseCode(text)
+        return code.isEmpty || code == "0" || code == "102200" || code == "200"
+    }
+
+    public static func isTokenExpiredResponse(_ raw: String?) -> Bool {
+        guard let text = raw else { return false }
+        if text.hasPrefix("HTTP401 ") { return true }
+        guard text.hasPrefix("HTTP200 ") else { return false }
+        return responseCode(text) == "250" || text.contains("Need to login")
+            || text.contains("token is invalid")
     }
 
     /// 订单状态 → 骑行快照；无活跃订单时 orderId 为空。
@@ -709,17 +751,32 @@ public final class MeituanApi {
     /// 从订单状态里挖车牌：外部开锁时本地没有记录，只能从响应里取。
     public static func bikeNo(from raw: String?) -> String {
         let keys = ["bikeNo", "bikeNumber", "bikeNoStr", "bikePlate", "plateNo",
-                    "plateNumber", "bikeCode", "bikeSn", "sn"]
+                    "plateNumber", "bikeCode", "bikeSn", "sn", "distId", "bikeId", "bikeUuid"]
         for key in keys {
-            let value = JsonScan.findField(raw, key)
-            if value.count == 10, value.allSatisfy({ $0.isNumber }) { return value }
-        }
-        let distId = JsonScan.findField(raw, "distId")
-        if distId.count == 11 {
-            let decoded = DistIdDecoder.decode(distId)
-            if !decoded.isEmpty { return decoded }
+            if let value = normalizedBikeNo(JsonScan.findField(raw, key)) { return value }
         }
         return ""
+    }
+
+    /// 服务端可能在任意订单响应里回传会话号，返回第一个有效值（Android captureSession 语义）。
+    public static func bikeSessionId(from raw: String?) -> String {
+        for key in ["bikeSessionId", "sessionId", "bikeSession"] {
+            let value = JsonScan.findField(raw, key)
+            if value.count > 5, value != "null" { return value }
+        }
+        return ""
+    }
+
+    /// 与 Android MainActivity.normalizeBike 一致：8 开头的 11 位 distId 先本地解码，
+    /// 其余只接受 6～12 位纯数字，避免把内部 ID 或带字符的串当成车号。
+    private static func normalizedBikeNo(_ raw: String) -> String? {
+        let value = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard (6...12).contains(value.count), value.isASCIIDigits else { return nil }
+        if value.count == 11, value.hasPrefix("8") {
+            let decoded = DistIdDecoder.decode(value)
+            if decoded.count == 10, decoded.isASCIIDigits { return decoded }
+        }
+        return value
     }
 
     /// 订单开始时间（毫秒）；解析不到返回 0，调用方退回本地计时。
@@ -736,26 +793,32 @@ public final class MeituanApi {
             let millis = parseTimeMillis(value, now: now)
             if plausibleStart(millis, now: now) { return millis }
         }
-        // 兜底：已骑行时长（秒/分钟）反推开始时间
-        for key in ["rideTime", "duration", "orderDuration", "rideDuration", "useTime",
-                    "ridingTime", "rideMinutes"] {
-            let value = JsonScan.findField(text, key).filter { $0.isNumber }
-            guard let seconds = Int64(value), seconds > 0, seconds < 86_400 * 2 else { continue }
+        // 秒字段只接受整数字符串，不能把 -1 或 12.5 过滤字符后误读成正值。
+        for key in ["rideTime", "duration", "orderDuration", "rideDuration", "useTime", "ridingTime"] {
+            let value = JsonScan.findField(text, key).trimmingCharacters(in: .whitespaces)
+            guard !value.isEmpty, value.utf8.allSatisfy({ (48...57).contains($0) }),
+                  let seconds = Int64(value), seconds > 0, seconds < 86_400 * 2 else { continue }
             return now - seconds * 1000
+        }
+        let value = JsonScan.findField(text, "rideMinutes").trimmingCharacters(in: .whitespaces)
+        if !value.isEmpty, value.utf8.allSatisfy({ (48...57).contains($0) }),
+           let minutes = Int64(value), minutes > 0, minutes < 2 * 24 * 60 {
+            return now - minutes * 60_000
         }
         return 0
     }
 
-    /// 只接受不晚于当前时间、且 6 小时以内的值，避免把服务器时间当成开始时间。
+    /// 只接受不晚于当前时间、且 24 小时以内的值，避免把服务器时间当成开始时间；
+    /// 过夜/忘记关锁的长订单也要能恢复正确的计时起点。
     private static func plausibleStart(_ millis: Int64, now: Int64) -> Bool {
-        millis > 0 && millis <= now + 60_000 && millis >= now - 6 * 3_600 * 1_000
+        millis > 0 && millis <= now + 60_000 && millis >= now - 24 * 3_600 * 1_000
     }
 
     static func parseTimeMillis(_ value: String, now: Int64) -> Int64 {
         let text = value.trimmingCharacters(in: .whitespaces)
         guard !text.isEmpty, text != "null" else { return 0 }
-        if text.count == 13, text.allSatisfy({ $0.isNumber }) { return Int64(text) ?? 0 }
-        if text.count == 14, text.allSatisfy({ $0.isNumber }) {
+        if text.count == 13, text.isASCIIDigits { return Int64(text) ?? 0 }
+        if text.count == 14, text.isASCIIDigits {
             let formatter = DateFormatter()
             formatter.locale = Locale(identifier: "en_US_POSIX")
             formatter.timeZone = TimeZone(identifier: "Asia/Shanghai")
@@ -763,7 +826,7 @@ public final class MeituanApi {
             if let date = formatter.date(from: text) { return Int64(date.timeIntervalSince1970 * 1000) }
             return 0
         }
-        if text.count == 10, text.allSatisfy({ $0.isNumber }) {
+        if text.count == 10, text.isASCIIDigits {
             return (Int64(text) ?? 0) * 1000
         }
         let formatter = DateFormatter()
@@ -781,17 +844,29 @@ public final class MeituanApi {
     }
 
     public static func isTokenValidResponse(_ raw: String?) -> Bool {
-        guard let text = raw, text.hasPrefix("HTTP200") else { return false }
-        let code = JsonScan.codeValue(text)
+        guard let text = raw, text.hasPrefix("HTTP200 ") else { return false }
+        let code = responseCode(text)
         return code == "0" || code == "102200"
+    }
+
+    /// 只有服务端明确返回另一辆车的 10 位编号才中止开锁；内部 bikeId 可能是 11 位 distId。
+    public static func hasUnlockBikeMismatch(_ raw: String?, requestedBike: String) -> Bool {
+        func isBikeNumber(_ value: String) -> Bool {
+            value.count == 10 && value.utf8.allSatisfy { (48...57).contains($0) }
+        }
+        var responseBike = JsonScan.findField(raw, "bikeNo")
+        if !isBikeNumber(responseBike) {
+            responseBike = JsonScan.findField(raw, "bikeId")
+        }
+        return isBikeNumber(responseBike) && responseBike != requestedBike
     }
 
     /// token 是否可用：只有 250 才代表登录态失效
     public static func isTokenAccepted(_ raw: String?) -> Bool {
         guard let text = raw else { return false }
         if isTokenValidResponse(text) { return true }
-        guard text.hasPrefix("HTTP200") else { return false }
-        let code = JsonScan.codeValue(text)
+        guard text.hasPrefix("HTTP200 ") else { return false }
+        let code = responseCode(text)
         return !code.isEmpty && code != "250"
     }
 
@@ -821,6 +896,13 @@ public final class MeituanApi {
         return pricing
     }
 
+    /// 响应是否真的带计费字段；附近车辆接口通常没有，不能拿默认值把已学到的规则覆盖掉。
+    public static func hasPricing(_ raw: String?) -> Bool {
+        guard let text = raw, !text.isEmpty else { return false }
+        return text.contains("\"startPay\"") || text.contains("\"overRule\"")
+            || text.contains("\"startPriceRuleDesc\"")
+    }
+
     public static func estimateFee(_ pricing: Pricing, seconds: Double) -> Double {
         let unit = pricing.overUnitMinutes > 0 ? pricing.overUnitMinutes : 10
         let minutes = seconds / 60.0
@@ -835,7 +917,7 @@ public final class MeituanApi {
         guard let text = raw else { return [] }
         var grouped: [String: BikePin] = [:]
         var order: [String] = []
-        let marker = "{\"distId\":\""
+        let marker = "\"distId\""
 
         var searchStart = text.startIndex
         while let range = text.range(of: marker, range: searchStart..<text.endIndex) {
@@ -846,7 +928,8 @@ public final class MeituanApi {
             let id = JsonScan.pickStr(segment, "distId")
             let x = JsonScan.pickNum(segment, "distX")
             let y = JsonScan.pickNum(segment, "distY")
-            if id.isEmpty || x == 0 || y == 0 { continue }
+            guard !id.isEmpty, x != 0, y != 0,
+                  (-180.0...180.0).contains(x), (-90.0...90.0).contains(y) else { continue }
 
             let battery = parseBatteryValue(segment)
             let flag = Int(JsonScan.findField(segment, "batteryDisplayFlag")) ?? -1
@@ -855,10 +938,12 @@ public final class MeituanApi {
             let detailDistance = JsonScan.findField(segment, "distance")
 
             let key: String
-            if grid <= 0 {
-                key = id
+            if grid.isFinite && grid > 0,
+               let cellX = Int(exactly: (x / grid).rounded()),
+               let cellY = Int(exactly: (y / grid).rounded()) {
+                key = "\(cellY)_\(cellX)"
             } else {
-                key = "\(Int((y / grid).rounded()))_\(Int((x / grid).rounded()))"
+                key = id
             }
 
             if var pin = grouped[key] {
@@ -915,20 +1000,12 @@ public final class MeituanApi {
     }
 
     private static func parseBatteryValue(_ text: String) -> Int {
-        var markerRange = text.range(of: "\"batteryPowerPercentage\":")
-        if markerRange == nil { markerRange = text.range(of: "\"batteryPower\":") }
-        guard let range = markerRange else { return -1 }
-        let rest = text[range.upperBound...]
-        var value = ""
-        for ch in rest {
-            if ch.isNumber || ch == "." {
-                value.append(ch)
-            } else {
-                break
-            }
+        for key in ["batteryPowerPercentage", "batteryPower"] {
+            guard let number = Double(JsonScan.findField(text, key)),
+                  number.isFinite, number >= 0, number <= 100 else { continue }
+            return Int(number)
         }
-        guard let number = Double(value) else { return -1 }
-        return Int(number)
+        return -1
     }
 
     /// 按 distId 查车辆详情（GET，需节流），原始响应
@@ -965,20 +1042,23 @@ public final class MeituanApi {
         }
     }
 
+    /// 一次详情请求同时取电量和续航，避免列表为同一车辆重复访问接口。
+    public func bikeDetail(distId: String, lat: String, lng: String,
+                           distance: String) async -> (battery: Int, remainMileage: Double) {
+        guard let raw = await bikeDetailRaw(distId: distId, lat: lat, lng: lng, distance: distance) else {
+            return (-1, -1)
+        }
+        return (MeituanApi.parseBatteryPct(raw), MeituanApi.parseRemainMileage(raw))
+    }
+
     public func bikeBatteryByDistId(token: String, distId: String, lat: String, lng: String,
                                     distance: String) async -> Int {
-        guard let raw = await bikeDetailRaw(distId: distId, lat: lat, lng: lng, distance: distance) else {
-            return -1
-        }
-        return MeituanApi.parseBatteryPct(raw)
+        await bikeDetail(distId: distId, lat: lat, lng: lng, distance: distance).battery
     }
 
     public func bikeRemainMileage(token: String, distId: String, bikeNo: String,
                                   lat: String, lng: String, distance: String) async -> Double {
-        guard let raw = await bikeDetailRaw(distId: distId, lat: lat, lng: lng, distance: distance) else {
-            return -1
-        }
-        return MeituanApi.parseRemainMileage(raw)
+        await bikeDetail(distId: distId, lat: lat, lng: lng, distance: distance).remainMileage
     }
 
     /// 按车牌号查电量（地图还没加载附近车辆时用）
@@ -995,11 +1075,25 @@ public final class MeituanApi {
         return MeituanApi.parseBatteryPct(raw)
     }
 
+    /// 地图围栏缓存使用与接口响应相同的字段，保证重启后仍走同一个解析器。
+    public static func fencesJSON(_ fences: [Fence]) -> String {
+        let items = fences.filter { $0.points.count >= 3 }.map { fence -> [String: Any] in
+            [
+                "fenceId": fence.id,
+                "fenceType": fence.type,
+                "geoJson": fence.points.map { "\($0.lng),\($0.lat)" }.joined(separator: ";")
+            ]
+        }
+        guard let data = try? JSONSerialization.data(withJSONObject: ["fenceData": items],
+                                                     options: [.sortedKeys]) else { return "" }
+        return String(data: data, encoding: .utf8) ?? ""
+    }
+
     /// 围栏列表（按 fenceId 分段，字段顺序无关）
     public static func parseFences(_ raw: String?) -> [Fence] {
         guard let text = raw else { return [] }
         var out: [Fence] = []
-        let marker = "{\"fenceId\":"
+        let marker = "\"fenceId\""
         var searchStart = text.startIndex
         while let range = text.range(of: marker, range: searchStart..<text.endIndex) {
             let nextRange = text.range(of: marker, range: range.upperBound..<text.endIndex)
@@ -1008,7 +1102,7 @@ public final class MeituanApi {
 
             let geoJson = JsonScan.pickStr(segment, "geoJson")
             if geoJson.isEmpty { continue }
-            var type = Int(JsonScan.pickNum(segment, "fenceType"))
+            var type = Int(exactly: JsonScan.pickNum(segment, "fenceType")) ?? 0
             if type == 0 {
                 type = Int(JsonScan.pickStr(segment, "fenceType")) ?? 0
             }
@@ -1021,7 +1115,8 @@ public final class MeituanApi {
                 let xy = pair.split(separator: ",")
                 guard xy.count == 2,
                       let lng = Double(xy[0].trimmingCharacters(in: .whitespaces)),
-                      let lat = Double(xy[1].trimmingCharacters(in: .whitespaces)) else { continue }
+                      let lat = Double(xy[1].trimmingCharacters(in: .whitespaces)),
+                      (-90.0...90.0).contains(lat), (-180.0...180.0).contains(lng) else { continue }
                 fence.points.append(GeoPoint(lat: lat, lng: lng))
                 minLat = min(minLat, lat)
                 maxLat = max(maxLat, lat)
@@ -1046,14 +1141,21 @@ public final class MeituanApi {
             try? await Task.sleep(nanoseconds: 500_000_000)
             raw = await unlockCheck(token: token, bikeSession: "", city: "210200")
         }
-        if raw.hasPrefix("HTTP401") { return "EXPIRED" }
-        if raw.contains("\"code\":250") || raw.contains("Need to login") || raw.contains("token is invalid") {
-            return "EXPIRED"
-        }
+        if raw.hasPrefix("HTTP401 ") { return "EXPIRED" }
+        if MeituanApi.isTokenExpiredResponse(raw) { return "EXPIRED" }
         return MeituanApi.isTokenAccepted(raw) ? "OK" : "ERR"
     }
 
     // MARK: - 账单、结算与还车结果
+
+    /// 只有解析出订单，或成功响应中确实存在权威空订单数组时才返回结果。
+    /// data:null、未知对象结构或非空但无法识别的数组都不能清空本地账单。
+    public static func parseBillsIfAvailable(_ raw: String) -> [Bill]? {
+        guard isBillListSuccess(raw), let root = jsonObject(from: raw) else { return nil }
+        let bills = parseBills(raw)
+        if !bills.isEmpty || hasAuthoritativeEmptyBillList(root) { return bills }
+        return nil
+    }
 
     /// totalRidingHistory 原始响应 → 账单；金额字段 originFee/actualFee 的单位都是分。
     public static func parseBills(_ raw: String) -> [Bill] {
@@ -1135,6 +1237,9 @@ public final class MeituanApi {
     /// 从还车、endPage 或 riding/status 响应中生成真实结算账单；缺应付字段时不编造账单。
     public static func parseSettlement(_ raw: String?, orderId: String, bikeNo: String,
                                        startMs: Double, endMs: Double) -> Bill? {
+        guard let raw, hasSuccessfulTransportStatus(raw) else { return nil }
+        let code = responseCode(raw)
+        guard code.isEmpty || code == "0" || code == "102200" else { return nil }
         guard let root = jsonObject(from: raw),
               let should = moneyValue(firstJSONValue(root, keys: [
                 "shouldPay", "totalAmount", "amount", "orderAmount"
@@ -1149,6 +1254,9 @@ public final class MeituanApi {
 
         var bill = Bill()
         let responseOrderId = textValue(firstJSONValue(root, keys: ["orderId", "orderid"]))
+        guard responseOrderId.isEmpty || responseOrderId == "null" || responseOrderId == orderId else {
+            return nil
+        }
         bill.orderId = responseOrderId.isEmpty || responseOrderId == "null" ? orderId : responseOrderId
         bill.bikeNo = bikeNo
         bill.startMs = startMs
@@ -1162,7 +1270,8 @@ public final class MeituanApi {
             "marketDesc", "discountDesc", "cardDesc", "marketTagDesc"
         ]))
         bill.paid = due <= 0.005 + 1e-12
-        bill.settling = false
+        // 结束页金额是权威值：未付时属于「已结算待支付」，必须能进入支付入口。
+        bill.settling = !bill.paid
         bill.estimated = false
         bill.payUrl = pickPayURL(raw)
         return bill
@@ -1200,23 +1309,37 @@ public final class MeituanApi {
     /// 用拦截页权威金额（分）覆盖对应订单，并保存支付地址。
     public static func applySettlePage(_ raw: String?, orderId: String,
                                        to bills: [Bill]) -> [Bill] {
-        guard !orderId.isEmpty else { return bills }
+        guard !orderId.isEmpty, let raw, hasSuccessfulTransportStatus(raw) else { return bills }
+        let code = responseCode(raw)
+        // 拦截页来自 H5 白名单，成功码可能是 200；Android 端完全不校验业务码。
+        guard code.isEmpty || code == "0" || code == "102200" || code == "200" else { return bills }
         var result = bills
         let root = jsonObject(from: raw)
+        if let root {
+            let responseOrderId = textValue(firstJSONValue(root, keys: ["orderId", "orderid"]))
+            guard responseOrderId.isEmpty || responseOrderId == "null" || responseOrderId == orderId else {
+                return bills
+            }
+        }
         let unpaidCents = root.flatMap {
             strictNumber(firstJSONValue($0, keys: ["unpaidFee"]))
         }.flatMap { $0 >= 0 ? $0 : nil }
-        let deductionCents = max(0, root.flatMap {
+        let deductionCents = root.flatMap {
             strictNumber(firstJSONValue($0, keys: ["deductionFee"]))
-        } ?? 0)
+        }.flatMap { $0 >= 0 ? $0 : nil }
         let payUrl = pickPayURL(raw)
 
         for index in result.indices where result[index].orderId == orderId {
             if let unpaidCents {
                 let unpaid = unpaidCents / 100
-                let deduction = deductionCents / 100
-                result[index].fee = unpaid + deduction
-                result[index].actualPay = deduction
+                if let deductionCents {
+                    let deduction = deductionCents / 100
+                    result[index].fee = unpaid + deduction
+                    result[index].actualPay = deduction
+                } else {
+                    if result[index].fee <= 0 { result[index].fee = unpaid }
+                    result[index].actualPay = max(result[index].fee - unpaid, 0)
+                }
                 result[index].paid = unpaid <= 0.005 + 1e-12
                 result[index].settling = !result[index].paid
                 result[index].estimated = false
@@ -1228,26 +1351,30 @@ public final class MeituanApi {
 
     /// 与 Android 一致：check 只排除鉴权、无订单和明确位置拒绝，其余业务码允许继续探测。
     public static func isLockCheckAccepted(_ raw: String?) -> Bool {
-        guard let raw, !raw.hasPrefix("ERR"), raw.contains("\"code\"") else { return false }
+        guard let raw, hasSuccessfulTransportStatus(raw), raw.contains("\"code\"") else { return false }
         let code = businessCode(raw)
         return !code.isEmpty && code != "500400" && code != "250" && code != "103008"
     }
 
     /// command 只表示指令受理，不能代替物理关锁确认。
     public static func isLockCommandAccepted(_ raw: String?) -> Bool {
-        guard let raw, !raw.hasPrefix("ERR") else { return false }
+        guard let raw, hasSuccessfulTransportStatus(raw) else { return false }
         let code = businessCode(raw)
         return code == "0" || code == "102200"
     }
 
     /// 仅 physicalLockTime 能在此确认物理关锁；无活跃订单由调用方结合 rideState 另行判断。
     public static func isPhysicalLockConfirmed(_ raw: String?) -> Bool {
+        guard let raw, hasSuccessfulTransportStatus(raw) else { return false }
+        let code = responseCode(raw)
+        guard code.isEmpty || code == "0" || code == "102200" else { return false }
         guard let root = jsonObject(from: raw),
               let value = firstJSONValue(root, keys: ["physicalLockTime"]) else { return false }
         if value is NSNull || isBoolean(value) { return false }
-        if let number = strictNumber(value) { return number != 0 }
-        let text = textValue(value).trimmingCharacters(in: .whitespacesAndNewlines)
-        return !text.isEmpty && text != "0" && text.lowercased() != "null"
+        if let number = strictNumber(value) { return number > 0 }
+        let text = textValue(value).trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        if let number = Double(text), !number.isFinite { return false }
+        return !["", "0", "null", "false", "true"].contains(text)
     }
 
     private static func jsonObject(from raw: String?) -> Any? {
@@ -1266,6 +1393,27 @@ public final class MeituanApi {
         let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
         guard trimmed.hasPrefix("{") || trimmed.hasPrefix("[") else { return nil }
         return jsonObject(from: trimmed)
+    }
+
+    private static func hasAuthoritativeEmptyBillList(_ value: Any) -> Bool {
+        let collectionKeys = ["records", "list", "orderList", "orders", "ridingList", "items"]
+        func emptyCollection(in dictionary: [String: Any]) -> Bool {
+            var foundEmpty = false
+            for key in collectionKeys {
+                guard let array = dictionary[key] as? [Any] else { continue }
+                // 任何已识别但非空的列表都不能被另一个空列表掩盖。
+                if !array.isEmpty { return false }
+                foundEmpty = true
+            }
+            return foundEmpty
+        }
+        guard let dictionary = value as? [String: Any] else { return false }
+        if let data = dictionary["data"] {
+            if let array = data as? [Any] { return array.isEmpty }
+            guard let container = data as? [String: Any] else { return false }
+            return emptyCollection(in: container)
+        }
+        return emptyCollection(in: dictionary)
     }
 
     /// 只收集数组里的订单对象，同时递归穿透 data/list/orderList 等任意层级。
@@ -1399,6 +1547,11 @@ public final class MeituanApi {
         for key in keys {
             guard let value = dictionary[key] else { continue }
             if let number = strictNumber(value), number > 0 {
+                let text = textValue(value)
+                if text.count == 14, text.utf8.allSatisfy({ (48...57).contains($0) }) {
+                    let millis = parseTimeMillis(text, now: Int64(Date().timeIntervalSince1970 * 1000))
+                    if millis > 0 { return Double(millis) }
+                }
                 // 兼容少数旧接口的秒时间戳，新接口的 13 位毫秒原样保留。
                 return number < 100_000_000_000 ? number * 1000 : number
             }
@@ -1477,6 +1630,11 @@ public final class MeituanApi {
 
 extension String {
     public var nilIfEmpty: String? { isEmpty ? nil : self }
+
+    /// 只接受 ASCII 0-9。全角、阿拉伯-印度数字等 Unicode 数字不是合法车号。
+    public var isASCIIDigits: Bool {
+        !isEmpty && allSatisfy { $0.isASCII && $0.isNumber }
+    }
 
     /// 取第一个正则匹配的捕获组（无捕获组时返回整个匹配）
     func firstMatch(of pattern: String) -> String? {

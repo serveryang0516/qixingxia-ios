@@ -5,6 +5,7 @@ import Foundation
 @preconcurrency import AVFoundation
 import Vision
 import SwiftUI
+import ImageIO
 
 /// 扫码：AVCaptureSession 出帧 → Vision 识别二维码（对应 Android CameraX + ML Kit）。
 ///
@@ -24,23 +25,27 @@ final class ScanController: NSObject, ObservableObject {
     let session = AVCaptureSession()
     private var output = AVCaptureVideoDataOutput()
     private let queue = DispatchQueue(label: "qx.scan.frames")
+    private let sessionQueue = DispatchQueue(label: "qx.scan.session")
     private var captureDevice: AVCaptureDevice?
     /// 只在采集串行队列里读写，不参与主线程隔离
     private nonisolated(unsafe) var lastAttemptTime: CFTimeInterval = 0
     private var configured = false
+    private var analysisEnabled = true
+    private var shouldRun = false
 
     func setHint(_ text: String) {
         hint = text
     }
 
     func start() {
+        shouldRun = true
         lastCode = ""
+        analysisEnabled = true
         AVCaptureDevice.requestAccess(for: .video) { [weak self] granted in
             Task { @MainActor in
-                guard let self else { return }
+                guard let self, self.shouldRun else { return }
                 if granted {
-                    self.configureIfNeeded()
-                    self.resume()
+                    if self.configureIfNeeded() { self.resume() }
                 } else {
                     self.hint = "相机权限未开启"
                 }
@@ -49,11 +54,20 @@ final class ScanController: NSObject, ObservableObject {
     }
 
     func stop() {
+        shouldRun = false
         if torchOn { setTorch(false) }
-        if session.isRunning {
-            session.stopRunning()
-        }
         running = false
+        // 与 startRunning 共用串行队列，避免“关闭后才执行启动”的竞态。
+        sessionQueue.async { [session] in
+            if session.isRunning { session.stopRunning() }
+        }
+    }
+
+    func pauseAnalysis() { analysisEnabled = false }
+
+    /// 折叠结果卡片后恢复取景识别；保留 lastCode，避免同一个二维码立刻再次弹出。
+    func resumeAnalysis() {
+        analysisEnabled = true
     }
 
     func toggleTorch() {
@@ -78,18 +92,18 @@ final class ScanController: NSObject, ObservableObject {
     /// 相册图片识别，复用与实时扫码相同的 Vision 引擎。
     func recognize(_ image: UIImage) async -> String? {
         guard let cgImage = image.cgImage else { return nil }
+        let orientation = CGImagePropertyOrientation(image.imageOrientation)
         return await Task.detached(priority: .userInitiated) {
             let request = VNDetectBarcodesRequest()
             request.symbologies = [.qr]
-            let handler = VNImageRequestHandler(cgImage: cgImage, orientation: .up, options: [:])
+            let handler = VNImageRequestHandler(cgImage: cgImage, orientation: orientation, options: [:])
             guard let _ = try? handler.perform([request]) else { return nil }
             return request.results?.first(where: { $0.symbology == .qr })?.payloadStringValue
         }.value
     }
 
-    private func configureIfNeeded() {
-        guard !configured else { return }
-        configured = true
+    private func configureIfNeeded() -> Bool {
+        if configured { return true }
         session.beginConfiguration()
         session.sessionPreset = .hd1280x720
         if let device = AVCaptureDevice.default(.builtInWideAngleCamera, for: .video, position: .back),
@@ -104,19 +118,24 @@ final class ScanController: NSObject, ObservableObject {
         if session.canAddOutput(output) {
             session.addOutput(output)
         }
+        configured = !session.inputs.isEmpty && !session.outputs.isEmpty
         session.commitConfiguration()
+        if !configured { hint = "当前相机不可用" }
+        return configured
     }
 
     private func resume() {
-        guard !session.isRunning else { return }
+        guard shouldRun else { return }
         running = true
-        DispatchQueue.global(qos: .userInitiated).async { [session] in
-            session.startRunning()
+        // 与 stop 共用同一串行队列；快速关闭再打开时，本启动请求必须排在停止之后。
+        sessionQueue.async { [session] in
+            if !session.isRunning { session.startRunning() }
         }
     }
 
     private func handle(codes: [VNBarcodeObservation]) {
-        guard running, let code = codes.first(where: { $0.symbology == .qr })?.payloadStringValue,
+        guard running, analysisEnabled,
+              let code = codes.first(where: { $0.symbology == .qr })?.payloadStringValue,
               !code.isEmpty else { return }
         // 同一码不重复回调；有效码由界面停止，不支持的码仍可继续扫描下一辆。
         guard code != lastCode else { return }
@@ -167,6 +186,22 @@ struct CameraPreview: UIViewRepresentable {
         override class var layerClass: AnyClass { AVCaptureVideoPreviewLayer.self }
         var videoPreviewLayer: AVCaptureVideoPreviewLayer {
             layer as! AVCaptureVideoPreviewLayer
+        }
+    }
+}
+
+private extension CGImagePropertyOrientation {
+    init(_ source: UIImage.Orientation) {
+        switch source {
+        case .up: self = .up
+        case .upMirrored: self = .upMirrored
+        case .down: self = .down
+        case .downMirrored: self = .downMirrored
+        case .left: self = .left
+        case .leftMirrored: self = .leftMirrored
+        case .right: self = .right
+        case .rightMirrored: self = .rightMirrored
+        @unknown default: self = .up
         }
     }
 }

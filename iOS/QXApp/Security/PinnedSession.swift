@@ -56,22 +56,51 @@ final class PinnedSession: NSObject, URLSessionDelegate {
         return false
     }
 
-    /// SecKeyCopyExternalRepresentation 返回的是 04||X||Y，需要补上 X.509 头再算指纹
+    /// 将 Security 导出的原始公钥还原为 Android PublicKey.getEncoded() 的 X.509 SPKI。
     private static func spkiHash(rawKey: Data, key: SecKey) -> String {
-        var spki: Data
-        if let attributes = SecKeyCopyAttributes(key) as? [String: Any],
-           let size = attributes[kSecAttrKeySizeInBits as String] as? Int, size == 256 {
+        let attributes = SecKeyCopyAttributes(key) as? [String: Any]
+        let type = attributes?[kSecAttrKeyType as String] as? String
+        let size = attributes?[kSecAttrKeySizeInBits as String] as? Int
+        let spki: Data
+        if type == (kSecAttrKeyTypeECSECPrimeRandom as String), size == 256,
+           rawKey.count == 65, rawKey.first == 0x04 {
             let header: [UInt8] = [
                 0x30, 0x59, 0x30, 0x13, 0x06, 0x07, 0x2A, 0x86, 0x48, 0xCE, 0x3D, 0x02, 0x01,
                 0x06, 0x08, 0x2A, 0x86, 0x48, 0xCE, 0x3D, 0x03, 0x01, 0x07, 0x03, 0x42, 0x00
             ]
-            spki = Data(header)
-            spki.append(rawKey)
+            spki = Data(header) + rawKey
+        } else if type == (kSecAttrKeyTypeRSA as String), rawKey.first == 0x30 {
+            // RSA 导出值是 PKCS#1 RSAPublicKey，SPKI 还需算法标识和 BIT STRING 包装。
+            let algorithm = Data([
+                0x30, 0x0D, 0x06, 0x09, 0x2A, 0x86, 0x48, 0x86, 0xF7, 0x0D, 0x01, 0x01, 0x01,
+                0x05, 0x00
+            ])
+            var bitString = Data([0])
+            bitString.append(rawKey)
+            spki = derElement(tag: 0x30, content: algorithm + derElement(tag: 0x03, content: bitString))
         } else {
-            spki = rawKey
+            return ""
         }
         let digest = SHA256.hash(data: spki)
         return Data(digest).base64EncodedString()
+    }
+
+    private static func derElement(tag: UInt8, content: Data) -> Data {
+        var result = Data([tag])
+        if content.count < 128 {
+            result.append(UInt8(content.count))
+        } else {
+            var value = content.count
+            var bytes: [UInt8] = []
+            while value > 0 {
+                bytes.insert(UInt8(value & 0xFF), at: 0)
+                value >>= 8
+            }
+            result.append(0x80 | UInt8(bytes.count))
+            result.append(contentsOf: bytes)
+        }
+        result.append(content)
+        return result
     }
 
     // MARK: - 便捷请求
@@ -101,10 +130,15 @@ final class PinnedSession: NSObject, URLSessionDelegate {
         request.httpMethod = "GET"
         request.timeoutInterval = timeout
         request.setValue("application/json", forHTTPHeaderField: "Accept")
-        let (data, _) = try await session.data(for: request)
+        let (data, response) = try await session.data(for: request)
+        guard let http = response as? HTTPURLResponse else {
+            throw AccountError.network
+        }
+        guard data.count <= 2 * 1024 * 1024 else { throw AccountError.network }
         guard let object = try? JSONSerialization.jsonObject(with: data) as? [String: Any] else {
             throw AccountError.network
         }
+        if http.statusCode >= 500 { throw AccountError.network }
         return object
     }
 }

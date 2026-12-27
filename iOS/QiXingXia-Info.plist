@@ -53,5 +53,7 @@
 		<key>NSAllowsArbitraryLoads</key>
 		<false/>
 	</dict>
+	<key>AMapApiKey</key>
+	<string>8817a41fac6ac7b37c02901a814bb25d</string>
 </dict>
 </plist>

@@ -31,6 +31,28 @@ public struct GeoPoint: Hashable {
     }
 }
 
+public enum BikeInventoryLogic {
+    /// 完整采样后，只移除采样范围内且本轮未出现的车辆，保留屏外缓存。
+    public static func removingStale(_ inventory: [String: BikePin], observedIds: Set<String>,
+                                     samplePoints: [GeoPoint]) -> [String: BikePin] {
+        guard let first = samplePoints.first else { return inventory }
+        var minLat = first.lat, maxLat = first.lat
+        var minLng = first.lng, maxLng = first.lng
+        for point in samplePoints.dropFirst() {
+            minLat = min(minLat, point.lat)
+            maxLat = max(maxLat, point.lat)
+            minLng = min(minLng, point.lng)
+            maxLng = max(maxLng, point.lng)
+        }
+        return inventory.filter { id, bike in
+            if observedIds.contains(id) { return true }
+            let inside = bike.lat >= minLat && bike.lat <= maxLat
+                && bike.lng >= minLng && bike.lng <= maxLng
+            return !inside
+        }
+    }
+}
+
 /// 电子围栏（对应 Android MapHelper.Fence）
 public struct Fence: Identifiable, Hashable {
     public var id: String = ""
@@ -65,6 +87,21 @@ public struct RideState: Hashable {
     public var status: String = ""
 
     public init() {}
+
+    /// 直接切换到另一订单时不能继承旧车；本地待确认开锁仍保留扫码车号。
+    public func resolvedBikeIdentity(previousOrder: String, previousBikeId: String,
+                                     previousBikeNo: String) -> (bikeId: String, bikeNo: String) {
+        let preservePrevious = previousOrder.isEmpty || previousOrder == orderId
+        var resolvedId = preservePrevious ? previousBikeId : ""
+        var resolvedNo = preservePrevious ? previousBikeNo : ""
+        if !bikeId.isEmpty { resolvedId = bikeId }
+        if !bikeNo.isEmpty {
+            resolvedNo = bikeNo
+        } else if resolvedNo.isEmpty {
+            resolvedNo = resolvedId
+        }
+        return (resolvedId, resolvedNo)
+    }
 }
 
 /// 账单条目

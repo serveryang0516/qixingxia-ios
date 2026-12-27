@@ -95,13 +95,96 @@ public enum GeoGeometry {
         return inside
     }
 
-    public static func isInParking(_ point: GeoPoint, fences: [Fence]) -> Bool {
-        fences.contains { $0.type == 102 && contains(point, in: $0) }
+    /// 与 Android `MapHelper.P_FENCE_PAD_M` 一致：P 点判定允许边界外扩 15 米（地图上也按外扩绘制）。
+    public static let parkingPadMeters: Double = 15
+
+    /// P 点判定：在多边形内，或在边界外 `padding` 米内都算合规；禁停区不参与。
+    public static func isInParking(_ point: GeoPoint, fences: [Fence],
+                                   padding: Double = GeoGeometry.parkingPadMeters) -> Bool {
+        fences.contains { fence in
+            fence.type == 102 && fence.points.count >= 3
+                && (contains(point, in: fence) || distanceToBoundary(point, fence: fence) <= padding)
+        }
     }
 
     /// 只检查 103，且严格使用原始多边形，不把其它类型当禁停区。
     public static func isInNoPark(_ point: GeoPoint, fences: [Fence]) -> Bool {
         fences.contains { $0.type == 103 && contains(point, in: $0) }
+    }
+
+    /// 还车只读探测候选：原点、上次成功点，以及最近 6 个 P 点内的安全代表点。
+    public static func parkingProbePoints(from point: GeoPoint, fences: [Fence],
+                                          lastSuccessful: GeoPoint? = nil,
+                                          max: Int = 12) -> [GeoPoint] {
+        var result = [point]
+        let noParks = fences.filter { $0.type == 103 && $0.points.count >= 3 }
+        func appendUnique(_ candidate: GeoPoint) {
+            guard result.count < max, !result.contains(where: { distanceMeters($0, candidate) < 2 }) else { return }
+            result.append(candidate)
+        }
+        if let lastSuccessful, !noParks.contains(where: { contains(lastSuccessful, in: $0) }) {
+            appendUnique(lastSuccessful)
+        }
+        let parks = fences.filter { $0.type == 102 && $0.points.count >= 3 }.sorted {
+            distanceMeters(centerOf($0), point) < distanceMeters(centerOf($1), point)
+        }
+        for park in parks.prefix(6) {
+            let latitudes = park.points.map(\.lat), longitudes = park.points.map(\.lng)
+            guard let minLat = latitudes.min(), let maxLat = latitudes.max(),
+                  let minLng = longitudes.min(), let maxLng = longitudes.max(),
+                  maxLat > minLat, maxLng > minLng else { continue }
+            var best: GeoPoint?
+            var bestDistance = Double.greatestFiniteMagnitude
+            for gy in 0...20 {
+                for gx in 0...20 {
+                    let candidate = GeoPoint(lat: minLat + (maxLat - minLat) * Double(gy) / 20,
+                                             lng: minLng + (maxLng - minLng) * Double(gx) / 20)
+                    guard contains(candidate, in: park), distanceToBoundary(candidate, fence: park) >= 1.5,
+                          !noParks.contains(where: { contains(candidate, in: $0) }) else { continue }
+                    let distance = distanceMeters(candidate, point)
+                    if distance < bestDistance { bestDistance = distance; best = candidate }
+                }
+            }
+            if let best { appendUnique(best) }
+            if result.count >= max { break }
+        }
+        return result
+    }
+
+    private static func distanceToBoundary(_ point: GeoPoint, fence: Fence) -> Double {
+        let cosLat = cos(point.lat * .pi / 180)
+        var nearest = Double.greatestFiniteMagnitude
+        for index in fence.points.indices {
+            let a = fence.points[index], b = fence.points[(index + 1) % fence.points.count]
+            let ax = (a.lng - point.lng) * 111320 * cosLat, ay = (a.lat - point.lat) * 111320
+            let bx = (b.lng - point.lng) * 111320 * cosLat, by = (b.lat - point.lat) * 111320
+            let dx = bx - ax, dy = by - ay
+            let length = dx * dx + dy * dy
+            let t = length > 0 ? max(0, min(1, -(ax * dx + ay * dy) / length)) : 0
+            nearest = min(nearest, hypot(ax + t * dx, ay + t * dy))
+        }
+        return nearest
+    }
+
+    /// 新结果优先，保留旧区域；超过上限时保留离查询中心最近的围栏。
+    public static func mergeFences(old: [Fence], fresh: [Fence], center: GeoPoint,
+                                   limit: Int = 400) -> [Fence] {
+        var result: [Fence] = []
+        var seen: Set<String> = []
+        for fence in fresh + old where fence.points.count >= 3 {
+            let key: String
+            if !fence.id.isEmpty {
+                key = fence.id
+            } else {
+                let c = centerOf(fence)
+                key = String(format: "%d@%.6f,%.6f", fence.type, c.lat, c.lng)
+            }
+            if seen.insert(key).inserted { result.append(fence) }
+        }
+        guard result.count > limit else { return result }
+        return result.sorted {
+            distanceMeters(centerOf($0), center) < distanceMeters(centerOf($1), center)
+        }.prefix(limit).map { $0 }
     }
 
     public static func nearestParkingDistance(_ point: GeoPoint, fences: [Fence]) -> Double {

@@ -4,114 +4,275 @@ import WebKit
 import Photos
 import CoreImage.CIFilterBuiltins
 
-// MARK: - 登录
+// MARK: - 安卓风格弹窗容器
 
-struct LoginSheet: View {
+enum QXDialogPlacement { case center, bottom }
 
-    @EnvironmentObject private var model: AppModel
-    @EnvironmentObject private var account: AccountSession
+struct AndroidDialog<Content: View>: View {
     @Environment(\.dismiss) private var dismiss
+    let widthRatio: CGFloat
+    let heightRatio: CGFloat?
+    let placement: QXDialogPlacement
+    let dim: Double
+    let cornerRadius: CGFloat
+    let landscapeRatio: CGFloat
+    let background: AnyView
+    let content: Content
 
-    @State private var mode = 0
-    @State private var username = ""
-    @State private var password = ""
-    @State private var message = ""
-    @State private var busy = false
-
-    var body: some View {
-        NavigationView {
-            VStack(spacing: 0) {
-                Picker("", selection: $mode) {
-                    Text("骑行侠账号").tag(0)
-                    Text("美团账号").tag(1)
-                }
-                .pickerStyle(.segmented)
-                .padding(12)
-
-                if mode == 0 {
-                    accountForm
-                } else {
-                    MeituanLoginView { cookie in
-                        model.applyMeituanCookie(cookie)
-                        dismiss()
-                    }
-                    .overlay(alignment: .bottom) {
-                        Text("在下方页面完成美团登录后返回即可")
-                            .font(.caption2)
-                            .padding(8)
-                            .background(.ultraThinMaterial, in: Capsule())
-                            .padding(.bottom, 12)
-                    }
-                }
-            }
-            .navigationTitle("登录")
-            .navigationBarTitleDisplayMode(.inline)
-            .toolbar {
-                ToolbarItem(placement: .cancellationAction) {
-                    Button("关闭") { dismiss() }
-                }
-            }
-        }
+    init(widthRatio: CGFloat = 0.9, heightRatio: CGFloat? = nil,
+         placement: QXDialogPlacement = .center, dim: Double = 0.5,
+         cornerRadius: CGFloat = 20, landscapeRatio: CGFloat = 0.72,
+         background: AnyView = AnyView(Color.white),
+         @ViewBuilder content: () -> Content) {
+        self.widthRatio = widthRatio
+        self.heightRatio = heightRatio
+        self.placement = placement
+        self.dim = dim
+        self.cornerRadius = cornerRadius
+        self.landscapeRatio = landscapeRatio
+        self.background = background
+        self.content = content()
     }
 
-    private var accountForm: some View {
-        Form {
-            Section {
-                TextField("用户名（3-32 位字母数字下划线）", text: $username)
-                    .textInputAutocapitalization(.never)
-                    .autocorrectionDisabled()
-                SecureField("密码（至少 8 位）", text: $password)
-            }
-            if !message.isEmpty {
-                Section {
-                    Text(message).font(.caption).foregroundColor(.red)
-                }
-            }
-            Section {
-                Button {
-                    Task {
-                        busy = true
-                        let result = await account.login(user: username, password: password)
-                        busy = false
-                        if result.ok {
-                            message = "登录成功"
-                            _ = await account.validate()
-                            dismiss()
-                        } else {
-                            message = AccountSession.message(for: result.error)
-                        }
+    var body: some View {
+        GeometryReader { geo in
+            let landscape = geo.size.width > geo.size.height
+            let width = landscape
+                ? min(geo.size.width * landscapeRatio, 560)
+                : geo.size.width * widthRatio
+            ZStack(alignment: placement == .bottom ? .bottom : .center) {
+                Color.black.opacity(dim).ignoresSafeArea().onTapGesture { dismiss() }
+                Group {
+                    if let heightRatio {
+                        content.frame(width: width, height: geo.size.height * heightRatio)
+                    } else {
+                        content.frame(width: width)
                     }
-                } label: {
-                    Text(busy ? "登录中…" : "登录")
                 }
-                .disabled(busy)
+                .background(background)
+                .clipShape(RoundedRectangle(cornerRadius: cornerRadius))
+                .padding(.bottom, placement == .bottom ? 10 : 0)
+            }
+            .frame(width: geo.size.width, height: geo.size.height)
+        }
+        .ignoresSafeArea()
+        .background(QXClearBackground())
+    }
+}
 
-                Button {
-                    Task {
-                        busy = true
-                        let result = await account.register(user: username, password: password)
-                        busy = false
-                        message = result.ok
-                            ? "注册成功，等待管理员开通"
-                            : AccountSession.message(for: result.error)
-                    }
-                } label: {
-                    Text("注册")
+struct DialogHeader: View {
+    @Environment(\.dismiss) private var dismiss
+    let title: String
+    var subtitle: String = ""
+    var titleSize: CGFloat = 18
+
+    var body: some View {
+        HStack(alignment: .center) {
+            VStack(alignment: .leading, spacing: subtitle.isEmpty ? 0 : 3) {
+                Text(title).font(.system(size: titleSize, weight: .bold)).foregroundColor(QXColor.text)
+                if !subtitle.isEmpty {
+                    Text(subtitle).font(.system(size: 11)).foregroundColor(QXColor.sub)
                 }
-                .disabled(busy)
             }
-            Section {
-                Text("账号用于激活客户端；美团账号用于查询车辆与开锁，两者独立。")
-                    .font(.caption2)
-                    .foregroundColor(.secondary)
+            Spacer(minLength: 8)
+            Button { dismiss() } label: {
+                Text("✕").font(.system(size: 15)).foregroundColor(Color(red: 0x5B / 255, green: 0x5F / 255, blue: 0x69 / 255))
+                    .frame(width: 30, height: 30)
+                    .background(Color(red: 0xF5 / 255, green: 0xF6 / 255, blue: 0xF8 / 255), in: Circle())
+            }
+            .accessibilityLabel("关闭")
+        }
+    }
+}
+
+struct QXClearBackground: UIViewControllerRepresentable {
+    func makeUIViewController(context: Context) -> Controller { Controller() }
+    func updateUIViewController(_ uiViewController: Controller, context: Context) {}
+
+    final class Controller: UIViewController {
+        override func viewDidLayoutSubviews() {
+            super.viewDidLayoutSubviews()
+            var current: UIView? = view
+            for _ in 0..<4 {
+                current?.backgroundColor = .clear
+                current = current?.superview
             }
         }
     }
 }
 
-/// 美团 H5 登录，登录完成后读取 WKWebsiteDataStore 里的 Cookie
-struct MeituanLoginView: UIViewRepresentable {
+// MARK: - 骑行侠账号
 
+struct AccountLoginSheet: View {
+    @EnvironmentObject private var account: AccountSession
+    @Environment(\.dismiss) private var dismiss
+    @State private var username = ""
+    @State private var password = ""
+    @State private var message = "登录后使用全部功能；注册后需等待管理员开通"
+    @State private var normalMessage = true
+    @State private var busy = false
+
+    var body: some View {
+        AndroidDialog(widthRatio: 0.9, dim: 0.45) {
+            VStack(spacing: 0) {
+                HStack {
+                    Text("骑行侠账号").font(.system(size: 19, weight: .bold)).foregroundColor(QXColor.text)
+                    Spacer()
+                    Button("关闭") { dismiss() }.font(.system(size: 13)).foregroundColor(QXColor.sub)
+                }
+                accountInput("用户名（3-32 位字母、数字或下划线）", text: $username, secure: false, maxLength: 32)
+                    .padding(.top, 16)
+                accountInput("密码（8-128 位）", text: $password, secure: true, maxLength: 128)
+                    .padding(.top, 10)
+                Button { submit(register: false) } label: {
+                    Text(busy ? "登录中…" : "登录")
+                        .font(.system(size: 15, weight: .bold)).foregroundColor(QXColor.text)
+                        .frame(maxWidth: .infinity).frame(height: 46)
+                        .background(QXColor.yellow, in: RoundedRectangle(cornerRadius: 23))
+                }
+                .disabled(busy).padding(.top, 16)
+                Button { submit(register: true) } label: {
+                    Text(busy ? "请稍候…" : "注册")
+                        .font(.system(size: 15, weight: .bold))
+                        .foregroundColor(Color(red: 0x5B / 255, green: 0x5F / 255, blue: 0x69 / 255))
+                        .frame(maxWidth: .infinity).frame(height: 44)
+                        .background(Color.white, in: RoundedRectangle(cornerRadius: 23))
+                }
+                .disabled(busy).padding(.top, 9)
+                Text(message)
+                    .font(.system(size: 12))
+                    .foregroundColor(normalMessage ? Color(red: 0x5B / 255, green: 0x5F / 255, blue: 0x69 / 255) : QXColor.red)
+                    .multilineTextAlignment(.center).frame(maxWidth: .infinity).padding(.top, 14)
+            }
+            .padding(.horizontal, 22).padding(.top, 20).padding(.bottom, 16)
+        }
+        .onAppear { username = account.username }
+    }
+
+    private func accountInput(_ hint: String, text: Binding<String>, secure: Bool, maxLength: Int) -> some View {
+        Group {
+            if secure { SecureField(hint, text: text) } else { TextField(hint, text: text).textInputAutocapitalization(.never) }
+        }
+        .autocorrectionDisabled().font(.system(size: 15)).foregroundColor(QXColor.text)
+        .padding(.horizontal, 14).frame(height: 46)
+        .background(QXColor.row, in: RoundedRectangle(cornerRadius: 12))
+        .overlay(RoundedRectangle(cornerRadius: 12).stroke(Color(red: 0xE3 / 255, green: 0xE5 / 255, blue: 0xE9 / 255), lineWidth: 1))
+        .onChange(of: text.wrappedValue) { value in
+            if value.count > maxLength { text.wrappedValue = String(value.prefix(maxLength)) }
+        }
+    }
+
+    private func submit(register: Bool) {
+        guard AccountLogic.inputError(user: username, password: password) == nil else {
+            message = "用户名须为 3-32 位字母、数字或下划线，密码须为 8-128 位"
+            normalMessage = false
+            return
+        }
+        busy = true
+        message = register ? "正在注册…" : "正在登录…"; normalMessage = true
+        Task {
+            let result = register
+                ? await account.register(user: username, password: password)
+                : await account.login(user: username, password: password)
+            busy = false
+            if result.ok {
+                if register {
+                    password = ""
+                    message = "注册成功，请等待管理员开通后再登录"
+                } else {
+                    dismiss()
+                }
+            } else {
+                message = AccountSession.message(for: result.error)
+                normalMessage = false
+            }
+        }
+    }
+}
+
+struct AccountInfoSheet: View {
+    @EnvironmentObject private var account: AccountSession
+    @Environment(\.dismiss) private var dismiss
+
+    var body: some View {
+        AndroidDialog(widthRatio: 0.9, dim: 0.45) {
+            VStack(spacing: 16) {
+                DialogHeader(title: "骑行侠账号")
+                VStack(alignment: .leading, spacing: 8) {
+                    Text("账号：\(account.username.isEmpty ? "-" : account.username)")
+                    Text("有效期至：\(expiryText)")
+                }
+                .font(.system(size: 14)).foregroundColor(QXColor.text).frame(maxWidth: .infinity, alignment: .leading)
+                HStack(spacing: 10) {
+                    Button("退出账号") { account.logout(); dismiss() }
+                        .frame(maxWidth: .infinity).frame(height: 44)
+                        .background(QXColor.row, in: RoundedRectangle(cornerRadius: 22))
+                    Button("关闭") { dismiss() }
+                        .frame(maxWidth: .infinity).frame(height: 44)
+                        .background(QXColor.yellow, in: RoundedRectangle(cornerRadius: 22))
+                }
+                .font(.system(size: 15, weight: .bold)).foregroundColor(QXColor.text)
+            }
+            .padding(18)
+        }
+    }
+
+    private var expiryText: String {
+        guard account.expiresAt > 0 else { return "未知" }
+        let raw = TimeInterval(account.expiresAt)
+        let date = Date(timeIntervalSince1970: raw > 1_000_000_000_000 ? raw / 1000 : raw)
+        let formatter = DateFormatter(); formatter.dateFormat = "yyyy-MM-dd HH:mm"
+        return formatter.string(from: date)
+    }
+}
+
+// MARK: - 美团登录
+
+struct LoginSheet: View {
+    @EnvironmentObject private var model: AppModel
+    @Environment(\.dismiss) private var dismiss
+    @State private var showWeb = false
+
+    var body: some View {
+        AndroidDialog(widthRatio: 0.9, heightRatio: 0.88, dim: 0.45, cornerRadius: 22) {
+            VStack(spacing: 0) {
+                DialogHeader(title: "登录美团账户", subtitle: "登录后可查询订单、开锁与还车", titleSize: 19)
+                    .padding(.bottom, 12)
+                if showWeb || model.meituanToken.isEmpty {
+                    MeituanLoginView { cookie in model.applyMeituanCookie(cookie) }
+                        .clipShape(RoundedRectangle(cornerRadius: 12))
+                    Text(model.statusText.isEmpty ? "登录成功后会自动获取并验证 Token" : model.statusText)
+                        .font(.system(size: 11)).foregroundColor(QXColor.sub)
+                        .frame(maxWidth: .infinity).padding(.top, 8)
+                } else {
+                    VStack(spacing: 10) {
+                        Text("已登录美团").font(.system(size: 17, weight: .bold)).foregroundColor(QXColor.green)
+                        Text("可以查询附近车辆、订单和账单，或展开网页切换账号。")
+                            .font(.system(size: 12)).foregroundColor(QXColor.sub).multilineTextAlignment(.center)
+                    }
+                    .frame(maxWidth: .infinity, maxHeight: .infinity)
+                }
+                HStack(spacing: 18) {
+                    if !model.meituanToken.isEmpty {
+                        Button(showWeb ? "收起美团登录页" : "展开美团登录页") { showWeb.toggle() }
+                            .font(.system(size: 11)).foregroundColor(Color(red: 0x8A / 255, green: 0x6D / 255, blue: 0))
+                        Button("退出登录") {
+                            model.clearMeituanLogin()
+                            MeituanLoginView.clearMeituanCookies { dismiss() }
+                        }
+                        .font(.system(size: 13)).foregroundColor(QXColor.sub)
+                    }
+                }
+                .frame(maxWidth: .infinity).padding(.top, 10)
+            }
+            .padding(.horizontal, 20).padding(.vertical, 16)
+        }
+        .onAppear { showWeb = model.meituanToken.isEmpty }
+        .onChange(of: model.meituanToken) { value in if !value.isEmpty { dismiss() } }
+    }
+}
+
+struct MeituanLoginView: UIViewRepresentable {
     var onCookie: (String) -> Void
 
     func makeUIView(context: Context) -> WKWebView {
@@ -126,25 +287,74 @@ struct MeituanLoginView: UIViewRepresentable {
     }
 
     func updateUIView(_ webView: WKWebView, context: Context) {}
+    func makeCoordinator() -> Coordinator { Coordinator(onCookie: onCookie) }
+    static func dismantleUIView(_ webView: WKWebView, coordinator: Coordinator) {
+        coordinator.stopMonitoring()
+        webView.navigationDelegate = nil
+    }
 
-    func makeCoordinator() -> Coordinator {
-        Coordinator(onCookie: onCookie)
+    static func clearMeituanCookies(completion: @escaping () -> Void) {
+        let store = WKWebsiteDataStore.default().httpCookieStore
+        store.getAllCookies { cookies in
+            let targets = cookies.filter {
+                let domain = $0.domain.lowercased()
+                return domain.contains("meituan") || domain.contains("mobike")
+            }
+            let group = DispatchGroup()
+            for cookie in targets {
+                group.enter()
+                store.delete(cookie) { group.leave() }
+            }
+            group.notify(queue: .main) { completion() }
+        }
     }
 
     final class Coordinator: NSObject, WKNavigationDelegate {
-
         private let onCookie: (String) -> Void
+        private var monitor: Timer?
+        private var lastSignature = ""
+        private var lastAttempt = Date.distantPast
+        private var active = true
 
-        init(onCookie: @escaping (String) -> Void) {
-            self.onCookie = onCookie
-        }
+        init(onCookie: @escaping (String) -> Void) { self.onCookie = onCookie }
+        deinit { monitor?.invalidate() }
 
         func webView(_ webView: WKWebView, didFinish navigation: WKNavigation!) {
-            // 每次页面加载完成都读一次 Cookie，登录成功后 token 会出现在其中
-            WKWebsiteDataStore.default().httpCookieStore.getAllCookies { cookies in
-                let header = cookies.map { "\($0.name)=\($0.value)" }.joined(separator: "; ")
-                guard !header.isEmpty, MeituanApi.pickToken(cookie: header) != "" else { return }
-                DispatchQueue.main.async { self.onCookie(header) }
+            readCookies()
+            guard monitor == nil else { return }
+            monitor = Timer.scheduledTimer(withTimeInterval: 1.5, repeats: true) { [weak self, weak webView] _ in
+                guard webView != nil else { self?.stopMonitoring(); return }
+                self?.readCookies()
+            }
+        }
+
+        func stopMonitoring() {
+            active = false
+            monitor?.invalidate()
+            monitor = nil
+        }
+
+        private func readCookies() {
+            guard active else { return }
+            WKWebsiteDataStore.default().httpCookieStore.getAllCookies { [weak self] cookies in
+                guard let self else { return }
+                // 只取美团/摩拜域名的 Cookie，避免把其它站点值当成登录态探测。
+                let picked = cookies.filter {
+                    let domain = $0.domain.lowercased()
+                    return domain.contains("meituan") || domain.contains("mobike")
+                }
+                let header = picked.map { "\($0.name)=\($0.value)" }.joined(separator: "; ")
+                let candidates = MeituanApi.candidates(cookie: header)
+                let signature = candidates.joined(separator: "|")
+                guard !signature.isEmpty else { return }
+                DispatchQueue.main.async {
+                    guard self.active else { return }
+                    let now = Date()
+                    guard signature != self.lastSignature || now.timeIntervalSince(self.lastAttempt) >= 10 else { return }
+                    self.lastSignature = signature
+                    self.lastAttempt = now
+                    self.onCookie(header)
+                }
             }
         }
     }
@@ -153,220 +363,262 @@ struct MeituanLoginView: UIViewRepresentable {
 // MARK: - 蓝牙
 
 struct BleSheet: View {
-
     @EnvironmentObject private var model: AppModel
     @Environment(\.dismiss) private var dismiss
 
     var body: some View {
-        NavigationView {
-            List {
-                Section {
-                    Text(model.lock.bluetoothReady ? model.lock.scanStatus : "蓝牙未开启或未授权")
-                        .font(.caption)
-                        .foregroundColor(.secondary)
-                }
-                ForEach(model.lock.devices) { device in
-                    Button {
-                        model.inputBikeNo = device.bikeNo
-                        Settings.set("pinned_bike", device.bikeNo)
-                        if let pin = model.bikes.first(where: { $0.bikeNo == device.bikeNo }) {
-                            model.selectBike(pin)
-                        }
-                        dismiss()
-                    } label: {
-                        HStack {
-                            VStack(alignment: .leading, spacing: 3) {
-                                Text(device.bikeNo).font(.body.weight(.semibold))
-                                Text("\(device.brand) · 信号 \(device.rssi) dBm")
-                                    .font(.caption2)
-                                    .foregroundColor(.secondary)
+        AndroidDialog(widthRatio: 0.94, placement: .bottom, dim: 0.25) {
+            VStack(spacing: 0) {
+                DialogHeader(title: "蓝牙", subtitle: "车锁编码 · 信号 · 电量（点击填入卡片）", titleSize: 17)
+                Text(model.lock.bluetoothReady ? (model.lock.devices.isEmpty ? "正在扫描附近车锁…" : "扫描中 · 已发现 \(model.lock.devices.count) 台车锁") : "蓝牙未开启，请先打开蓝牙")
+                    .font(.system(size: 12)).foregroundColor(QXColor.sub)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .padding(.top, 6).padding(.bottom, 8)
+                ZStack {
+                    ScrollView {
+                        LazyVStack(spacing: 8) {
+                            ForEach(model.lock.devices) { device in
+                                Button {
+                                    model.inputBikeNo = device.bikeNo
+                                    Settings.set("pinned_bike", device.bikeNo)
+                                    dismiss()
+                                    if device.bikeNo.count == 10 {
+                                        Task { await model.locateBike(number: device.bikeNo) }
+                                    } else {
+                                        model.statusText = "编号已填入，可核对后手动操作"
+                                    }
+                                } label: { bleRow(device) }
+                                .buttonStyle(.plain)
                             }
-                            Spacer()
-                            if device.battery >= 0 {
-                                Label("\(device.battery)%", systemImage: "battery.75")
-                                    .font(.caption)
-                            }
-                            Image(systemName: "chevron.right")
-                                .font(.caption)
-                                .foregroundColor(.secondary)
                         }
+                        .padding(2)
                     }
-                    .buttonStyle(.plain)
+                    if model.lock.devices.isEmpty {
+                        Text("附近暂无车锁广播\n正在扫描…")
+                            .font(.system(size: 12)).foregroundColor(QXColor.sub)
+                            .multilineTextAlignment(.center).frame(maxWidth: .infinity, maxHeight: .infinity)
+                            .background(Color.white)
+                    }
+                }
+                .frame(height: UIScreen.main.bounds.height * 0.36)
+            }
+            .padding(.horizontal, 16).padding(.top, 14).padding(.bottom, 12)
+        }
+        .onAppear { model.lock.refreshBatteries(); model.lock.startScan() }
+        .task {
+            while !Task.isCancelled {
+                await model.refreshBleDetails()
+                try? await Task.sleep(nanoseconds: 10_000_000_000)
+            }
+        }
+        .onDisappear { model.lock.stopScan() }
+    }
+
+    private func bleRow(_ device: BikeLock.LockDevice) -> some View {
+        HStack(spacing: 0) {
+            VStack(alignment: .leading, spacing: 4) {
+                HStack(spacing: 6) {
+                    Text(device.bikeNo).font(.system(size: 15.5, weight: .bold)).foregroundColor(QXColor.text)
+                    Text(device.brand)
+                        .font(.system(size: 9.5))
+                        .foregroundColor(device.brand == "哈啰" ? Color(red: 0x1B / 255, green: 0x6F / 255, blue: 0xC4 / 255) : Color(red: 0x9A / 255, green: 0x6B / 255, blue: 0))
+                        .padding(.horizontal, 5).padding(.vertical, 1)
+                        .background(device.brand == "哈啰" ? Color(red: 0xE6 / 255, green: 0xF3 / 255, blue: 1) : Color(red: 1, green: 0xF3 / 255, blue: 0xD6 / 255), in: RoundedRectangle(cornerRadius: 4))
+                }
+                Text(device.id.uuidString).font(.system(size: 10.5)).foregroundColor(QXColor.sub).lineLimit(1)
+            }
+            Spacer(minLength: 4)
+            LockBatteryView(level: device.battery).frame(width: 46, height: 22).padding(.trailing, 8)
+            SignalBars(rssi: device.rssi).frame(width: 24, height: 18).padding(.trailing, 6)
+            Text("\(device.rssi)").font(.system(size: 12, weight: .bold)).foregroundColor(QXColor.text)
+            Text(" dBm").font(.system(size: 9)).foregroundColor(QXColor.sub)
+        }
+        .padding(.horizontal, 13).padding(.vertical, 11)
+        .background(QXColor.row, in: RoundedRectangle(cornerRadius: 14))
+        .overlay(RoundedRectangle(cornerRadius: 14).stroke(Color(red: 0xED / 255, green: 0xEF / 255, blue: 0xF3 / 255), lineWidth: 0.5))
+    }
+}
+
+struct SignalBars: View {
+    let rssi: Int
+    private var level: Int { rssi >= -55 ? 4 : rssi >= -65 ? 3 : rssi >= -75 ? 2 : rssi >= -85 ? 1 : 0 }
+    private var color: Color { level >= 3 ? QXColor.green : level == 2 ? QXColor.orange : QXColor.red }
+    var body: some View {
+        GeometryReader { geo in
+            HStack(alignment: .bottom, spacing: 2.5) {
+                ForEach(0..<4, id: \.self) { index in
+                    RoundedRectangle(cornerRadius: 1.2)
+                        .fill(index < level ? color : Color(red: 0xD7 / 255, green: 0xDA / 255, blue: 0xE0 / 255))
+                        .frame(height: geo.size.height * (0.34 + 0.66 * CGFloat(index) / 3))
                 }
             }
-            .overlay {
-                if model.lock.devices.isEmpty {
-                    Text("附近暂无车锁广播\n正在扫描…")
-                        .multilineTextAlignment(.center)
-                        .foregroundColor(.secondary)
-                }
-            }
-            .navigationTitle("附近车锁")
-            .navigationBarTitleDisplayMode(.inline)
-            .toolbar {
-                ToolbarItem(placement: .cancellationAction) {
-                    Button("关闭") { dismiss() }
-                }
-                ToolbarItem(placement: .primaryAction) {
-                    Button("刷新") { model.lock.startScan() }
-                }
-            }
-            .onAppear {
-                model.lock.refreshBatteries()
-                model.lock.startScan()
-            }
-            .onDisappear { model.lock.stopScan() }
         }
     }
 }
 
-// MARK: - 附近车辆列表与编号直查
+struct LockBatteryView: View {
+    let level: Int
+    private var color: Color {
+        level < 0 ? Color(red: 0xB0 / 255, green: 0xB3 / 255, blue: 0xBB / 255)
+            : level < 30 ? QXColor.red : level < 60 ? QXColor.orange : QXColor.green
+    }
+    var body: some View {
+        ZStack {
+            RoundedRectangle(cornerRadius: 5).stroke(color, lineWidth: 1.5).padding(.trailing, 4)
+            Rectangle().stroke(color, lineWidth: 1.5).frame(width: 4, height: 9).offset(x: 21)
+            Text(level >= 0 ? "\(level)" : "?").font(.system(size: 10, weight: .bold)).foregroundColor(color)
+        }
+    }
+}
+
+// MARK: - 附近车辆列表
 
 struct BikeListSheet: View {
-
     @EnvironmentObject private var model: AppModel
     @Environment(\.dismiss) private var dismiss
     @State private var query = ""
     @State private var locating = false
     @State private var showQR = false
     @State private var qrBikeNo = ""
+    @State private var historyExpanded = false
+    @State private var deletingHistory = ""
 
-    private var reference: GeoPoint? {
-        if let center = model.mapCenter { return center }
-        return model.location.gcj
-    }
-
+    private var reference: GeoPoint? { model.mapCenter ?? model.location.gcj }
     private var sortedBikes: [BikePin] {
-        model.bikes.sorted { a, b in
+        model.bikes.filter { $0.count <= 1 }.sorted { a, b in
             guard let reference else { return a.bikeNo < b.bikeNo }
             return GeoGeometry.distanceMeters(reference, GeoPoint(lat: a.lat, lng: a.lng))
                 < GeoGeometry.distanceMeters(reference, GeoPoint(lat: b.lat, lng: b.lng))
         }
     }
-
     private var filteredBikes: [BikePin] {
-        if query.isEmpty { return sortedBikes }
-        return sortedBikes.filter { $0.bikeNo.contains(query) || $0.distId.contains(query) }
+        query.isEmpty ? sortedBikes : sortedBikes.filter {
+            $0.bikeNo.hasSuffix(query) || $0.distId.hasSuffix(query)
+        }
     }
 
     var body: some View {
-        NavigationView {
-            VStack(spacing: 8) {
-                HStack {
-                    TextField("10 位编号直查，或后四位筛选", text: $query)
-                        .keyboardType(.numberPad)
-                        .textFieldStyle(.roundedBorder)
+        AndroidDialog(widthRatio: 0.94, placement: .bottom, dim: 0.25, landscapeRatio: 0.94) {
+            VStack(spacing: 0) {
+                DialogHeader(title: "附近车辆 · \(sortedBikes.count) 辆", subtitle: "以橘色准星为中心，从近到远排列", titleSize: 17)
+                HStack(spacing: 8) {
+                    TextField("10位编号直查，或后四位筛选", text: $query)
+                        .keyboardType(.numberPad).font(.system(size: 14)).foregroundColor(QXColor.text)
+                        .padding(.horizontal, 12).frame(height: 42)
+                        .background(QXColor.row, in: RoundedRectangle(cornerRadius: 12))
                         .onChange(of: query) { value in
-                            let digits = String(value.filter { $0.isNumber }.prefix(10))
+                            let digits = String(value.filter { $0.isASCII && $0.isNumber }.prefix(10))
                             if digits != value { query = digits }
                         }
                     Button(locating ? "查找中" : "定位") { locate() }
+                        .font(.system(size: 13, weight: .bold)).foregroundColor(QXColor.text)
+                        .frame(width: 58, height: 42).background(QXColor.yellow, in: RoundedRectangle(cornerRadius: 12))
                         .disabled(locating || model.busy)
                 }
-                .padding(.horizontal)
-
-                if !model.searchHistory.isEmpty {
-                    ScrollView(.horizontal, showsIndicators: false) {
-                        HStack {
-                            ForEach(model.searchHistory, id: \.self) { item in
-                                Button(item) {
-                                    query = item
-                                    locate()
-                                }
-                                .font(.caption)
-                                .padding(.horizontal, 10)
-                                .padding(.vertical, 5)
-                                .background(Color(.systemGray6), in: Capsule())
-                                .contextMenu {
-                                    Button("删除这条", role: .destructive) {
-                                        model.removeSearchHistory(item)
-                                    }
-                                }
-                            }
-                            Button("清空") { model.clearSearchHistory() }
-                                .font(.caption)
-                                .foregroundColor(.red)
+                .padding(.top, 12)
+                historyRow.frame(height: 26).padding(.top, 8)
+                ZStack {
+                    ScrollView {
+                        LazyVStack(spacing: 8) {
+                            ForEach(filteredBikes) { bike in bikeRow(bike) }
                         }
-                        .padding(.horizontal)
                     }
-                }
-
-                List(filteredBikes) { bike in
-                    HStack(spacing: 8) {
-                        Button {
-                            model.addSearchHistory(bike.bikeNo)
-                            model.selectBike(bike, moveMap: true)
-                            dismiss()
-                        } label: {
-                            VStack(alignment: .leading, spacing: 4) {
-                                HStack {
-                                    Text(bike.bikeNo.isEmpty ? bike.distId : bike.bikeNo)
-                                        .font(.body.weight(.semibold))
-                                    if model.bleMap.supports(bikeNo: bike.bikeNo, mac: bike.mac) {
-                                        Text("蓝牙")
-                                            .font(.caption2)
-                                            .foregroundColor(.blue)
-                                    }
-                                }
-                                HStack(spacing: 8) {
-                                    if let reference {
-                                        Text(String(format: "%.0f 米", GeoGeometry.distanceMeters(
-                                            reference, GeoPoint(lat: bike.lat, lng: bike.lng))))
-                                    }
-                                    if bike.battery >= 0 { Text("电量 \(bike.battery)%") }
-                                    if bike.remainMileage >= 0 {
-                                        Text(String(format: "续航 %.1f km", bike.remainMileage))
-                                    }
-                                }
-                                .font(.caption2)
-                                .foregroundColor(.secondary)
-                            }
-                        }
-                        .buttonStyle(.plain)
-                        Spacer()
-                        Button {
-                            model.selectBike(bike)
-                            Task { await model.ring(bike: bike) }
-                        } label: {
-                            Image(systemName: "speaker.wave.2")
-                        }
-                        .disabled(bike.bikeNo.isEmpty || model.busy)
-                        Button {
-                            qrBikeNo = bike.bikeNo
-                            showQR = true
-                        } label: {
-                            Image(systemName: "qrcode")
-                        }
-                        .disabled(bike.bikeNo.count != 10)
-                    }
-                }
-                .listStyle(.plain)
-                .overlay {
                     if filteredBikes.isEmpty {
-                        Text(query.isEmpty ? "暂无附近车辆，请在地图上刷新" : "附近没有匹配车辆")
-                            .foregroundColor(.secondary)
+                        Text(query.isEmpty ? "准星附近暂无车辆，拖动地图再试" : "没有匹配「\(query)」的车辆")
+                            .font(.system(size: 12)).foregroundColor(QXColor.sub)
+                            .multilineTextAlignment(.center).padding(.vertical, 30)
+                            .frame(maxWidth: .infinity, maxHeight: .infinity).background(Color.white)
                     }
                 }
+                .frame(height: UIScreen.main.bounds.height * 0.30).padding(.top, 10)
             }
-            .padding(.top, 8)
-            .navigationTitle("附近车辆 · \(model.bikes.count) 辆")
-            .navigationBarTitleDisplayMode(.inline)
-            .toolbar {
-                ToolbarItem(placement: .cancellationAction) {
-                    Button("关闭") { dismiss() }
-                }
-                ToolbarItem(placement: .primaryAction) {
-                    Button("刷新") { Task { await model.refreshMapAtCenter() } }
-                }
-            }
-            .sheet(isPresented: $showQR) { QrCodeSheet(initialCode: qrBikeNo) }
+            .padding(.horizontal, 16).padding(.top, 14).padding(.bottom, 12)
         }
+        .fullScreenCover(isPresented: $showQR) { QrCodeSheet(initialCode: qrBikeNo) }
+        .task { await model.refreshBikeListDetails() }
+    }
+
+    private var historyRow: some View {
+        ScrollView(.horizontal, showsIndicators: false) {
+            HStack(spacing: 6) {
+                ForEach(Array((historyExpanded ? model.searchHistory : Array(model.searchHistory.prefix(3))).enumerated()), id: \.element) { _, item in
+                    Text(item).font(.system(size: 11))
+                        .foregroundColor(deletingHistory == item ? QXColor.red : Color(red: 0x5B / 255, green: 0x5F / 255, blue: 0x69 / 255))
+                        .padding(.horizontal, 12).frame(height: 26)
+                        .background(Color(red: 0xF2 / 255, green: 0xF3 / 255, blue: 0xF5 / 255), in: Capsule())
+                        .onTapGesture {
+                            if deletingHistory == item {
+                                model.removeSearchHistory(item); deletingHistory = ""
+                            } else { query = item; locate() }
+                        }
+                        .onLongPressGesture { deletingHistory = item }
+                }
+                if model.searchHistory.count > 3 {
+                    Button(historyExpanded ? "收起" : "更多") { historyExpanded.toggle() }
+                        .font(.system(size: 11)).foregroundColor(Color(red: 0x8A / 255, green: 0x6D / 255, blue: 0))
+                }
+                if !model.searchHistory.isEmpty {
+                    Button("清空") { model.clearSearchHistory(); deletingHistory = "" }
+                        .font(.system(size: 11)).foregroundColor(Color(red: 0xB5 / 255, green: 0x47 / 255, blue: 0x08 / 255))
+                }
+            }
+        }
+    }
+
+    private func bikeRow(_ bike: BikePin) -> some View {
+        HStack(spacing: 7) {
+            Button {
+                // 与 Android 一致：列表点击走服务端编号直查，返回真实停放位置。
+                guard bike.bikeNo.count == 10 else {
+                    model.statusText = "该车没有可用于直查的 10 位编号"
+                    return
+                }
+                model.addSearchHistory(bike.bikeNo)
+                dismiss()
+                Task { await model.locateBike(number: bike.bikeNo) }
+            } label: {
+                VStack(alignment: .leading, spacing: 4) {
+                    Text("编号 " + (bike.bikeNo.isEmpty ? bike.distId : bike.bikeNo))
+                        .font(.system(size: 15, weight: .bold)).foregroundColor(QXColor.text)
+                    Text("续航 " + rangeText(bike.remainMileage))
+                        .font(.system(size: 11)).foregroundColor(QXColor.sub)
+                }
+                .frame(maxWidth: .infinity, alignment: .leading)
+            }
+            .buttonStyle(.plain)
+            if model.bleMap.supports(bikeNo: bike.bikeNo, mac: bike.mac) {
+                Image(systemName: "bolt.horizontal.fill").font(.system(size: 13)).foregroundColor(QXColor.blue)
+            }
+            if let reference {
+                Text(distanceText(GeoGeometry.distanceMeters(reference, GeoPoint(lat: bike.lat, lng: bike.lng))))
+                    .font(.system(size: 13, weight: .bold)).foregroundColor(QXColor.text)
+            }
+            Button { qrBikeNo = bike.bikeNo; showQR = true } label: {
+                Image(systemName: "qrcode").font(.system(size: 17)).foregroundColor(QXColor.text).frame(width: 30, height: 28)
+            }
+            .disabled(bike.bikeNo.count != 10)
+            Button { model.selectBike(bike); Task { await model.ring(bike: bike) } } label: {
+                Text("响铃").font(.system(size: 12, weight: .bold)).foregroundColor(QXColor.text)
+                    .frame(width: 52, height: 28).background(QXColor.yellow, in: RoundedRectangle(cornerRadius: 14))
+            }
+            .disabled(bike.bikeNo.isEmpty || model.busy)
+        }
+        .padding(.horizontal, 12).padding(.vertical, 10)
+        .background(QXColor.row, in: RoundedRectangle(cornerRadius: 12))
+    }
+
+    private func rangeText(_ value: Double) -> String {
+        guard value >= 0 else { return "未知" }
+        return value == value.rounded() ? String(format: "%.0f km", value) : String(format: "%.1f km", value)
+    }
+
+    private func distanceText(_ meters: Double) -> String {
+        meters < 1000 ? String(format: "%.0f m", meters) : String(format: "%.1f km", meters / 1000)
     }
 
     private func locate() {
         let value = query.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !value.isEmpty else { return }
-        model.addSearchHistory(value)
+        guard !value.isEmpty else { query = ""; return }
         if value.count == 10 {
             locating = true
             Task {
@@ -374,11 +626,11 @@ struct BikeListSheet: View {
                 locating = false
                 if result != nil { dismiss() }
             }
-            return
-        }
-        if let target = sortedBikes.first(where: { $0.bikeNo.hasSuffix(value) }) {
-            model.selectBike(target, moveMap: true)
-            dismiss()
+        } else if let target = sortedBikes.first(where: {
+            $0.bikeNo.hasSuffix(value) || $0.distId.hasSuffix(value)
+        }) {
+            model.addSearchHistory(value)
+            model.selectBike(target, moveMap: true); dismiss()
         } else {
             model.statusText = "附近没有匹配「\(value)」的车辆"
         }
@@ -388,293 +640,216 @@ struct BikeListSheet: View {
 // MARK: - 账单
 
 struct BillsSheet: View {
-
     @EnvironmentObject private var model: AppModel
     @Environment(\.dismiss) private var dismiss
 
     var body: some View {
-        NavigationView {
-            List {
-                Section {
-                    HStack {
-                        Text(model.unpaidBills.isEmpty
-                             ? "暂无待支付账单"
-                             : "待支付 \(model.unpaidBills.count) 笔")
-                        Spacer()
-                        if !model.unpaidBills.isEmpty {
-                            Text(String(format: "合计 %.2f 元", model.unpaidTotal))
-                                .foregroundColor(.red)
+        AndroidDialog(widthRatio: 0.9) {
+            VStack(spacing: 0) {
+                DialogHeader(title: "历史账单")
+                ScrollView {
+                    LazyVStack(spacing: 8) {
+                        Text(model.unpaidBills.isEmpty ? "暂无待支付账单" : String(format: "待支付 %d 笔 · 合计 ¥%.2f", model.unpaidBills.count, model.unpaidTotal))
+                            .font(.system(size: 13, weight: .bold))
+                            .foregroundColor(model.unpaidBills.isEmpty ? QXColor.green : QXColor.red)
+                            .padding(.horizontal, 14).padding(.vertical, 10)
+                            .frame(maxWidth: .infinity, alignment: .leading)
+                            .background(model.unpaidBills.isEmpty ? Color(red: 0xF2 / 255, green: 0xFB / 255, blue: 0xF5 / 255) : Color(red: 1, green: 0xF3 / 255, blue: 0xF3 / 255), in: RoundedRectangle(cornerRadius: 12))
+                            .padding(.bottom, 2)
+                        if model.bills.isEmpty {
+                            Text(model.meituanToken.isEmpty ? "还没登录美团\n登录后才能拉取账号里的实时订单" : "暂无账单\n下拉等待同步，或点「刷新账单」")
+                                .font(.system(size: 13)).foregroundColor(QXColor.sub)
+                                .multilineTextAlignment(.center).padding(.vertical, 50)
                         }
-                    }
-                    .font(.subheadline.weight(.semibold))
-                }
-                ForEach(model.bills) { bill in
-                    VStack(alignment: .leading, spacing: 6) {
-                        HStack {
-                            Text(bill.bikeNo.isEmpty ? "车号未知" : bill.bikeNo)
-                                .font(.body.weight(.medium))
-                            Spacer()
-                            Text(String(format: "%@%.2f 元",
-                                        !bill.paid && bill.estimated ? "≈" : "",
-                                        bill.paid ? bill.fee : bill.due))
-                                .font(.body.weight(.semibold))
-                                .foregroundColor(bill.paid ? .primary : .red)
-                            if bill.paid {
-                                statusTag("已支付", color: .green)
-                            } else if bill.settling {
-                                statusTag("结算中", color: .orange)
-                            }
-                        }
-                        Text("\(displayTime(bill.startTime, milliseconds: bill.startMs)) → \(displayTime(bill.endTime, milliseconds: bill.endMs))")
-                            .font(.caption2)
-                            .foregroundColor(.secondary)
-                        HStack {
-                            if bill.durationSeconds > 0 {
-                                Text("时长 \(Int(bill.durationSeconds) / 60) 分 \(Int(bill.durationSeconds) % 60) 秒")
-                            }
-                            if bill.distanceMeters > 0 {
-                                Text(String(format: "%.1f km", bill.distanceMeters / 1000))
-                            }
-                        }
-                        .font(.caption2)
-                        .foregroundColor(.secondary)
-                        if !bill.desc.isEmpty {
-                            Text(bill.desc).font(.caption2).foregroundColor(.secondary)
-                        }
-                        if !bill.paid && bill.due > 0.005 {
-                            Button("去支付") { model.openPayment(for: bill) }
-                                .buttonStyle(.borderedProminent)
-                                .tint(Color(red: 1.0, green: 0.78, blue: 0.0))
-                                .foregroundColor(.black)
-                        }
-                    }
-                    .padding(.vertical, 3)
-                }
-            }
-            .overlay {
-                if model.bills.isEmpty {
-                    Text(model.billsRefreshing ? "加载中…" :
-                            (model.meituanToken.isEmpty ? "登录美团后同步实时账单" : "暂无账单"))
-                        .foregroundColor(.secondary)
-                }
-            }
-            .refreshable { await model.loadBills() }
-            .navigationTitle("历史账单")
-            .navigationBarTitleDisplayMode(.inline)
-            .toolbar {
-                ToolbarItem(placement: .cancellationAction) {
-                    Button("关闭") { dismiss() }
-                }
-                ToolbarItem(placement: .primaryAction) {
-                    if model.billsRefreshing {
-                        ProgressView()
-                    } else {
-                        Button("刷新") { Task { await model.loadBills() } }
+                        ForEach(model.bills) { bill in billRow(bill) }
                     }
                 }
-            }
-            .task {
-                await model.loadBills()
-                while !Task.isCancelled {
-                    try? await Task.sleep(nanoseconds: 5_000_000_000)
-                    guard !Task.isCancelled else { break }
-                    await model.loadBills(showBusy: false)
+                .frame(height: min(360, max(150, UIScreen.main.bounds.height - 190))).padding(.top, 10)
+                Button { Task { await model.loadBills() } } label: {
+                    Text(model.billsRefreshing ? "刷新中…" : "刷新账单")
+                        .font(.system(size: 14, weight: .bold)).foregroundColor(QXColor.text)
+                        .frame(maxWidth: .infinity).frame(height: 42)
+                        .background(QXColor.yellow, in: RoundedRectangle(cornerRadius: 22))
                 }
+                .padding(.top, 10)
+            }
+            .padding(.horizontal, 18).padding(.top, 16).padding(.bottom, 14)
+        }
+        .task {
+            await model.loadBills()
+            while !Task.isCancelled {
+                try? await Task.sleep(nanoseconds: 5_000_000_000)
+                guard !Task.isCancelled else { break }
+                await model.loadBills(showBusy: false)
             }
         }
     }
 
-    private func statusTag(_ text: String, color: Color) -> some View {
-        Text(text)
-            .font(.caption2)
-            .foregroundColor(color)
-            .padding(.horizontal, 7)
-            .padding(.vertical, 3)
-            .background(color.opacity(0.12), in: Capsule())
+    private func billRow(_ bill: Bill) -> some View {
+        let owed = !bill.paid && bill.due > 0.005
+        return HStack(spacing: 0) {
+            VStack(alignment: .leading, spacing: 3) {
+                Text("\(displayTime(bill.startTime, milliseconds: bill.startMs))  ·  \(durationText(bill))")
+                    .font(.system(size: 14, weight: .bold)).foregroundColor(QXColor.text).lineLimit(1).minimumScaleFactor(0.8)
+                Text((bill.bikeNo.isEmpty ? "车号未知" : bill.bikeNo) + (bill.desc.isEmpty ? "" : "  ·  \(bill.desc)"))
+                    .font(.system(size: 11)).foregroundColor(Color(red: 0x8A / 255, green: 0x8F / 255, blue: 0x99 / 255)).lineLimit(1)
+            }
+            Spacer(minLength: 4)
+            Text(String(format: "%@¥%.2f", owed && bill.estimated ? "≈" : "", owed ? bill.due : bill.fee))
+                .font(.system(size: 15, weight: .bold)).foregroundColor(owed ? QXColor.red : QXColor.text)
+                .frame(width: 64, alignment: .trailing)
+            if bill.settling && owed {
+                Text("结算中").font(.system(size: 11)).foregroundColor(Color(red: 0xB2 / 255, green: 0x5E / 255, blue: 0))
+                    .frame(width: 52, height: 24).background(Color(red: 1, green: 0xF3 / 255, blue: 0xDB / 255), in: RoundedRectangle(cornerRadius: 10)).padding(.leading, 6)
+            }
+            if owed {
+                Button { dismiss(); model.openPayment(for: bill) } label: {
+                    Text("去支付").font(.system(size: 13, weight: .bold)).foregroundColor(QXColor.text)
+                        .frame(width: 58, height: 30).background(QXColor.yellow, in: RoundedRectangle(cornerRadius: 14))
+                }.padding(.leading, 8)
+            } else if !bill.paid {
+                Text("金额待确认").font(.system(size: 11)).foregroundColor(QXColor.orange)
+                    .frame(width: 64, height: 26).background(Color(red: 1, green: 0xF3 / 255, blue: 0xDB / 255), in: RoundedRectangle(cornerRadius: 13)).padding(.leading, 8)
+            } else {
+                Text("已支付").font(.system(size: 11)).foregroundColor(QXColor.green)
+                    .frame(width: 56, height: 26).background(Color(red: 0xEA / 255, green: 0xF9 / 255, blue: 0xF0 / 255), in: RoundedRectangle(cornerRadius: 13)).padding(.leading, 8)
+            }
+        }
+        .padding(.horizontal, 14).padding(.vertical, 11)
+        .background(QXColor.row, in: RoundedRectangle(cornerRadius: 14))
+    }
+
+    private func durationText(_ bill: Bill) -> String {
+        let value = bill.durationSeconds
+        let seconds: Int
+        if !value.isFinite || value <= 0 {
+            seconds = 0
+        } else if value >= Double(Int.max) {
+            seconds = Int.max
+        } else {
+            seconds = Int(value)
+        }
+        return seconds >= 3600 ? "\(seconds / 3600)小时\((seconds / 60) % 60)分" : "\(seconds / 60)分\(seconds % 60)秒"
     }
 
     private func displayTime(_ value: String, milliseconds: Double) -> String {
         if !value.isEmpty, Double(value) == nil { return value }
         guard milliseconds > 0 else { return value.isEmpty ? "时间未知" : value }
-        let formatter = DateFormatter()
-        formatter.dateFormat = "MM-dd HH:mm"
+        let formatter = DateFormatter(); formatter.dateFormat = "MM-dd HH:mm"
         return formatter.string(from: Date(timeIntervalSince1970: milliseconds / 1000))
     }
 }
 
-// MARK: - 运行日志
+// MARK: - 设置与日志
 
-struct LogSheet: View {
-
+struct SettingsSheet: View {
     @EnvironmentObject private var model: AppModel
     @Environment(\.dismiss) private var dismiss
-    @State private var copied = false
+    let onOpen: (AppSheet) -> Void
+
+    init(onOpen: @escaping (AppSheet) -> Void = { _ in }) { self.onOpen = onOpen }
 
     var body: some View {
-        NavigationView {
-            VStack {
-                ScrollView {
-                    Text(model.logs.isEmpty ? "暂无日志" : model.logs.joined(separator: "\n"))
-                        .font(.caption.monospaced())
-                        .frame(maxWidth: .infinity, alignment: .leading)
-                        .textSelection(.enabled)
-                        .padding()
+        AndroidDialog(widthRatio: 0.86) {
+            VStack(spacing: 0) {
+                DialogHeader(title: "设置")
+                settingsRow("生成二维码", "10 位数字，生成美团样式二维码") { open(.qr) }
+                lockRow
+                settingsRow("运行日志", "查看 / 复制运行时日志") { open(.log) }
+                settingsRow("更新蓝牙车辆数据", "从云端下发并合并蓝牙车辆记录，立即生效") {
+                    dismiss(); Task { await model.refreshBleVehicles() }
                 }
-                .background(Color(.systemGray6), in: RoundedRectangle(cornerRadius: 12))
-                .padding()
-                HStack {
-                    Button("清空") {
-                        model.clearLogs()
-                        copied = false
-                    }
-                    .foregroundColor(.red)
-                    Spacer()
-                    Button(copied ? "已复制" : "复制全部日志") {
-                        UIPasteboard.general.string = model.logs.joined(separator: "\n")
-                        copied = true
-                    }
-                    .buttonStyle(.borderedProminent)
-                    .tint(Color(red: 1.0, green: 0.78, blue: 0.0))
-                    .foregroundColor(.black)
-                    .disabled(model.logs.isEmpty)
-                }
-                .padding(.horizontal)
-                .padding(.bottom)
+                bleUploadRow
+                settingsRow("关于", "骑行侠 6.60 · 功能与说明") { open(.about) }
             }
-            .navigationTitle("运行日志")
-            .navigationBarTitleDisplayMode(.inline)
-            .toolbar {
-                ToolbarItem(placement: .cancellationAction) { Button("关闭") { dismiss() } }
-            }
+            .padding(.horizontal, 18).padding(.top, 16).padding(.bottom, 14)
         }
+    }
+
+    private func open(_ item: AppSheet) {
+        dismiss()
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.35) { onOpen(item) }
+    }
+
+    private func settingsRow(_ title: String, _ subtitle: String, action: @escaping () -> Void) -> some View {
+        Button(action: action) {
+            VStack(alignment: .leading, spacing: 4) {
+                Text(title).font(.system(size: 15, weight: .bold)).foregroundColor(QXColor.text)
+                Text(subtitle).font(.system(size: 11)).foregroundColor(QXColor.sub)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+            }
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .padding(.horizontal, 14).padding(.vertical, 12)
+            .background(QXColor.row, in: RoundedRectangle(cornerRadius: 14))
+        }
+        .buttonStyle(.plain).padding(.top, 10)
+    }
+
+    private var lockRow: some View {
+        HStack(spacing: 0) {
+            VStack(alignment: .leading, spacing: 3) {
+                Text("红点锁定").font(.system(size: 15, weight: .bold)).foregroundColor(QXColor.text)
+                Text(model.dropLocked ? "已锁定 · 未锁定无法还车" : "未锁定 · 可拖动红点到 P 点")
+                    .font(.system(size: 11)).foregroundColor(Color(red: 0x8A / 255, green: 0x8F / 255, blue: 0x99 / 255))
+            }
+            Spacer(minLength: 4)
+            pill("解锁", active: !model.dropLocked, color: QXColor.red, width: 52) { model.setDropLocked(false) }
+            pill("锁定", active: model.dropLocked, color: Color(red: 0x2F / 255, green: 0x6B / 255, blue: 1), width: 52) { model.setDropLocked(true) }
+                .padding(.leading, 6)
+        }
+        .padding(.horizontal, 14).padding(.vertical, 12)
+        .background(QXColor.row, in: RoundedRectangle(cornerRadius: 14)).padding(.top, 10)
+    }
+
+    private var bleUploadRow: some View {
+        HStack(spacing: 0) {
+            Text("蓝牙数据上传").font(.system(size: 15, weight: .bold)).foregroundColor(QXColor.text)
+                .lineLimit(1).minimumScaleFactor(0.85)
+            Spacer(minLength: 3)
+            pill("立即上传", active: true, color: Color(red: 0x2E / 255, green: 0x6B / 255, blue: 0xE6 / 255), width: 64) {
+                Task { await model.uploadBleSeen() }
+            }
+            pill("开", active: model.bleUploadEnabled, color: QXColor.green, width: 52) { model.bleUploadEnabled = true }.padding(.leading, 6)
+            pill("关", active: !model.bleUploadEnabled, color: Color(red: 0x8A / 255, green: 0x8F / 255, blue: 0x99 / 255), width: 52) { model.bleUploadEnabled = false }.padding(.leading, 6)
+        }
+        .padding(.horizontal, 14).padding(.vertical, 12)
+        .background(QXColor.row, in: RoundedRectangle(cornerRadius: 14)).padding(.top, 10)
+    }
+
+    private func pill(_ title: String, active: Bool, color: Color, width: CGFloat, action: @escaping () -> Void) -> some View {
+        Button(action: action) {
+            Text(title).font(.system(size: 12, weight: .bold))
+                .foregroundColor(active ? Color.white : Color(red: 0x8A / 255, green: 0x8F / 255, blue: 0x99 / 255))
+                .frame(width: width, height: 30)
+                .background(active ? color : Color(red: 0xF2 / 255, green: 0xF3 / 255, blue: 0xF5 / 255), in: Capsule())
+        }.buttonStyle(.plain)
     }
 }
 
-// MARK: - 设置
-
-struct SettingsSheet: View {
-
+struct LogSheet: View {
     @EnvironmentObject private var model: AppModel
-    @EnvironmentObject private var account: AccountSession
-    @Environment(\.dismiss) private var dismiss
-
-    @State private var autoLogin = true
-    @State private var updateInfo = ""
-    @State private var certText = ""
-    @State private var showQR = false
-    @State private var showLog = false
-    @State private var showAbout = false
-    @State private var showBills = false
+    @State private var copied = false
 
     var body: some View {
-        NavigationView {
-            Form {
-                Section("账号") {
-                    Toggle("启动时自动校验", isOn: $autoLogin)
-                        .onChange(of: autoLogin) { account.autoLogin = $0 }
-                    if account.expiresAt > 0 {
-                        HStack {
-                            Text("账号有效期")
-                            Spacer()
-                            Text(Date(timeIntervalSince1970: TimeInterval(account.expiresAt) / 1000), style: .date)
-                                .foregroundColor(.secondary)
-                        }
-                    }
-                    Button("退出骑行侠账号", role: .destructive) {
-                        account.logout()
-                        dismiss()
-                    }
-                    Button("清除美团登录", role: .destructive) { model.clearMeituanLogin() }
+        AndroidDialog(widthRatio: 0.9) {
+            VStack(spacing: 0) {
+                DialogHeader(title: "运行日志", titleSize: 17)
+                ScrollView {
+                    Text(model.logs.isEmpty ? "暂无日志" : model.logs.joined(separator: "\n"))
+                        .font(.system(size: 10, design: .monospaced)).foregroundColor(Color(red: 0x5B / 255, green: 0x5F / 255, blue: 0x69 / 255))
+                        .textSelection(.enabled).frame(maxWidth: .infinity, alignment: .leading).padding(10)
                 }
-                Section("还车点") {
-                    Toggle("红点锁定", isOn: Binding(
-                        get: { model.dropLocked },
-                        set: { model.setDropLocked($0) }
-                    ))
-                    Text(model.dropLocked ? "已锁定，可以还车" : "已解锁，可在地图上拖动红点到 P 点")
-                        .font(.caption2)
-                        .foregroundColor(.secondary)
-                    Button("把红点放到最近 P 点中心") {
-                        guard let coordinate = model.location.gcj else {
-                            model.statusText = "等待定位"
-                            return
-                        }
-                        let point = GeoPoint(lat: coordinate.lat, lng: coordinate.lng)
-                        if let center = GeoGeometry.nearestParkingCenter(point, fences: model.fences) {
-                            model.updateDropPoint(center)
-                            model.focusPoint = center
-                            model.focusVersion += 1
-                        } else {
-                            model.statusText = "附近暂无 P 点数据"
-                        }
-                    }
-                }
-                Section("蓝牙车辆数据") {
-                    Toggle("每天自动上传真实扫描记录", isOn: $model.bleUploadEnabled)
-                    Button("立即上传 \(model.bleMap.seenPairs().count) 条记录") {
-                        Task { await model.uploadBleSeen() }
-                    }
-                    Button("从云端更新并合并车辆数据") {
-                        Task { await model.refreshBleVehicles() }
-                    }
-                }
-                Section("工具") {
-                    Button("生成车辆二维码") { showQR = true }
-                    Button("历史账单") { showBills = true }
-                    Button("运行日志（查看 / 复制）") { showLog = true }
-                    Button("关于骑行侠") { showAbout = true }
-                }
-                Section("设备") {
-                    HStack {
-                        Text("设备 ID")
-                        Spacer()
-                        Text(DeviceInfo.deviceId)
-                            .font(.caption.monospaced())
-                            .foregroundColor(.secondary)
-                            .lineLimit(1)
-                            .truncationMode(.middle)
-                    }
-                    HStack {
-                        Text("客户端版本")
-                        Spacer()
-                        Text("\(DeviceInfo.clientVersion)")
-                            .foregroundColor(.secondary)
-                    }
-                    TextField("应用证书摘要", text: $certText)
-                        .font(.caption.monospaced())
-                        .onSubmit { Settings.set("app_cert", certText) }
-                }
-                Section("更新") {
-                    Button("检查最新版本") {
-                        Task {
-                            if let info = await account.checkLatestVersion() {
-                                updateInfo = "最新版本 \(info.latestVersion) \(info.versionName)\n\(info.notes)"
-                            } else {
-                                updateInfo = "检查失败，请稍后再试"
-                            }
-                        }
-                    }
-                    if !updateInfo.isEmpty {
-                        Text(updateInfo).font(.caption2)
-                    }
-                    Text("iOS 无法像 Android 那样下载安装包自更新，新版本需要通过 TestFlight 或重新签名安装。")
-                        .font(.caption2)
-                        .foregroundColor(.secondary)
-                }
+                .frame(height: 320).background(QXColor.row, in: RoundedRectangle(cornerRadius: 12)).padding(.top, 10)
+                Button {
+                    UIPasteboard.general.string = model.logs.joined(separator: "\n"); copied = true
+                } label: {
+                    Text(copied ? "日志已复制" : "复制全部日志")
+                        .font(.system(size: 15, weight: .bold)).foregroundColor(QXColor.text)
+                        .frame(maxWidth: .infinity).frame(height: 46)
+                        .background(QXColor.yellow, in: RoundedRectangle(cornerRadius: 24))
+                }.padding(.top, 12)
             }
-            .navigationTitle("设置")
-            .navigationBarTitleDisplayMode(.inline)
-            .toolbar {
-                ToolbarItem(placement: .cancellationAction) { Button("关闭") { dismiss() } }
-            }
-            .onAppear {
-                autoLogin = account.autoLogin
-                certText = DeviceInfo.certSha256
-            }
-            .sheet(isPresented: $showQR) { QrCodeSheet() }
-            .sheet(isPresented: $showLog) { LogSheet() }
-            .sheet(isPresented: $showAbout) { AboutSheet() }
-            .sheet(isPresented: $showBills) { BillsSheet() }
+            .padding(.horizontal, 18).padding(.vertical, 16)
         }
     }
 }
@@ -682,222 +857,250 @@ struct SettingsSheet: View {
 // MARK: - 关于
 
 struct AboutSheet: View {
-
     @Environment(\.dismiss) private var dismiss
     @EnvironmentObject private var account: AccountSession
     @State private var updateInfo = ""
     @State private var saveMessage = ""
 
     var body: some View {
-        NavigationView {
-            ScrollView {
-                VStack(alignment: .leading, spacing: 14) {
-                    Text("关于骑行侠")
-                        .font(.caption.weight(.semibold))
-                        .padding(.horizontal, 10)
-                        .padding(.vertical, 5)
-                        .background(Color.yellow.opacity(0.35), in: Capsule())
-                    Text("骑行侠").font(.largeTitle.weight(.bold))
-                    Text("v6.60 稳定版（271）").font(.title3.weight(.semibold))
-                    Text("美团电单车工具：扫码找车、开锁骑行、账单查询，一屏看清。")
-                        .font(.subheadline)
-                    Group {
-                        metaRow("应用包名", DeviceInfo.bundleId)
-                        metaRow("系统", "iOS 15.0+")
-                        metaRow("版本类型", "稳定版")
-                        metaRow("制作者", "Mr.zhang")
-                    }
-                    Button("检查更新") {
-                        Task {
-                            if let info = await account.checkLatestVersion() {
-                                updateInfo = "最新版本 \(info.latestVersion) \(info.versionName)\n\(info.notes)"
-                            } else {
-                                updateInfo = "检查失败，请稍后再试"
-                            }
-                        }
-                    }
-                    .buttonStyle(.borderedProminent)
-                    .tint(Color(red: 1.0, green: 0.78, blue: 0.0))
-                    .foregroundColor(.black)
-                    if !updateInfo.isEmpty { Text(updateInfo).font(.caption) }
-
-                    featureSection("扫码用车", [
-                        "扫美团电单车二维码自动识别车牌号",
-                        "支持手动输入编号、相册二维码与手电筒",
-                        "可把 10 位编号生成美团样式二维码并保存"
-                    ])
-                    featureSection("开锁与骑行", [
-                        "远程与蓝牙辅助开锁，实时对齐服务端计时",
-                        "临时锁车 / 开锁继续骑行，重启后恢复临停状态",
-                        "官方还车链路，物理关锁确认后自动结算并写入账单"
-                    ])
-                    featureSection("地图找车", [
-                        "附近车辆编号、电量、距离、续航与 P 点围栏",
-                        "标准 / 卫星图层、GPS 定位、车辆列表检索与编号直查",
-                        "可锁定还车红点、禁停区提醒和找车罗盘"
-                    ])
-                    featureSection("蓝牙找车", [
-                        "扫描车辆广播，显示电量与信号强度",
-                        "保存真实扫描记录，支持云端合并和手动 / 每日上传"
-                    ])
-                    featureSection("账单", [
-                        "服务端历史账单，打开后自动 / 手动刷新",
-                        "待支付笔数与合计金额，结算中金额标注估算",
-                        "去支付直达美团对应订单或骑行订单页"
-                    ])
-
-                    if let image = UIImage(named: "reward_qr") {
-                        Text("赞赏支持").font(.headline)
-                        Text("如果这个工具帮到你，可以长按下面的赞赏码保存到相册，扫码请作者喝杯水。")
-                            .font(.footnote)
-                            .foregroundColor(.secondary)
-                        Image(uiImage: image)
-                            .resizable()
-                            .scaledToFit()
-                            .frame(maxWidth: 240)
-                            .onLongPressGesture { saveReward(image) }
-                        Text("长按赞赏码保存到相册")
-                            .font(.caption2)
-                            .foregroundColor(.secondary)
-                    }
-                    if !saveMessage.isEmpty {
-                        Text(saveMessage).font(.caption).foregroundColor(.secondary)
-                    }
-                    Divider()
-                    Text("平台说明：iOS 无法读取外设真实 MAC，改为按广播车号匹配；扫码使用 Vision 而非 OpenCV Caffe；不提供 APK 自更新。")
-                        .font(.footnote)
-                        .foregroundColor(.secondary)
+        AndroidDialog(widthRatio: 0.96, heightRatio: 0.9, placement: .bottom, cornerRadius: 26,
+                      background: AnyView(LinearGradient(colors: [Color(red: 1, green: 0xF7 / 255, blue: 0xDE / 255), .white], startPoint: .top, endPoint: .bottom))) {
+            ScrollView(showsIndicators: false) {
+                VStack(spacing: 0) {
+                    hero.frame(height: 208)
+                    card.padding(.horizontal, 14).padding(.top, -34).padding(.bottom, 22)
                 }
-                .padding(20)
-            }
-            .background(Color(red: 1.0, green: 0.98, blue: 0.9).opacity(0.5))
-            .navigationTitle("关于")
-            .navigationBarTitleDisplayMode(.inline)
-            .toolbar {
-                ToolbarItem(placement: .cancellationAction) { Button("关闭") { dismiss() } }
             }
         }
     }
 
-    private func metaRow(_ name: String, _ value: String) -> some View {
-        HStack {
-            Text(name).foregroundColor(.secondary)
-            Spacer()
-            Text(value).multilineTextAlignment(.trailing)
-        }
-        .font(.caption)
-    }
-
-    private func featureSection(_ title: String, _ items: [String]) -> some View {
-        VStack(alignment: .leading, spacing: 6) {
-            Text(title).font(.headline)
-            ForEach(items, id: \.self) { item in
-                Text("· \(item)").font(.footnote).foregroundColor(.secondary)
+    private var hero: some View {
+        ZStack {
+            LinearGradient(colors: [Color(red: 1, green: 0xEA / 255, blue: 0x8A / 255), Color(red: 1, green: 0xCB / 255, blue: 0)], startPoint: .top, endPoint: .bottom)
+            AboutHeroArt().opacity(0.9)
+            Text("🚲").font(.system(size: 126)).frame(maxWidth: .infinity, alignment: .trailing).padding(.trailing, -8)
+            Button { dismiss() } label: {
+                Text("✕").font(.system(size: 15)).foregroundColor(Color(red: 0x5B / 255, green: 0x5F / 255, blue: 0x69 / 255))
+                    .frame(width: 32, height: 32).background(Color.white.opacity(0.9), in: Circle())
             }
+            .accessibilityLabel("关闭").frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topTrailing).padding(14)
         }
     }
 
-    private func saveReward(_ image: UIImage) {
-        PhotoSaver.save(image) { message in saveMessage = message }
+    private var card: some View {
+        VStack(alignment: .leading, spacing: 0) {
+            Text("关于骑行侠").font(.system(size: 11, weight: .bold)).foregroundColor(Color(red: 0x5A / 255, green: 0x44 / 255, blue: 0))
+                .padding(.horizontal, 10).padding(.vertical, 4)
+                .background(Color(red: 1, green: 0xE0 / 255, blue: 0x4D / 255), in: RoundedRectangle(cornerRadius: 12))
+            HStack(spacing: 10) {
+                Text("🚲").font(.system(size: 25)).frame(width: 42, height: 42).background(QXColor.yellow, in: Circle())
+                Text("骑行侠").font(.system(size: 26, weight: .bold)).foregroundColor(QXColor.text)
+            }.padding(.top, 14)
+            Text("v6.60 稳定版").font(.system(size: 20, weight: .bold)).foregroundColor(QXColor.text).padding(.top, 16)
+            Text("美团电单车工具：扫码找车、开锁骑行、账单查询，一屏看清。")
+                .font(.system(size: 13)).foregroundColor(Color(red: 0x5B / 255, green: 0x5F / 255, blue: 0x69 / 255)).padding(.top, 8)
+            VStack(spacing: 0) {
+                metaRow("应用包名", DeviceInfo.bundleId, false)
+                metaRow("版本", "6.60（versionCode 271）", true)
+                metaRow("架构", "arm64", true)
+                metaRow("系统", "iOS 15.0+", true)
+                metaRow("版本类型", "稳定版", true)
+                metaRow("制作者", "Mr.zhang", true)
+            }.padding(.top, 16)
+            Button {
+                Task {
+                    if let info = await account.checkLatestVersion() {
+                        updateInfo = "最新版本 \(info.latestVersion) \(info.versionName)\n\(info.notes)"
+                    } else { updateInfo = "检查更新失败，请检查网络后重试" }
+                }
+            } label: {
+                Text("检查更新").font(.system(size: 15, weight: .bold)).foregroundColor(QXColor.text)
+                    .frame(maxWidth: .infinity).frame(height: 44).background(QXColor.yellow, in: RoundedRectangle(cornerRadius: 22))
+            }.padding(.top, 14)
+            if !updateInfo.isEmpty { Text(updateInfo).font(.system(size: 12)).foregroundColor(QXColor.sub).padding(.top, 8) }
+
+            section("扫码用车")
+            bullet("扫美团电单车二维码自动识别车牌号")
+            bullet("支持手动输入编号，编号框不会误触弹输入法")
+            bullet("扫码页复制后回到主界面自动回填")
+            bullet("设置里可把 10 位编号生成美团样式二维码")
+            section("开锁与骑行")
+            bullet("远程开锁，开锁后实时计时")
+            bullet("临时锁车 / 开锁继续骑行，重启软件能恢复临停状态")
+            bullet("还车走官方链路，结束后自动结算并写入账单")
+            section("地图找车")
+            bullet("附近车辆编号、电量、距离与 P 点围栏")
+            bullet("图层切换、GPS 定位、车辆列表检索")
+            section("蓝牙找车")
+            bullet("扫描车辆广播，显示电量与信号强度")
+            bullet("广播里的「编号|MAC」写入 ble_map.txt，可逐步补全")
+            bullet("列表里能对上的车辆显示蓝牙图标")
+            section("账单")
+            bullet("服务端历史账单，自动 5 秒 / 手动刷新")
+            bullet("待支付笔数与合计金额，结算中的单会标注估算")
+            bullet("「去支付」直达美团对应订单")
+            section("赞赏支持")
+            Text("如果这个工具帮到你，可以长按下面的赞赏码保存到相册，扫码请作者喝杯水。")
+                .font(.system(size: 13)).foregroundColor(Color(red: 0x5B / 255, green: 0x5F / 255, blue: 0x69 / 255)).padding(.top, 4)
+            if let image = UIImage(named: "reward_qr") {
+                Image(uiImage: image).resizable().scaledToFit().frame(width: 220).padding(6)
+                    .background(Color(red: 1, green: 0xFD / 255, blue: 0xF6 / 255), in: RoundedRectangle(cornerRadius: 16))
+                    .frame(maxWidth: .infinity).padding(.top, 12)
+                    .onLongPressGesture { PhotoSaver.save(image) { saveMessage = $0 } }
+                Text("长按赞赏码保存到相册").font(.system(size: 11)).foregroundColor(QXColor.sub)
+                    .frame(maxWidth: .infinity).padding(.top, 8)
+            }
+            if !saveMessage.isEmpty { Text(saveMessage).font(.system(size: 11)).foregroundColor(QXColor.sub).padding(.top, 6) }
+            Text("骑行侠 · 美团电单车工具").font(.system(size: 11)).foregroundColor(QXColor.sub)
+                .frame(maxWidth: .infinity).padding(.top, 18)
+        }
+        .padding(.horizontal, 20).padding(.top, 18).padding(.bottom, 22)
+        .background(Color.white, in: RoundedRectangle(cornerRadius: 24))
+    }
+
+    private func metaRow(_ name: String, _ value: String, _ divider: Bool) -> some View {
+        VStack(spacing: 0) {
+            if divider { Rectangle().fill(Color(red: 0xF0 / 255, green: 0xF1 / 255, blue: 0xF3 / 255)).frame(height: 1) }
+            HStack(spacing: 0) {
+                Text(name).frame(width: 76, alignment: .leading).foregroundColor(QXColor.sub)
+                Text(value).foregroundColor(QXColor.text).frame(maxWidth: .infinity, alignment: .leading)
+            }.font(.system(size: 13)).padding(.vertical, 11)
+        }
+    }
+
+    private func section(_ title: String) -> some View {
+        HStack(spacing: 8) {
+            RoundedRectangle(cornerRadius: 4).fill(QXColor.yellow).frame(width: 8, height: 8)
+            Text(title).font(.system(size: 15, weight: .bold)).foregroundColor(QXColor.text)
+        }.padding(.top, 22).padding(.bottom, 6)
+    }
+
+    private func bullet(_ text: String) -> some View {
+        Text("· \(text)").font(.system(size: 13)).foregroundColor(Color(red: 0x5B / 255, green: 0x5F / 255, blue: 0x69 / 255))
+            .frame(maxWidth: .infinity, alignment: .leading).padding(.top, 4)
+    }
+}
+
+struct AboutHeroArt: View {
+    var body: some View {
+        GeometryReader { geo in
+            Path { path in
+                let w = geo.size.width, h = geo.size.height
+                path.move(to: CGPoint(x: -10, y: h * 0.62))
+                path.addCurve(to: CGPoint(x: w * 0.66, y: h * 0.5), control1: CGPoint(x: w * 0.22, y: h * 0.3), control2: CGPoint(x: w * 0.42, y: h * 0.94))
+                path.addCurve(to: CGPoint(x: w + 10, y: h * 0.16), control1: CGPoint(x: w * 0.8, y: h * 0.24), control2: CGPoint(x: w * 0.92, y: h * 0.4))
+            }.stroke(Color.white.opacity(0.4), style: StrokeStyle(lineWidth: 2, lineCap: .round))
+            Circle().fill(Color(red: 1, green: 0xF3 / 255, blue: 0xC4 / 255)).frame(width: 26, height: 26)
+                .position(x: geo.size.width * 0.5, y: geo.size.height * 0.12)
+            Circle().fill(Color(red: 0xB0 / 255, green: 0x8A / 255, blue: 0)).frame(width: 12, height: 12)
+                .position(x: geo.size.width * 0.5, y: geo.size.height * 0.12)
+        }
     }
 }
 
 // MARK: - 二维码生成
 
 struct QrCodeSheet: View {
-
     @Environment(\.dismiss) private var dismiss
     @State private var bikeNo: String
+    @State private var generatedNo = ""
     @State private var saveMessage = ""
+    @State private var rendered: UIImage?
     private let direct: Bool
 
     init(initialCode: String = "") {
-        let digits = initialCode.filter { $0.isNumber }
+        let digits = initialCode.filter { $0.isASCII && $0.isNumber }
         _bikeNo = State(initialValue: digits)
         direct = digits.count == 10
     }
 
     var body: some View {
-        NavigationView {
-            VStack(spacing: 18) {
+        AndroidDialog(widthRatio: 0.88) {
+            VStack(spacing: 0) {
+                DialogHeader(title: direct ? "车辆二维码" : "生成二维码", titleSize: 17)
                 if !direct {
-                    TextField("10 位车牌号", text: $bikeNo)
-                        .keyboardType(.numberPad)
-                        .textFieldStyle(.roundedBorder)
-                        .padding(.horizontal)
+                    TextField("输入 10 位车辆编号", text: $bikeNo)
+                        .keyboardType(.numberPad).font(.system(size: 15)).padding(.horizontal, 14).frame(height: 48)
+                        .background(Color.white, in: RoundedRectangle(cornerRadius: 12))
+                        .overlay(RoundedRectangle(cornerRadius: 12).stroke(Color(red: 0xE1 / 255, green: 0xE3 / 255, blue: 0xE8 / 255), lineWidth: 1))
+                        .padding(.top, 12)
                         .onChange(of: bikeNo) { value in
-                            let digits = String(value.filter { $0.isNumber }.prefix(10))
+                            let digits = String(value.filter { $0.isASCII && $0.isNumber }.prefix(10))
                             if digits != value { bikeNo = digits }
                             saveMessage = ""
                         }
                 }
-                if let image = qrImage {
-                    Image(uiImage: image)
-                        .interpolation(.none)
-                        .resizable()
-                        .frame(width: 240, height: 240)
-                    Text("美团 \(bikeNo)").font(.headline)
-                    Button("保存到相册") {
-                        if let export = exportImage {
-                            PhotoSaver.save(export) { saveMessage = $0 }
+                if let image = rendered {
+                    Image(uiImage: image).interpolation(.none).resizable().scaledToFit()
+                        .frame(maxWidth: 300).padding(.top, 12)
+                        .background(Color.white, in: RoundedRectangle(cornerRadius: 14))
+                } else {
+                    Rectangle().fill(Color.white).frame(height: 120).padding(.top, 12)
+                }
+                Text(generatedNo.isEmpty ? "只支持 10 位数字编号，生成内容与车身二维码一致" : direct ? "车辆 \(generatedNo) · 可保存到相册" : "已生成，可点「保存到相册」")
+                    .font(.system(size: 11)).foregroundColor(QXColor.sub).multilineTextAlignment(.center)
+                    .frame(maxWidth: .infinity).padding(.top, 10)
+                HStack(spacing: 10) {
+                    if !direct {
+                        Button { generate() } label: {
+                            Text(generatedNo.isEmpty ? "生成二维码" : "重新生成")
+                                .font(.system(size: 16, weight: .bold)).foregroundColor(QXColor.text)
+                                .frame(maxWidth: .infinity).frame(height: 48).background(QXColor.yellow, in: RoundedRectangle(cornerRadius: 24))
                         }
                     }
-                    .buttonStyle(.borderedProminent)
-                    .tint(Color(red: 1.0, green: 0.78, blue: 0.0))
-                    .foregroundColor(.black)
-                } else {
-                    Text("请输入 10 位数字编号，生成内容与车身二维码一致")
-                        .multilineTextAlignment(.center)
-                        .foregroundColor(.secondary)
-                        .frame(height: 240)
-                        .padding(.horizontal)
-                }
-                if !saveMessage.isEmpty {
-                    Text(saveMessage).font(.caption).foregroundColor(.secondary)
-                }
-                Spacer()
+                    Button {
+                        guard let image = rendered else { saveMessage = "请先生成二维码"; return }
+                        PhotoSaver.save(image) { saveMessage = $0 }
+                    } label: {
+                        Text("保存到相册").font(.system(size: 16, weight: .bold)).foregroundColor(QXColor.text)
+                            .frame(maxWidth: .infinity).frame(height: 48)
+                            .background(Color.white, in: RoundedRectangle(cornerRadius: 24))
+                            .overlay(RoundedRectangle(cornerRadius: 24).stroke(Color(red: 0xE1 / 255, green: 0xE3 / 255, blue: 0xE8 / 255), lineWidth: 1))
+                    }
+                }.padding(.top, 14)
+                if !saveMessage.isEmpty { Text(saveMessage).font(.system(size: 11)).foregroundColor(QXColor.sub).padding(.top, 8) }
             }
-            .padding(.top, 20)
-            .navigationTitle(direct ? "车辆二维码" : "生成二维码")
-            .navigationBarTitleDisplayMode(.inline)
-            .toolbar {
-                ToolbarItem(placement: .cancellationAction) { Button("关闭") { dismiss() } }
+            .padding(.horizontal, 18).padding(.vertical, 16)
+        }
+        .onAppear {
+            if direct {
+                generatedNo = bikeNo
+                rendered = makeExportImage(bikeNo)
             }
         }
     }
 
-    /// mobike 直链，与 Android QrGenDialog 一致。
-    private var qrImage: UIImage? {
-        let digits = bikeNo.filter { $0.isNumber }
-        guard digits.count == 10 else { return nil }
-        let text = "http://www.mobike.com/download/app.html?b=\(digits)_1"
-        let filter = CIFilter.qrCodeGenerator()
-        filter.message = Data(text.utf8)
-        filter.correctionLevel = "M"
+    private func generate() {
+        guard bikeNo.range(of: "^\\d{10}$", options: .regularExpression) != nil else {
+            saveMessage = "请输入 10 位数字编号"; return
+        }
+        generatedNo = bikeNo; saveMessage = ""
+        // 二维码只在生成时渲染一次，避免每次界面刷新都在主线程重算。
+        rendered = makeExportImage(bikeNo)
+    }
+
+    private func qrImage(_ code: String) -> UIImage? {
+        guard code.count == 10 else { return nil }
+        let text = "http://www.mobike.com/download/app.html?b=\(code)_1"
+        let filter = CIFilter.qrCodeGenerator(); filter.message = Data(text.utf8); filter.correctionLevel = "M"
         guard let output = filter.outputImage else { return nil }
         let scaled = output.transformed(by: CGAffineTransform(scaleX: 10, y: 10))
-        let context = CIContext()
-        guard let cgImage = context.createCGImage(scaled, from: scaled.extent) else { return nil }
+        guard let cgImage = CIContext().createCGImage(scaled, from: scaled.extent) else { return nil }
         return UIImage(cgImage: cgImage)
     }
 
-    /// 导出图包含白底、二维码与底部「美团 编号」，与 Android 保存结果一致。
-    private var exportImage: UIImage? {
-        guard let qrImage else { return nil }
-        let renderer = UIGraphicsImageRenderer(size: CGSize(width: 680, height: 790))
+    private func makeExportImage(_ code: String) -> UIImage? {
+        guard let qrImage = qrImage(code) else { return nil }
+        let renderer = UIGraphicsImageRenderer(size: CGSize(width: 680, height: 770))
         return renderer.image { context in
-            UIColor.white.setFill()
-            context.cgContext.fill(CGRect(x: 0, y: 0, width: 680, height: 790))
+            UIColor.white.setFill(); context.cgContext.fill(CGRect(x: 0, y: 0, width: 680, height: 770))
             qrImage.draw(in: CGRect(x: 20, y: 10, width: 640, height: 640))
-            let paragraph = NSMutableParagraphStyle()
-            paragraph.alignment = .center
+            let paragraph = NSMutableParagraphStyle(); paragraph.alignment = .center
             let attributes: [NSAttributedString.Key: Any] = [
-                .font: UIFont.systemFont(ofSize: 52),
-                .foregroundColor: UIColor.darkGray,
+                .font: UIFont.systemFont(ofSize: 72), .foregroundColor: UIColor(red: 0x5A / 255, green: 0x5A / 255, blue: 0x5A / 255, alpha: 1),
                 .paragraphStyle: paragraph
             ]
-            "美团  \(bikeNo)".draw(in: CGRect(x: 20, y: 675, width: 640, height: 80),
-                                   withAttributes: attributes)
+            "美团  \(code)".draw(in: CGRect(x: 20, y: 660, width: 640, height: 100), withAttributes: attributes)
         }
     }
 }
@@ -906,19 +1109,13 @@ enum PhotoSaver {
     static func save(_ image: UIImage, completion: @escaping (String) -> Void) {
         let status = PHPhotoLibrary.authorizationStatus(for: .addOnly)
         if status == .notDetermined {
-            PHPhotoLibrary.requestAuthorization(for: .addOnly) { _ in save(image, completion: completion) }
-            return
+            PHPhotoLibrary.requestAuthorization(for: .addOnly) { _ in save(image, completion: completion) }; return
         }
         guard status == .authorized || status == .limited else {
-            DispatchQueue.main.async { completion("请先在系统设置中允许添加照片") }
-            return
+            DispatchQueue.main.async { completion("请先在系统设置中允许添加照片") }; return
         }
-        PHPhotoLibrary.shared().performChanges({
-            PHAssetChangeRequest.creationRequestForAsset(from: image)
-        }) { success, _ in
-            DispatchQueue.main.async {
-                completion(success ? "已保存到系统相册" : "保存失败，请检查相册权限后重试")
-            }
+        PHPhotoLibrary.shared().performChanges({ PHAssetChangeRequest.creationRequestForAsset(from: image) }) { success, _ in
+            DispatchQueue.main.async { completion(success ? "已保存到系统相册" : "保存失败，请检查相册权限后重试") }
         }
     }
 }
@@ -926,152 +1123,233 @@ enum PhotoSaver {
 // MARK: - 扫码
 
 struct ScanSheet: View {
-
     @EnvironmentObject private var model: AppModel
     @Environment(\.dismiss) private var dismiss
     @StateObject private var scanner = ScanController()
     @State private var showAlbum = false
     @State private var albumBusy = false
+    @State private var lineProgress: CGFloat = 0
+    @State private var tipSub = "也可以点「相册」，识别相册里的二维码截图"
+    @State private var pendingBikeNo = ""
+    @State private var resultCollapsed = false
 
     var body: some View {
-        ZStack {
-            CameraPreview(session: scanner.session).ignoresSafeArea()
-            Color.black.opacity(0.12).ignoresSafeArea()
-            RoundedRectangle(cornerRadius: 18)
-                .stroke(Color.yellow, lineWidth: 2)
-                .frame(width: 250, height: 250)
-            VStack {
-                HStack {
-                    Button {
-                        scanner.stop()
-                        dismiss()
-                    } label: {
-                        Image(systemName: "xmark.circle.fill")
-                            .font(.system(size: 30))
-                            .foregroundColor(.white)
-                    }
-                    Spacer()
-                    Text("扫一扫").font(.headline).foregroundColor(.white)
-                    Spacer()
-                    Color.clear.frame(width: 30, height: 30)
+        GeometryReader { geo in
+            let side = min(geo.size.width * 0.68, geo.size.height * 0.38)
+            let top = max(120, geo.size.height * 0.5 - side * 0.62)
+            let hole = CGRect(x: (geo.size.width - side) / 2, y: top, width: side, height: side)
+            ZStack {
+                CameraPreview(session: scanner.session).ignoresSafeArea()
+                ScanMask(hole: hole).fill(Color.black.opacity(0.64), style: FillStyle(eoFill: true))
+                ScanCorners().stroke(Color.white, style: StrokeStyle(lineWidth: 3.5, lineCap: .round, lineJoin: .round))
+                    .frame(width: side, height: side).position(x: hole.midX, y: hole.midY)
+                ZStack {
+                    LinearGradient(colors: [.clear, QXColor.yellow.opacity(0.53), .clear], startPoint: .top, endPoint: .bottom)
+                        .frame(width: side - 4, height: 22)
+                        .position(x: side / 2, y: 2 + (side - 4) * lineProgress - 11)
+                    LinearGradient(colors: [.clear, QXColor.yellow, Color(red: 1, green: 0xE5 / 255, blue: 0x66 / 255), QXColor.yellow, .clear],
+                                   startPoint: .leading, endPoint: .trailing)
+                        .frame(width: side - 4, height: 2.4)
+                        .position(x: side / 2, y: 2 + (side - 4) * lineProgress)
                 }
-                .padding()
-                Spacer()
-                VStack(spacing: 14) {
-                    Text(albumBusy ? "正在识别相册图片…" : scanner.hint)
-                        .font(.subheadline)
-                        .foregroundColor(.white)
-                        .multilineTextAlignment(.center)
-                        .padding(.horizontal, 14)
-                        .padding(.vertical, 8)
-                        .background(.black.opacity(0.5), in: Capsule())
-                    HStack(spacing: 34) {
-                        scanTool(scanner.torchOn ? "关闭手电" : "手电筒",
-                                 scanner.torchOn ? "flashlight.on.fill" : "flashlight.off.fill") {
-                            scanner.toggleTorch()
-                        }
-                        scanTool("相册", "photo.on.rectangle") { showAlbum = true }
-                        scanTool("输编号", "keyboard") {
-                            dismiss()
-                        }
+                .frame(width: side, height: side).clipped().position(x: hole.midX, y: hole.midY)
+
+                VStack {
+                    HStack {
+                        Button { scanner.stop(); dismiss() } label: {
+                            Image(systemName: "xmark").font(.system(size: 22, weight: .light)).foregroundColor(.white)
+                                .frame(width: 44, height: 44)
+                        }.accessibilityLabel("关闭").padding(.leading, 10)
+                        Spacer()
                     }
-                    .padding(.bottom, 20)
+                    .overlay { Text("扫一扫").font(.system(size: 17, weight: .bold)).foregroundColor(.white) }
+                    .padding(.top, 4)
+                    Spacer()
+                    HStack(spacing: 20) {
+                        scanTool(scanner.torchOn ? "关闭手电" : "手电筒", scanner.torchOn ? "flashlight.on.fill" : "flashlight.off.fill") { scanner.toggleTorch() }
+                        scanTool("相册", "photo.on.rectangle") { scanner.pauseAnalysis(); showAlbum = true }
+                    }.padding(.bottom, 48)
                 }
-                .padding(.bottom, 24)
+
+                VStack(spacing: 7) {
+                    Text(albumBusy ? "正在识别图片…" : scanner.hint)
+                        .font(.system(size: 14)).foregroundColor(.white)
+                    Text(tipSub).font(.system(size: 11)).foregroundColor(.white.opacity(0.6))
+                }
+                .multilineTextAlignment(.center).padding(.horizontal, 30)
+                .position(x: geo.size.width / 2, y: hole.maxY + 47)
+
+                if !pendingBikeNo.isEmpty {
+                    if resultCollapsed {
+                        Button {
+                            withAnimation(.easeOut(duration: 0.2)) { resultCollapsed = false }
+                            scanner.pauseAnalysis()
+                        } label: {
+                            Capsule().fill(Color(red: 0xB4 / 255, green: 0xBA / 255, blue: 0xC4 / 255))
+                                .frame(width: 40, height: 5).frame(width: 96, height: 28)
+                        }
+                        .frame(width: geo.size.width, height: geo.size.height, alignment: .bottom)
+                        .padding(.bottom, 12)
+                    } else {
+                        ScanResultPanel(bikeNo: pendingBikeNo,
+                                        onConfirm: confirmResult,
+                                        onCollapse: {
+                            withAnimation(.easeOut(duration: 0.2)) { resultCollapsed = true }
+                            // 折叠后继续扫下一辆，否则识别会一直停在上一次结果上。
+                            scanner.resumeAnalysis()
+                            scanner.setHint("将二维码放入框内，即可自动识别")
+                            tipSub = "点上方胶囊可查看上一次识别结果"
+                        })
+                            .padding(.horizontal, 10).padding(.bottom, 12)
+                            .frame(width: geo.size.width, height: geo.size.height, alignment: .bottom)
+                            .transition(.move(edge: .bottom))
+                    }
+                }
             }
         }
         .onAppear {
             scanner.onCode = { handlePayload($0) }
+            scanner.setHint("将二维码放入框内，即可自动识别")
             scanner.start()
+            withAnimation(.linear(duration: 2.2).repeatForever(autoreverses: false)) { lineProgress = 1 }
         }
         .onDisappear { scanner.stop() }
         .sheet(isPresented: $showAlbum) {
             ImagePicker { image in
                 showAlbum = false
-                guard let image else { return }
+                guard let image else {
+                    // 取消选图后恢复实时识别，避免相机停在暂停状态。
+                    if pendingBikeNo.isEmpty { scanner.resumeAnalysis() }
+                    return
+                }
                 albumBusy = true
                 Task {
-                    let payload = await scanner.recognize(image)
-                    albumBusy = false
+                    let payload = await scanner.recognize(image); albumBusy = false
                     if let payload {
                         handlePayload(payload)
                     } else {
-                        scanner.setHint("未识别到二维码，请换一张更清晰的截图")
+                        scanner.setHint("没识别到二维码")
+                        tipSub = "把二维码截大一点、不要模糊，再试一次"
+                        if pendingBikeNo.isEmpty { scanner.resumeAnalysis() }
                     }
                 }
             }
         }
     }
 
-    private func scanTool(_ title: String, _ icon: String,
-                          action: @escaping () -> Void) -> some View {
+    private func scanTool(_ title: String, _ icon: String, action: @escaping () -> Void) -> some View {
         Button(action: action) {
-            VStack(spacing: 5) {
-                Image(systemName: icon).font(.system(size: 23))
-                Text(title).font(.caption)
-            }
-            .foregroundColor(.white)
+            VStack(spacing: 7) {
+                Image(systemName: icon).font(.system(size: 27, weight: .light))
+                Text(title).font(.system(size: 12))
+            }.foregroundColor(.white).frame(width: 96)
         }
     }
 
     private func handlePayload(_ payload: String) {
-        guard let bikeNo = ScanSheet.parseBikeNo(payload) else {
-            scanner.setHint("不是支持的车锁二维码")
+        let bikeNo = BikePayloadParser.bikeNo(from: payload)
+        guard !bikeNo.isEmpty else {
+            scanner.setHint("未识别二维码")
+            tipSub = "只支持美团单车车身上的二维码"
+            // 相册识别失败时相机此前已暂停，这里必须恢复实时识别，否则取景会一直停住。
+            scanner.resumeAnalysis()
             return
         }
-        scanner.stop()
-        dismiss()
-        Task { await model.unlock(bikeNo: bikeNo) }
+        pendingBikeNo = bikeNo
+        resultCollapsed = false
+        scanner.pauseAnalysis()
+        scanner.setHint("已识别")
+        tipSub = "点下方卡片「确定」"
     }
 
-    /// 兼容三种码：mobike 直链 `b=<车号>_1`、裸 10 位车号、11 位 distId
+    private func confirmResult() {
+        guard !pendingBikeNo.isEmpty else { return }
+        let bikeNo = pendingBikeNo
+        UIPasteboard.general.string = bikeNo
+        model.inputBikeNo = bikeNo
+        Settings.set("pinned_bike", bikeNo)
+        scanner.stop()
+        dismiss()
+        if bikeNo.count == 10 {
+            Task { await model.locateBike(number: bikeNo) }
+        } else {
+            model.statusText = "该编号暂不支持位置直查，可核对后手动操作"
+        }
+    }
+
     static func parseBikeNo(_ payload: String) -> String? {
-        if let range = payload.range(of: "b=") {
-            let rest = payload[range.upperBound...]
-            let digits = rest.prefix { $0.isNumber }
-            if digits.count == 10 { return String(digits) }
-            if let underscore = rest.firstIndex(of: "_") {
-                let value = String(rest[rest.startIndex..<underscore]).filter { $0.isNumber }
-                if value.count == 10 { return value }
-            }
-        }
-        let digits = payload.filter { $0.isNumber }
-        if digits.count == 10 { return digits }
-        if digits.count == 11 {
-            let decoded = DistIdDecoder.decode(digits)
-            return decoded.isEmpty ? nil : decoded
-        }
-        return nil
+        let result = BikePayloadParser.bikeNo(from: payload)
+        return result.isEmpty ? nil : result
     }
 }
 
-/// iOS 15 兼容的系统图片选择器，用于识别相册里的二维码截图。
-struct ImagePicker: UIViewControllerRepresentable {
+struct ScanResultPanel: View {
+    let bikeNo: String
+    let onConfirm: () -> Void
+    let onCollapse: () -> Void
 
+    var body: some View {
+        VStack(spacing: 0) {
+            Capsule().fill(Color(red: 0xB4 / 255, green: 0xBA / 255, blue: 0xC4 / 255))
+                .frame(width: 40, height: 5).frame(width: 96, height: 28)
+                .contentShape(Rectangle()).onTapGesture(perform: onCollapse)
+                .gesture(DragGesture(minimumDistance: 12).onEnded { value in
+                    if value.translation.height > 12 { onCollapse() }
+                })
+            Text("识别结果").font(.system(size: 16, weight: .bold)).foregroundColor(QXColor.text)
+                .frame(maxWidth: .infinity, alignment: .leading)
+            Text("车牌号：\(bikeNo)").font(.system(size: 13))
+                .foregroundColor(Color(red: 0x5B / 255, green: 0x5F / 255, blue: 0x69 / 255))
+                .frame(maxWidth: .infinity, alignment: .leading).padding(.top, 8)
+            Button("确定", action: onConfirm)
+                .font(.system(size: 16, weight: .bold)).foregroundColor(QXColor.text)
+                .frame(maxWidth: .infinity).frame(height: 50)
+                .background(QXColor.yellow, in: RoundedRectangle(cornerRadius: 26)).padding(.top, 16)
+        }
+        .padding(.horizontal, 20).padding(.top, 16).padding(.bottom, 18)
+        .background(Color.white, in: RoundedRectangle(cornerRadius: 20))
+    }
+}
+
+struct ScanMask: Shape {
+    let hole: CGRect
+    func path(in rect: CGRect) -> Path {
+        Path { path in path.addRect(rect); path.addRect(hole) }
+    }
+}
+
+struct ScanCorners: Shape {
+    func path(in rect: CGRect) -> Path {
+        let length = rect.width * 0.16
+        return Path { path in
+            path.move(to: CGPoint(x: rect.minX, y: rect.minY + length))
+            path.addLine(to: CGPoint(x: rect.minX, y: rect.minY)); path.addLine(to: CGPoint(x: rect.minX + length, y: rect.minY))
+            path.move(to: CGPoint(x: rect.maxX - length, y: rect.minY))
+            path.addLine(to: CGPoint(x: rect.maxX, y: rect.minY)); path.addLine(to: CGPoint(x: rect.maxX, y: rect.minY + length))
+            path.move(to: CGPoint(x: rect.minX, y: rect.maxY - length))
+            path.addLine(to: CGPoint(x: rect.minX, y: rect.maxY)); path.addLine(to: CGPoint(x: rect.minX + length, y: rect.maxY))
+            path.move(to: CGPoint(x: rect.maxX - length, y: rect.maxY))
+            path.addLine(to: CGPoint(x: rect.maxX, y: rect.maxY)); path.addLine(to: CGPoint(x: rect.maxX, y: rect.maxY - length))
+        }
+    }
+}
+
+struct ImagePicker: UIViewControllerRepresentable {
     var onImage: (UIImage?) -> Void
 
     func makeUIViewController(context: Context) -> UIImagePickerController {
-        let picker = UIImagePickerController()
-        picker.sourceType = .photoLibrary
-        picker.delegate = context.coordinator
-        return picker
+        let picker = UIImagePickerController(); picker.sourceType = .photoLibrary; picker.delegate = context.coordinator; return picker
     }
-
     func updateUIViewController(_ uiViewController: UIImagePickerController, context: Context) {}
-
     func makeCoordinator() -> Coordinator { Coordinator(onImage: onImage) }
 
     final class Coordinator: NSObject, UIImagePickerControllerDelegate, UINavigationControllerDelegate {
         private let onImage: (UIImage?) -> Void
-
         init(onImage: @escaping (UIImage?) -> Void) { self.onImage = onImage }
-
-        func imagePickerController(_ picker: UIImagePickerController,
-                                   didFinishPickingMediaWithInfo info: [UIImagePickerController.InfoKey: Any]) {
+        func imagePickerController(_ picker: UIImagePickerController, didFinishPickingMediaWithInfo info: [UIImagePickerController.InfoKey: Any]) {
             let image = info[.editedImage] as? UIImage ?? info[.originalImage] as? UIImage
             picker.dismiss(animated: true) { self.onImage(image) }
         }
-
         func imagePickerControllerDidCancel(_ picker: UIImagePickerController) {
             picker.dismiss(animated: true) { self.onImage(nil) }
         }

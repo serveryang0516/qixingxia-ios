@@ -28,9 +28,6 @@ enum DeviceInfo {
     /// 设备指纹：只上报摘要，不上报原始标识。
     /// Android 用 ANDROID_ID；iOS 用 identifierForVendor，并落 Keychain 保证重装后不变。
     static var deviceId: String {
-        if let saved = Keychain.string(for: "qx_vendor_id"), saved.count >= 32 {
-            return "b1" + saved
-        }
         let vendor: String
         if let value = UIDevice.current.identifierForVendor?.uuidString {
             vendor = value
@@ -39,8 +36,10 @@ enum DeviceInfo {
         }
         let digest = SHA256.hash(data: Data("qx-device:\(vendor):\(bundleId)".utf8))
         let hex = digest.map { String(format: "%02x", $0) }.joined()
-        Keychain.set(hex, for: "qx_vendor_id")
-        return "a1" + String(hex.prefix(46))
+        let identifier = AccountLogic.canonicalDeviceId(
+            stored: Keychain.string(for: "qx_vendor_id"), generatedHash: hex)
+        Keychain.set(identifier, for: "qx_vendor_id")
+        return identifier
     }
 
     /// 仅用于管理端展示的设备名称

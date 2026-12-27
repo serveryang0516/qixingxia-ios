@@ -1,9 +1,10 @@
-import UIKit
 import SwiftUI
-import WebKit
+import MapKit
+import UIKit
 
-/// 地图：复用本地 Leaflet + 高德瓦片页面，全部坐标统一为 GCJ-02。
-/// 通过 AndroidBike shim 推送车辆/围栏，并用 qx 回传点击、还车点和地图中心。
+/// 原生地图：与 Android MapHelper 一样走系统原生地图控件。
+/// 中国大陆的 Apple 地图底图由高德提供，业务坐标仍统一为 GCJ-02，直接交给 MapKit。
+/// 不再使用 WKWebView + Leaflet。
 struct BikeMapView: UIViewRepresentable {
 
     var userPoint: GeoPoint?
@@ -16,232 +17,655 @@ struct BikeMapView: UIViewRepresentable {
     var satellite: Bool
     var focusPoint: GeoPoint?
     var focusVersion: Int
-    var onSelectBike: (BikePin) -> Void
+    var crosshairVersion: Int
+    var onSelectBike: (BikePin, Bool) -> Void
     var onDropMoved: (GeoPoint) -> Void
     var onMapCenter: (GeoPoint) -> Void
+    var onMapMetrics: (Double, Double, Double) -> Void
+    var onNoBikeAtCrosshair: () -> Void
 
-    func makeUIView(context: Context) -> WKWebView {
-        let controller = WKUserContentController()
-        controller.add(context.coordinator, name: "qx")
-        controller.addUserScript(WKUserScript(
-            source: Self.bridgeScript,
-            injectionTime: .atDocumentStart,
-            forMainFrameOnly: true
-        ))
-
-        let config = WKWebViewConfiguration()
-        config.userContentController = controller
-        config.defaultWebpagePreferences.allowsContentJavaScript = true
-
-        let webView = WKWebView(frame: .zero, configuration: config)
-        webView.isOpaque = false
-        webView.backgroundColor = .black
-        webView.scrollView.isScrollEnabled = false
-        webView.navigationDelegate = context.coordinator
-
-        if let url = Bundle.main.url(forResource: "index", withExtension: "html", subdirectory: "map") {
-            webView.loadFileURL(url, allowingReadAccessTo: url.deletingLastPathComponent())
-        }
-        context.coordinator.webView = webView
-        return webView
+    func makeUIView(context: Context) -> MKMapView {
+        let map = MKMapView(frame: .zero)
+        map.delegate = context.coordinator
+        map.overrideUserInterfaceStyle = .light
+        map.isRotateEnabled = false
+        map.isPitchEnabled = false
+        map.showsCompass = false
+        map.showsScale = false
+        map.showsUserLocation = false
+        map.pointOfInterestFilter = .excludingAll
+        // 与原来的网页版一致：默认落在大连参考点，等首次定位再居中。
+        map.setRegion(MKCoordinateRegion(
+            center: CLLocationCoordinate2D(latitude: 39.5072782, longitude: 121.3251621),
+            span: MKCoordinateSpan(latitudeDelta: 0.012, longitudeDelta: 0.012)
+        ), animated: false)
+        context.coordinator.mapView = map
+        context.coordinator.attachGestures(to: map)
+        return map
     }
 
-    func updateUIView(_ webView: WKWebView, context: Context) {
-        context.coordinator.updateCallbacks(onSelectBike: onSelectBike, onDropMoved: onDropMoved,
-                                            onMapCenter: onMapCenter)
+    func updateUIView(_ mapView: MKMapView, context: Context) {
+        context.coordinator.updateCallbacks(
+            onSelectBike: onSelectBike, onDropMoved: onDropMoved, onMapCenter: onMapCenter,
+            onMapMetrics: onMapMetrics, onNoBikeAtCrosshair: onNoBikeAtCrosshair)
         context.coordinator.apply(userPoint: userPoint, bikes: bikes, fences: fences,
                                   bleBikes: bleBikes, selectedDistId: selectedDistId,
                                   dropPoint: dropPoint, dropLocked: dropLocked,
                                   satellite: satellite, focusPoint: focusPoint,
-                                  focusVersion: focusVersion)
+                                  focusVersion: focusVersion, crosshairVersion: crosshairVersion)
     }
 
     func makeCoordinator() -> Coordinator {
-        Coordinator(onSelectBike: onSelectBike, onDropMoved: onDropMoved, onMapCenter: onMapCenter)
+        Coordinator(onSelectBike: onSelectBike, onDropMoved: onDropMoved, onMapCenter: onMapCenter,
+                    onMapMetrics: onMapMetrics, onNoBikeAtCrosshair: onNoBikeAtCrosshair)
     }
 
-    /// 页面里的桥接对象：数据由 Swift 侧通过 window.__qxBikes / __qxFences 推送
-    private static let bridgeScript = #"""
-    window.AndroidBike = {
-      getBikesVer: function(){ return window.__qxBikesVer || 0; },
-      getBikesJson: function(){ return window.__qxBikes || '{}'; },
-      getFencesVer: function(){ return window.__qxFencesVer || 0; },
-      getFencesJson: function(){ return window.__qxFences || '{}'; },
-      onBikeClick: function(distId, label, distance){
-        try { window.webkit.messageHandlers.qx.postMessage({type: 'bike', distId: distId, label: label, distance: distance}); } catch(e){}
-      },
-      onMapInfo: function(){}
-    };
-    """#
+    // MARK: - 标注
 
-    final class Coordinator: NSObject, WKNavigationDelegate, WKScriptMessageHandler {
+    final class BikeAnnotation: NSObject, MKAnnotation {
+        @objc dynamic var coordinate: CLLocationCoordinate2D
+        var pin: BikePin
+        var displayCount: Int
+        var selectedFlag: Bool
+        var bleFlag: Bool
 
-        weak var webView: WKWebView?
-        private var onSelectBike: (BikePin) -> Void
+        init(pin: BikePin) {
+            self.pin = pin
+            self.displayCount = max(1, pin.count)
+            self.selectedFlag = false
+            self.bleFlag = false
+            self.coordinate = CLLocationCoordinate2D(latitude: pin.lat, longitude: pin.lng)
+        }
+    }
+
+    final class DropAnnotation: NSObject, MKAnnotation {
+        @objc dynamic var coordinate: CLLocationCoordinate2D
+        var locked = true
+        var inParking = false
+
+        init(coordinate: CLLocationCoordinate2D) {
+            self.coordinate = coordinate
+        }
+    }
+
+    final class MeAnnotation: NSObject, MKAnnotation {
+        @objc dynamic var coordinate: CLLocationCoordinate2D
+
+        init(coordinate: CLLocationCoordinate2D) {
+            self.coordinate = coordinate
+        }
+    }
+
+    // MARK: - Coordinator
+
+    final class Coordinator: NSObject, MKMapViewDelegate, UIGestureRecognizerDelegate {
+
+        weak var mapView: MKMapView?
+
+        private var onSelectBike: (BikePin, Bool) -> Void
         private var onDropMoved: (GeoPoint) -> Void
         private var onMapCenter: (GeoPoint) -> Void
-        private var ready = false
-        private var pending: [String] = []
-        private var lastBikesKey = ""
-        private var lastFencesKey = ""
+        private var onMapMetrics: (Double, Double, Double) -> Void
+        private var onNoBikeAtCrosshair: () -> Void
+
+        private var bikeAnnotations: [String: BikeAnnotation] = [:]
+        private var dropAnnotation: DropAnnotation?
+        private var meAnnotation: MeAnnotation?
+        private var overlayTypes: [ObjectIdentifier: Int] = [:]
+
+        private var lastBikesSignature: Int?
+        private var lastFencesSignature: Int?
         private var lastDropKey: String?
         private var lastSatellite: Bool?
         private var lastFocusVersion: Int?
-        private var bikesVersion = 0
-        private var fencesVersion = 0
-        private var latestBikes: [BikePin] = []
+        private var lastCrosshairVersion: Int?
 
-        init(onSelectBike: @escaping (BikePin) -> Void,
+        private var didAutoCenter = false
+        private var regionReady = false
+        private var userMovedMap = false
+        private var lastAutoId = ""
+
+        init(onSelectBike: @escaping (BikePin, Bool) -> Void,
              onDropMoved: @escaping (GeoPoint) -> Void,
-             onMapCenter: @escaping (GeoPoint) -> Void) {
+             onMapCenter: @escaping (GeoPoint) -> Void,
+             onMapMetrics: @escaping (Double, Double, Double) -> Void,
+             onNoBikeAtCrosshair: @escaping () -> Void) {
             self.onSelectBike = onSelectBike
             self.onDropMoved = onDropMoved
             self.onMapCenter = onMapCenter
+            self.onMapMetrics = onMapMetrics
+            self.onNoBikeAtCrosshair = onNoBikeAtCrosshair
         }
 
-        func updateCallbacks(onSelectBike: @escaping (BikePin) -> Void,
+        func updateCallbacks(onSelectBike: @escaping (BikePin, Bool) -> Void,
                              onDropMoved: @escaping (GeoPoint) -> Void,
-                             onMapCenter: @escaping (GeoPoint) -> Void) {
+                             onMapCenter: @escaping (GeoPoint) -> Void,
+                             onMapMetrics: @escaping (Double, Double, Double) -> Void,
+                             onNoBikeAtCrosshair: @escaping () -> Void) {
             self.onSelectBike = onSelectBike
             self.onDropMoved = onDropMoved
             self.onMapCenter = onMapCenter
-        }
-
-        func webView(_ webView: WKWebView, didFinish navigation: WKNavigation!) {
-            ready = true
-            for script in pending { webView.evaluateJavaScript(script) }
-            pending.removeAll()
+            self.onMapMetrics = onMapMetrics
+            self.onNoBikeAtCrosshair = onNoBikeAtCrosshair
         }
 
         func apply(userPoint: GeoPoint?, bikes: [BikePin], fences: [Fence],
                    bleBikes: [String], selectedDistId: String?, dropPoint: GeoPoint?,
-                   dropLocked: Bool, satellite: Bool, focusPoint: GeoPoint?, focusVersion: Int) {
-            if let point = userPoint {
-                run("window.setMe && window.setMe(\(point.lat), \(point.lng))")
-            }
+                   dropLocked: Bool, satellite: Bool, focusPoint: GeoPoint?, focusVersion: Int,
+                   crosshairVersion: Int) {
+            guard let mapView else { return }
+
+            updateUser(userPoint)
 
             if satellite != lastSatellite {
                 lastSatellite = satellite
-                run("window.setSatellite && window.setSatellite(\(satellite))")
+                mapView.mapType = satellite ? .satellite : .standard
             }
+
+            updateFences(fences)
+            updateBikes(bikes, selectedDistId: selectedDistId, ble: Set(bleBikes))
+            updateDrop(dropPoint, locked: dropLocked, fences: fences)
 
             if focusVersion != lastFocusVersion {
                 lastFocusVersion = focusVersion
-                if let point = focusPoint {
-                    run("window.moveTo && window.moveTo(\(point.lat), \(point.lng))")
+                if let focusPoint {
+                    mapView.setCenter(CLLocationCoordinate2D(latitude: focusPoint.lat, longitude: focusPoint.lng),
+                                      animated: true)
                 }
             }
 
-            let fenceKey = fences.map { fence in
-                let points = fence.points.map { "\($0.lat),\($0.lng)" }.joined(separator: ";")
-                return "\(fence.id):\(fence.type):\(points)"
-            }.joined(separator: "|")
-            if fenceKey != lastFencesKey {
-                lastFencesKey = fenceKey
-                fencesVersion += 1
-                let payload: [String: Any] = [
-                    "data": [
-                        "uiData": [
-                            "fenceData": fences.map { fence in
-                                [
-                                    "fenceId": fence.id,
-                                    "fenceType": String(fence.type),
-                                    "geoJson": fence.points.map { "\($0.lng),\($0.lat)" }
-                                        .joined(separator: ";")
-                                ] as [String: Any]
-                            }
-                        ]
-                    ]
-                ]
-                push(jsonObject: payload, version: fencesVersion, key: "__qxFences",
-                     versionKey: "__qxFencesVer", call: "window.setFences")
-            }
-
-            let dropKey = (dropPoint.map { "\($0.lat),\($0.lng)" } ?? "nil") + ":\(dropLocked)"
-            if dropKey != lastDropKey {
-                lastDropKey = dropKey
-                if let point = dropPoint {
-                    run("window.setDrop && window.setDrop(\(point.lat), \(point.lng), \(dropLocked))")
-                } else {
-                    run("window.setDrop && window.setDrop(null, null, \(dropLocked))")
+            if crosshairVersion != lastCrosshairVersion {
+                lastCrosshairVersion = crosshairVersion
+                if crosshairVersion > 0 {
+                    pickCrosshair(mapView, userPicked: true, notifyEmpty: true)
                 }
             }
-
-            latestBikes = bikes
-            let bleSet = Set(bleBikes)
-            let bikeKey = bikes.map { bike in
-                let selected = selectedDistId.map { $0 == bike.distId } ?? false
-                return "\(bike.distId)|\(bike.bikeNo)|\(bike.lat)|\(bike.lng)|\(bike.battery)|\(bleSet.contains(bike.bikeNo))|\(selected)"
-            }.joined(separator: ",")
-            guard bikeKey != lastBikesKey else { return }
-            lastBikesKey = bikeKey
-            bikesVersion += 1
-            // 页面 setBikes 读的是美团原始结构：distY=lat、distX=lng、batteryInfo.batteryPowerPercentage
-            let payload: [String: Any] = [
-                "bike": bikes.map { bike in
-                    var item: [String: Any] = [
-                        "distId": bike.distId,
-                        "bikeNo": bike.bikeNo,
-                        "distX": bike.lng,
-                        "distY": bike.lat,
-                        "distance": bike.serverDistance,
-                        "ble": bleSet.contains(bike.bikeNo),
-                        "selected": selectedDistId.map { $0 == bike.distId } ?? false
-                    ]
-                    if bike.battery >= 0 {
-                        item["batteryInfo"] = ["batteryPowerPercentage": bike.battery]
-                    }
-                    return item
-                }
-            ]
-            push(jsonObject: payload, version: bikesVersion, key: "__qxBikes",
-                 versionKey: "__qxBikesVer", call: "window.setBikes")
         }
 
-        private func push(jsonObject: [String: Any], version: Int, key: String,
-                          versionKey: String, call: String) {
-            guard let data = try? JSONSerialization.data(withJSONObject: jsonObject),
-                  let json = String(data: data, encoding: .utf8) else { return }
-            let escaped = json
-                .replacingOccurrences(of: "\\", with: "\\\\")
-                .replacingOccurrences(of: "'", with: "\\'")
-                .replacingOccurrences(of: "\n", with: "\\n")
-            run("window.\(key)='\(escaped)'; window.\(versionKey)=\(version); \(call)(window.\(key));")
-        }
+        // MARK: 用户位置
 
-        private func run(_ script: String) {
-            guard let webView else { return }
-            if ready {
-                webView.evaluateJavaScript(script)
-            } else {
-                pending.append(script)
-            }
-        }
-
-        func userContentController(_ userContentController: WKUserContentController,
-                                   didReceive message: WKScriptMessage) {
-            guard let body = message.body as? [String: Any] else { return }
-            let type = body["type"] as? String ?? "bike"
-            if type == "center" || type == "drop" {
-                guard let lat = body["lat"] as? Double,
-                      let lng = body["lng"] as? Double else { return }
-                let point = GeoPoint(lat: lat, lng: lng)
-                if type == "drop" {
-                    onDropMoved(point)
-                } else {
-                    onMapCenter(point)
+        private func updateUser(_ point: GeoPoint?) {
+            guard let mapView else { return }
+            guard let point else {
+                if let meAnnotation {
+                    mapView.removeAnnotation(meAnnotation)
+                    self.meAnnotation = nil
                 }
                 return
             }
-            guard type == "bike", let distId = body["distId"] as? String, !distId.isEmpty else { return }
-            if let pin = latestBikes.first(where: { $0.distId == distId }) {
-                onSelectBike(pin)
+            let coordinate = CLLocationCoordinate2D(latitude: point.lat, longitude: point.lng)
+            if let meAnnotation {
+                if meAnnotation.coordinate.latitude != coordinate.latitude
+                    || meAnnotation.coordinate.longitude != coordinate.longitude {
+                    meAnnotation.coordinate = coordinate
+                }
             } else {
-                var pin = BikePin()
-                pin.distId = distId
-                pin.bikeNo = DistIdDecoder.decode(distId)
-                onSelectBike(pin)
+                let annotation = MeAnnotation(coordinate: coordinate)
+                meAnnotation = annotation
+                mapView.addAnnotation(annotation)
             }
+            guard !didAutoCenter, !userMovedMap else { return }
+            didAutoCenter = true
+            // 首次定位才自动居中；此后用户拖动地图不会被拉回。
+            regionReady = true
+            mapView.setRegion(MKCoordinateRegion(
+                center: coordinate,
+                span: MKCoordinateSpan(latitudeDelta: 0.012, longitudeDelta: 0.012)
+            ), animated: false)
+        }
+
+        // MARK: 车辆
+
+        private func updateBikes(_ bikes: [BikePin], selectedDistId: String?, ble: Set<String>) {
+            guard let mapView else { return }
+            var hasher = Hasher()
+            for bike in bikes {
+                hasher.combine(bike.distId)
+                hasher.combine(bike.bikeNo)
+                hasher.combine(bike.lat)
+                hasher.combine(bike.lng)
+                hasher.combine(bike.battery)
+                hasher.combine(bike.count)
+            }
+            hasher.combine(selectedDistId ?? "")
+            for bikeNo in ble { hasher.combine(bikeNo) }
+            let signature = hasher.finalize()
+            guard signature != lastBikesSignature else { return }
+            lastBikesSignature = signature
+
+            // 同一坐标上的聚合车只画一个气泡，避免图标互相叠住。
+            var wanted: [String: BikePin] = [:]
+            var clusterKeys = Set<String>()
+            for bike in bikes {
+                guard !bike.distId.isEmpty || !bike.bikeNo.isEmpty else { continue }
+                if max(1, bike.count) > 1 {
+                    let key = Self.coordinateKey(lat: bike.lat, lng: bike.lng)
+                    guard clusterKeys.insert(key).inserted else { continue }
+                    wanted["c:" + key] = bike
+                } else {
+                    wanted["b:" + (bike.distId.isEmpty ? Self.coordinateKey(lat: bike.lat, lng: bike.lng) : bike.distId)] = bike
+                }
+            }
+
+            var selectedKeys = Set<String>()
+            if let selectedDistId, let selected = bikes.first(where: { $0.distId == selectedDistId }) {
+                selectedKeys.insert(Self.coordinateKey(lat: selected.lat, lng: selected.lng))
+            }
+
+            for (key, annotation) in bikeAnnotations where wanted[key] == nil {
+                mapView.removeAnnotation(annotation)
+                bikeAnnotations.removeValue(forKey: key)
+            }
+
+            for (key, bike) in wanted {
+                let coordinate = CLLocationCoordinate2D(latitude: bike.lat, longitude: bike.lng)
+                let isCluster = max(1, bike.count) > 1
+                let selected = isCluster
+                    ? selectedKeys.contains(Self.coordinateKey(lat: bike.lat, lng: bike.lng))
+                    : bike.distId == (selectedDistId ?? "")
+                let flagged = !bike.bikeNo.isEmpty && ble.contains(bike.bikeNo)
+
+                if let annotation = bikeAnnotations[key] {
+                    if annotation.coordinate.latitude != coordinate.latitude
+                        || annotation.coordinate.longitude != coordinate.longitude {
+                        annotation.coordinate = coordinate
+                    }
+                    let changed = annotation.pin.battery != bike.battery
+                        || annotation.displayCount != max(1, bike.count)
+                        || annotation.selectedFlag != selected
+                        || annotation.bleFlag != flagged
+                        || annotation.pin.bikeNo != bike.bikeNo
+                    annotation.pin = bike
+                    annotation.displayCount = max(1, bike.count)
+                    annotation.selectedFlag = selected
+                    annotation.bleFlag = flagged
+                    if changed, let view = mapView.view(for: annotation) {
+                        view.image = MapArt.bike(pin: bike, selected: selected,
+                                                 count: annotation.displayCount, ble: flagged)
+                    }
+                } else {
+                    let annotation = BikeAnnotation(pin: bike)
+                    annotation.displayCount = max(1, bike.count)
+                    annotation.selectedFlag = selected
+                    annotation.bleFlag = flagged
+                    bikeAnnotations[key] = annotation
+                    mapView.addAnnotation(annotation)
+                }
+            }
+        }
+
+        // MARK: 围栏
+
+        private func updateFences(_ fences: [Fence]) {
+            guard let mapView else { return }
+            var hasher = Hasher()
+            for fence in fences {
+                hasher.combine(fence.id)
+                hasher.combine(fence.type)
+                hasher.combine(fence.points.count)
+                for point in fence.points {
+                    hasher.combine(point.lat)
+                    hasher.combine(point.lng)
+                }
+            }
+            let signature = hasher.finalize()
+            guard signature != lastFencesSignature else { return }
+            lastFencesSignature = signature
+
+            let old = mapView.overlays
+            mapView.removeOverlays(old)
+            overlayTypes.removeAll()
+
+            for fence in fences where fence.points.count >= 3 {
+                var coordinates = fence.points.map {
+                    CLLocationCoordinate2D(latitude: $0.lat, longitude: $0.lng)
+                }
+                var polygon = MKPolygon(coordinates: coordinates, count: coordinates.count)
+                if fence.type == 102 {
+                    // 与 Android 一致：P 点向外扩 15 米后绘制。
+                    coordinates = Self.expanded(fence.points, padding: GeoGeometry.parkingPadMeters)
+                    polygon = MKPolygon(coordinates: coordinates, count: coordinates.count)
+                }
+                overlayTypes[ObjectIdentifier(polygon)] = fence.type
+                mapView.addOverlay(polygon)
+            }
+        }
+
+        // MARK: 还车红点
+
+        private func updateDrop(_ point: GeoPoint?, locked: Bool, fences: [Fence]) {
+            guard let mapView else { return }
+            guard let point else {
+                if let dropAnnotation {
+                    mapView.removeAnnotation(dropAnnotation)
+                    self.dropAnnotation = nil
+                }
+                return
+            }
+            let coordinate = CLLocationCoordinate2D(latitude: point.lat, longitude: point.lng)
+            let inParking = GeoGeometry.isInParking(point, fences: fences)
+            let key = "\(point.lat),\(point.lng):\(locked):\(inParking)"
+            if let dropAnnotation {
+                dropAnnotation.coordinate = coordinate
+                dropAnnotation.locked = locked
+                dropAnnotation.inParking = inParking
+                if key != lastDropKey, let view = mapView.view(for: dropAnnotation) {
+                    view.image = MapArt.drop(locked: locked, inParking: inParking)
+                    view.isDraggable = !locked
+                }
+            } else {
+                let annotation = DropAnnotation(coordinate: coordinate)
+                annotation.locked = locked
+                annotation.inParking = inParking
+                dropAnnotation = annotation
+                mapView.addAnnotation(annotation)
+            }
+            lastDropKey = key
+        }
+
+        // MARK: 准星选车
+
+        private func pickCrosshair(_ mapView: MKMapView, userPicked: Bool, notifyEmpty: Bool) {
+            guard mapView.bounds.width > 0, mapView.bounds.height > 0 else { return }
+            let center = CGPoint(x: mapView.bounds.midX, y: mapView.bounds.midY)
+            var best: BikeAnnotation?
+            var bestDistance = CGFloat.greatestFiniteMagnitude
+            for (_, annotation) in bikeAnnotations where annotation.displayCount <= 1 {
+                let point = mapView.convert(annotation.coordinate, toPointTo: mapView)
+                let halfWidth: CGFloat = 17
+                let height: CGFloat = 52
+                let pad: CGFloat = 18
+                if center.x < point.x - halfWidth - pad || center.x > point.x + halfWidth + pad { continue }
+                if center.y < point.y - height - pad || center.y > point.y + pad { continue }
+                let visualCenter = CGPoint(x: point.x, y: point.y - height / 2)
+                let distance = hypot(visualCenter.x - center.x, visualCenter.y - center.y)
+                if distance < bestDistance {
+                    bestDistance = distance
+                    best = annotation
+                }
+            }
+            if let best {
+                if !userPicked, lastAutoId == best.pin.distId { return }
+                lastAutoId = best.pin.distId
+                onSelectBike(best.pin, userPicked)
+            } else {
+                lastAutoId = ""
+                if notifyEmpty { onNoBikeAtCrosshair() }
+            }
+        }
+
+        // MARK: MKMapViewDelegate
+
+        func mapView(_ mapView: MKMapView, viewFor annotation: MKAnnotation) -> MKAnnotationView? {
+            if let bike = annotation as? BikeAnnotation {
+                let identifier = "qx-bike"
+                let view = (mapView.dequeueReusableAnnotationView(withIdentifier: identifier) as? MKAnnotationView)
+                    ?? MKAnnotationView(annotation: annotation, reuseIdentifier: identifier)
+                view.annotation = annotation
+                view.canShowCallout = false
+                view.displayPriority = bike.selectedFlag ? .required : .defaultHigh
+                let image = MapArt.bike(pin: bike.pin, selected: bike.selectedFlag,
+                                        count: bike.displayCount, ble: bike.bleFlag)
+                view.image = image
+                view.centerOffset = CGPoint(x: 0, y: -image.size.height / 2)
+                return view
+            }
+            if let drop = annotation as? DropAnnotation {
+                let identifier = "qx-drop"
+                let view = (mapView.dequeueReusableAnnotationView(withIdentifier: identifier) as? MKAnnotationView)
+                    ?? MKAnnotationView(annotation: annotation, reuseIdentifier: identifier)
+                view.annotation = annotation
+                view.canShowCallout = false
+                view.displayPriority = .required
+                let image = MapArt.drop(locked: drop.locked, inParking: drop.inParking)
+                view.image = image
+                view.centerOffset = CGPoint(x: 0, y: -image.size.height / 2)
+                view.isDraggable = !drop.locked
+                return view
+            }
+            if annotation is MeAnnotation {
+                let identifier = "qx-me"
+                let view = (mapView.dequeueReusableAnnotationView(withIdentifier: identifier) as? MKAnnotationView)
+                    ?? MKAnnotationView(annotation: annotation, reuseIdentifier: identifier)
+                view.annotation = annotation
+                view.canShowCallout = false
+                view.displayPriority = .required
+                view.image = MapArt.me()
+                view.isUserInteractionEnabled = false
+                return view
+            }
+            return nil
+        }
+
+        func mapView(_ mapView: MKMapView, rendererFor overlay: MKOverlay) -> MKOverlayRenderer {
+            guard let polygon = overlay as? MKPolygon else {
+                return MKOverlayRenderer(overlay: overlay)
+            }
+            let renderer = MKPolygonRenderer(polygon: polygon)
+            switch overlayTypes[ObjectIdentifier(polygon)] ?? 0 {
+            case 102:
+                renderer.strokeColor = UIColor(red: 0x0A / 255, green: 0x84 / 255, blue: 1)
+                renderer.fillColor = UIColor(red: 0x0A / 255, green: 0x84 / 255, blue: 1, alpha: 0.14)
+                renderer.lineWidth = 2.5
+            case 103:
+                renderer.strokeColor = UIColor(red: 0xE5 / 255, green: 0x48 / 255, blue: 0x4D / 255)
+                renderer.fillColor = UIColor(red: 0xE5 / 255, green: 0x48 / 255, blue: 0x4D / 255, alpha: 0.33)
+                renderer.lineWidth = 3
+            default:
+                renderer.strokeColor = UIColor(red: 0x0A / 255, green: 0x84 / 255, blue: 1, alpha: 0.8)
+                renderer.fillColor = UIColor(red: 0x0A / 255, green: 0x84 / 255, blue: 1, alpha: 0.1)
+                renderer.lineWidth = 2
+            }
+            return renderer
+        }
+
+        func mapView(_ mapView: MKMapView, didSelect view: MKAnnotationView) {
+            guard let bike = view.annotation as? BikeAnnotation else { return }
+            mapView.deselectAnnotation(view.annotation, animated: false)
+            lastAutoId = bike.pin.distId
+            onSelectBike(bike.pin, true)
+        }
+
+        func mapView(_ mapView: MKMapView, annotationView view: MKAnnotationView,
+                     didChange newState: MKAnnotationView.DragState,
+                     fromOldState oldState: MKAnnotationView.DragState) {
+            guard newState == .ending, let drop = view.annotation as? DropAnnotation else { return }
+            onDropMoved(GeoPoint(lat: drop.coordinate.latitude, lng: drop.coordinate.longitude))
+        }
+
+        func mapView(_ mapView: MKMapView, regionDidChangeAnimated animated: Bool) {
+            // 首次定位前不回报 Apple 地图的默认中心；但用户自己拖过地图就要立刻回报。
+            guard regionReady || userMovedMap else { return }
+            let center = mapView.centerCoordinate
+            onMapCenter(GeoPoint(lat: center.latitude, lng: center.longitude))
+
+            let size = mapView.bounds.size
+            let span = mapView.region.span
+            // 与 AppModel 的像素换算保持一致：bounds 是 point，先换算成每像素米数。
+            let scale = max(1.0, Double(UIScreen.main.scale))
+            let metersPerPixel = span.latitudeDelta * 111_320.0
+                / Double(max(1, size.height)) / scale
+            let cosLat = max(0.01, cos(center.latitude * Double.pi / 180))
+            let zoom = metersPerPixel > 0
+                ? log2(156_543.03392 * cosLat / metersPerPixel)
+                : 16
+            onMapMetrics(zoom, Double(size.width), Double(size.height))
+
+            pickCrosshair(mapView, userPicked: false, notifyEmpty: false)
+        }
+
+        // MARK: 手势与工具
+
+        func attachGestures(to map: MKMapView) {
+            let pan = UIPanGestureRecognizer(target: self, action: #selector(handleMapGesture))
+            pan.cancelsTouchesInView = false
+            pan.delegate = self
+            map.addGestureRecognizer(pan)
+            let pinch = UIPinchGestureRecognizer(target: self, action: #selector(handleMapGesture))
+            pinch.cancelsTouchesInView = false
+            pinch.delegate = self
+            map.addGestureRecognizer(pinch)
+        }
+
+        @objc private func handleMapGesture() {
+            userMovedMap = true
+        }
+
+        func gestureRecognizer(_ gestureRecognizer: UIGestureRecognizer,
+                               shouldRecognizeSimultaneouslyWith otherGestureRecognizer: UIGestureRecognizer) -> Bool {
+            true
+        }
+
+        private static func coordinateKey(lat: Double, lng: Double) -> String {
+            String(format: "%.6f,%.6f", lat, lng)
+        }
+
+        /// 与网页版 expandFence 相同：按多边形中心向外推 15 米。
+        private static func expanded(_ points: [GeoPoint], padding: Double) -> [CLLocationCoordinate2D] {
+            guard !points.isEmpty else { return [] }
+            let centerLat = points.map(\.lat).reduce(0, +) / Double(points.count)
+            let centerLng = points.map(\.lng).reduce(0, +) / Double(points.count)
+            let metersPerLat = 111_320.0
+            let metersPerLng = 111_320.0 * max(0.01, cos(centerLat * Double.pi / 180))
+            return points.map { point in
+                let dy = (point.lat - centerLat) * metersPerLat
+                let dx = (point.lng - centerLng) * metersPerLng
+                let radius = hypot(dx, dy)
+                guard radius >= 0.5 else {
+                    return CLLocationCoordinate2D(latitude: point.lat, longitude: point.lng)
+                }
+                let scale = min(1.8, (radius + padding) / radius)
+                return CLLocationCoordinate2D(latitude: centerLat + dy * scale / metersPerLat,
+                                              longitude: centerLng + dx * scale / metersPerLng)
+            }
+        }
+    }
+}
+
+// MARK: - 图标绘制
+
+enum MapArt {
+
+    private static let textColor = UIColor(red: 0x1F / 255, green: 0x21 / 255, blue: 0x29 / 255)
+    private static let yellow = UIColor(red: 1, green: 0xD1 / 255, blue: 0)
+    private static let blue = UIColor(red: 0x4A / 255, green: 0x9E / 255, blue: 1)
+
+    static func bike(pin: BikePin, selected: Bool, count: Int, ble: Bool) -> UIImage {
+        if count > 1 { return cluster(count: count) }
+        let size = CGSize(width: 34, height: 52)
+        return UIGraphicsImageRenderer(size: size).image { context in
+            let cg = context.cgContext
+            let center = CGPoint(x: 17, y: 19)
+            cg.setFillColor(UIColor.black.withAlphaComponent(0.18).cgColor)
+            cg.fillEllipse(in: CGRect(x: center.x - 12, y: center.y - 9, width: 27, height: 27))
+            if selected {
+                cg.setFillColor(blue.withAlphaComponent(0.35).cgColor)
+                cg.fillEllipse(in: CGRect(x: center.x - 16, y: center.y - 16, width: 32, height: 32))
+            }
+            cg.setFillColor(yellow.cgColor)
+            cg.fillEllipse(in: CGRect(x: center.x - 14, y: center.y - 14, width: 28, height: 28))
+            cg.setStrokeColor((selected ? blue : UIColor.white).cgColor)
+            cg.setLineWidth(selected ? 3 : 2)
+            cg.strokeEllipse(in: CGRect(x: center.x - 14, y: center.y - 14, width: 28, height: 28))
+            ("🚲" as NSString).draw(in: CGRect(x: center.x - 9, y: center.y - 10, width: 18, height: 20),
+                                    withAttributes: [.font: UIFont.systemFont(ofSize: 15)])
+            if ble {
+                cg.setFillColor(blue.cgColor)
+                cg.fillEllipse(in: CGRect(x: center.x + 5, y: center.y - 18, width: 11, height: 11))
+                ("⚡" as NSString).draw(in: CGRect(x: center.x + 5.5, y: center.y - 18, width: 10, height: 11),
+                                        withAttributes: [.font: UIFont.systemFont(ofSize: 8)])
+            }
+            if pin.battery >= 0 {
+                let barRect = CGRect(x: 8, y: 36, width: 18, height: 6)
+                UIColor.white.setFill()
+                UIBezierPath(roundedRect: barRect, cornerRadius: 3).fill()
+                let level = CGFloat(max(0, min(100, pin.battery))) / 100
+                let color = pin.battery >= 60 ? UIColor(red: 0x12 / 255, green: 0xB7 / 255, blue: 0x6A / 255)
+                    : pin.battery >= 25 ? UIColor(red: 1, green: 0x8A / 255, blue: 0)
+                    : UIColor(red: 0xE5 / 255, green: 0x48 / 255, blue: 0x4D / 255)
+                color.setFill()
+                UIBezierPath(roundedRect: CGRect(x: 8, y: 36, width: max(1.5, 18 * level), height: 6),
+                             cornerRadius: 3).fill()
+            }
+            let suffix = pin.bikeNo.count >= 4 ? String(pin.bikeNo.suffix(4)) : ""
+            if !suffix.isEmpty {
+                let attributes: [NSAttributedString.Key: Any] = [
+                    .font: UIFont.systemFont(ofSize: 9, weight: .bold),
+                    .foregroundColor: textColor
+                ]
+                let text = suffix as NSString
+                let width = text.size(withAttributes: attributes).width
+                text.draw(at: CGPoint(x: (size.width - width) / 2, y: 42.5), withAttributes: attributes)
+            }
+        }
+    }
+
+    static func cluster(count: Int) -> UIImage {
+        let size = CGSize(width: 37, height: 37)
+        return UIGraphicsImageRenderer(size: size).image { context in
+            let cg = context.cgContext
+            cg.setFillColor(UIColor.black.withAlphaComponent(0.18).cgColor)
+            cg.fillEllipse(in: CGRect(x: 3, y: 4, width: 31, height: 31))
+            cg.setFillColor(yellow.cgColor)
+            cg.fillEllipse(in: CGRect(x: 2, y: 2, width: 31, height: 31))
+            cg.setStrokeColor(UIColor.white.cgColor)
+            cg.setLineWidth(2)
+            cg.strokeEllipse(in: CGRect(x: 2, y: 2, width: 31, height: 31))
+            let attributes: [NSAttributedString.Key: Any] = [
+                .font: UIFont.systemFont(ofSize: 14, weight: .bold),
+                .foregroundColor: textColor
+            ]
+            let text = "\(count)" as NSString
+            let textSize = text.size(withAttributes: attributes)
+            text.draw(at: CGPoint(x: (size.width - textSize.width) / 2,
+                                  y: (size.height - textSize.height) / 2),
+                      withAttributes: attributes)
+        }
+    }
+
+    static func me() -> UIImage {
+        let size = CGSize(width: 18, height: 18)
+        return UIGraphicsImageRenderer(size: size).image { context in
+            let cg = context.cgContext
+            cg.setFillColor(UIColor.white.cgColor)
+            cg.fillEllipse(in: CGRect(x: 0, y: 0, width: 18, height: 18))
+            cg.setFillColor(blue.cgColor)
+            cg.fillEllipse(in: CGRect(x: 2, y: 2, width: 14, height: 14))
+            cg.setFillColor(UIColor.white.cgColor)
+            cg.fillEllipse(in: CGRect(x: 6, y: 6, width: 6, height: 6))
+        }
+    }
+
+    static func drop(locked: Bool, inParking: Bool) -> UIImage {
+        let size = CGSize(width: 26, height: 34)
+        let color = inParking
+            ? UIColor(red: 0x12 / 255, green: 0xB7 / 255, blue: 0x6A / 255)
+            : UIColor(red: 0xF2 / 255, green: 0x71 / 255, blue: 0x1C / 255)
+        return UIGraphicsImageRenderer(size: size).image { context in
+            let cg = context.cgContext
+            let tail = UIBezierPath()
+            tail.move(to: CGPoint(x: 13, y: 33))
+            tail.addLine(to: CGPoint(x: 7, y: 22))
+            tail.addLine(to: CGPoint(x: 19, y: 22))
+            tail.close()
+            color.setFill()
+            tail.fill()
+            cg.setFillColor(UIColor.black.withAlphaComponent(0.18).cgColor)
+            cg.fillEllipse(in: CGRect(x: 2, y: 2, width: 24, height: 24))
+            color.setFill()
+            cg.fillEllipse(in: CGRect(x: 1, y: 1, width: 24, height: 24))
+            cg.setStrokeColor(UIColor.white.cgColor)
+            cg.setLineWidth(2)
+            cg.strokeEllipse(in: CGRect(x: 1, y: 1, width: 24, height: 24))
+            let symbol = inParking ? "✓" : (locked ? "锁" : "!")
+            let attributes: [NSAttributedString.Key: Any] = [
+                .font: UIFont.systemFont(ofSize: inParking ? 14 : (locked ? 10 : 15), weight: .bold),
+                .foregroundColor: UIColor.white
+            ]
+            let text = symbol as NSString
+            let textSize = text.size(withAttributes: attributes)
+            text.draw(at: CGPoint(x: (26 - textSize.width) / 2, y: (24 - textSize.height) / 2 + 1),
+                      withAttributes: attributes)
         }
     }
 }

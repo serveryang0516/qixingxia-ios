@@ -25,6 +25,24 @@ targets:
       # 地图页面按目录整体打包，保证运行时能按 map/index.html 取到
       - path: iOS/Resources/map
         type: folder
+      - path: iOS/Resources/appfp.txt
+      # 高德地图资源包（MAMapKit 依赖）
+      - path: iOS/Vendor/AMap/AMap.bundle
+        buildPhase: resources
+    dependencies:
+      - framework: iOS/Vendor/AMap/MAMapKit.framework
+        embed: false
+      - framework: iOS/Vendor/AMap/AMapFoundationKit.framework
+        embed: false
+      - sdk: OpenGLES.framework
+      - sdk: GLKit.framework
+      - sdk: CoreTelephony.framework
+      - sdk: SystemConfiguration.framework
+      - sdk: QuartzCore.framework
+      - sdk: Security.framework
+      - sdk: CoreText.framework
+      - sdk: CoreLocation.framework
+      - sdk: CoreGraphics.framework
     settings:
       base:
         PRODUCT_BUNDLE_IDENTIFIER: com.meituan.biketool
@@ -33,6 +51,10 @@ targets:
         TARGETED_DEVICE_FAMILY: "1"
         GENERATE_INFOPLIST_FILE: NO
         ENABLE_BITCODE: NO
+        OTHER_LDFLAGS: "$(inherited) -ObjC -lz -lc++"
+        FRAMEWORK_SEARCH_PATHS: "$(inherited) $(SRCROOT)/iOS/Vendor/AMap"
+        # 高德 10.x 的静态库没有 arm64 模拟器切片，模拟器走 x86_64
+        "EXCLUDED_ARCHS[sdk=iphonesimulator*]": arm64
         # 手写 Info.plist 里的本地化与权限文案需要随包，禁止自动合并生成的键
         SWIFT_EMIT_LOC_STRINGS: NO
 

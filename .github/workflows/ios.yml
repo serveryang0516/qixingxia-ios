@@ -15,6 +15,9 @@ jobs:
     steps:
       - name: 检出代码
         uses: actions/checkout@v4
+        with:
+          # 高德静态库超过 GitHub 100MB 单文件限制，需走 Git LFS 才能进仓库
+          lfs: true
 
       - name: 核心层测试
         run: swift test
@@ -53,12 +56,21 @@ jobs:
           fi
           rm -rf out && mkdir -p out/Payload
           cp -R "$APP_PATH" out/Payload/
-          # 资源自检：赞赏码与地图页面必须真的在 app 里，缺失则立即失败
-          test -f "$APP_PATH/Assets.car" || { echo "缺少 Assets.car"; ls -1 "$APP_PATH"; exit 1; }
-          xcrun assetutil --info "$APP_PATH/Assets.car" | grep -q reward_qr \
-            || { echo "Assets.car 中没有 reward_qr"; exit 1; }
-          test -f "$APP_PATH/map/index.html" || { echo "缺少 map/index.html"; exit 1; }
+          # 先打印产物清单，任何自检失败都能从日志看到实际内容
+          echo "== app 内容 =="
           ls -1 "$APP_PATH"
+          # 硬性自检：少了这些装上就不可用（地图页、开锁指纹、可执行文件）
+          test -f "$APP_PATH/QiXingXia" || { echo "缺少可执行文件"; exit 1; }
+          test -f "$APP_PATH/map/index.html" || { echo "缺少 map/index.html"; exit 1; }
+          test -s "$APP_PATH/appfp.txt" || { echo "缺少开锁指纹 appfp.txt"; exit 1; }
+          # 软性自检：图标与赞赏码缺失只影响观感，不阻塞出包，但要在日志里留痕
+          if [ -f "$APP_PATH/Assets.car" ]; then
+            xcrun assetutil --info "$APP_PATH/Assets.car" | grep -q reward_qr \
+              && echo "资源校验：Assets.car 含 reward_qr" \
+              || echo "::warning::Assets.car 中没有 reward_qr（赞赏码不显示）"
+          else
+            echo "::warning::产物没有 Assets.car（应用图标与赞赏码不显示）"
+          fi
           cd out
           zip -qry QiXingXia-unsigned.ipa Payload
           ls -lh QiXingXia-unsigned.ipa

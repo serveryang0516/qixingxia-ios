@@ -1,0 +1,558 @@
+import SwiftUI
+import UIKit
+
+/// 地图入口：安装高德 iOS SDK（CocoaPods `AMap3DMap`）时使用高德原生地图，
+/// 未安装 SDK 时回退到系统 MapKit（中国大陆底图同样由高德提供）。
+struct AppMapView: View {
+
+    var userPoint: GeoPoint?
+    var bikes: [BikePin]
+    var fences: [Fence]
+    var bleBikes: [String]
+    var selectedDistId: String?
+    var dropPoint: GeoPoint?
+    var dropLocked: Bool
+    var satellite: Bool
+    var focusPoint: GeoPoint?
+    var focusVersion: Int
+    var crosshairVersion: Int
+    var onSelectBike: (BikePin, Bool) -> Void
+    var onDropMoved: (GeoPoint) -> Void
+    var onMapCenter: (GeoPoint) -> Void
+    var onMapMetrics: (Double, Double, Double) -> Void
+    var onNoBikeAtCrosshair: () -> Void
+
+    var body: some View {
+        #if canImport(MAMapKit)
+        AMapBikeMapView(
+            userPoint: userPoint,
+            bikes: bikes,
+            fences: fences,
+            bleBikes: bleBikes,
+            selectedDistId: selectedDistId,
+            dropPoint: dropPoint,
+            dropLocked: dropLocked,
+            satellite: satellite,
+            focusPoint: focusPoint,
+            focusVersion: focusVersion,
+            crosshairVersion: crosshairVersion,
+            onSelectBike: onSelectBike,
+            onDropMoved: onDropMoved,
+            onMapCenter: onMapCenter,
+            onMapMetrics: onMapMetrics,
+            onNoBikeAtCrosshair: onNoBikeAtCrosshair
+        )
+        #else
+        BikeMapView(
+            userPoint: userPoint,
+            bikes: bikes,
+            fences: fences,
+            bleBikes: bleBikes,
+            selectedDistId: selectedDistId,
+            dropPoint: dropPoint,
+            dropLocked: dropLocked,
+            satellite: satellite,
+            focusPoint: focusPoint,
+            focusVersion: focusVersion,
+            crosshairVersion: crosshairVersion,
+            onSelectBike: onSelectBike,
+            onDropMoved: onDropMoved,
+            onMapCenter: onMapCenter,
+            onMapMetrics: onMapMetrics,
+            onNoBikeAtCrosshair: onNoBikeAtCrosshair
+        )
+        #endif
+    }
+}
+
+#if canImport(MAMapKit)
+import MAMapKit
+import AMapFoundationKit
+
+/// 高德 SDK 的 Key 配置；从 Info.plist 读取，避免把 Key 写死在代码里。
+enum AMapBridge {
+    private static var configured = false
+
+    static func configureIfNeeded() {
+        guard !configured else { return }
+        configured = true
+        if let key = Bundle.main.object(forInfoDictionaryKey: "AMapApiKey") as? String,
+           !key.isEmpty {
+            AMapServices.shared().apiKey = key
+            AMapServices.shared().enableHTTPS = true
+        }
+        // 高德 8.x 起要求在任何 MAMapView 实例化之前声明「已展示含高德隐私协议的弹窗」且用户已同意，
+        // 否则地图只会显示合规提示、不加载任何瓦片。
+        MAMapView.updatePrivacyShow(.didShow, privacyInfo: .didContain)
+        MAMapView.updatePrivacyAgree(.didAgree)
+    }
+}
+
+/// 与 Android MapHelper 一致的高德原生地图实现。
+struct AMapBikeMapView: UIViewRepresentable {
+
+    var userPoint: GeoPoint?
+    var bikes: [BikePin]
+    var fences: [Fence]
+    var bleBikes: [String]
+    var selectedDistId: String?
+    var dropPoint: GeoPoint?
+    var dropLocked: Bool
+    var satellite: Bool
+    var focusPoint: GeoPoint?
+    var focusVersion: Int
+    var crosshairVersion: Int
+    var onSelectBike: (BikePin, Bool) -> Void
+    var onDropMoved: (GeoPoint) -> Void
+    var onMapCenter: (GeoPoint) -> Void
+    var onMapMetrics: (Double, Double, Double) -> Void
+    var onNoBikeAtCrosshair: () -> Void
+
+    func makeUIView(context: Context) -> MAMapView {
+        AMapBridge.configureIfNeeded()
+        let map = MAMapView(frame: .zero)
+        map.delegate = context.coordinator
+        map.mapType = .standard
+        map.showsUserLocation = false
+        map.showsCompass = false
+        map.showsScale = false
+        map.isRotateEnabled = false
+        map.setRegion(Self.initialRegion, animated: false)
+        context.coordinator.mapView = map
+        context.coordinator.attachGestures(to: map)
+        return map
+    }
+
+    func updateUIView(_ mapView: MAMapView, context: Context) {
+        context.coordinator.updateCallbacks(
+            onSelectBike: onSelectBike, onDropMoved: onDropMoved, onMapCenter: onMapCenter,
+            onMapMetrics: onMapMetrics, onNoBikeAtCrosshair: onNoBikeAtCrosshair)
+        context.coordinator.apply(userPoint: userPoint, bikes: bikes, fences: fences,
+                                  bleBikes: bleBikes, selectedDistId: selectedDistId,
+                                  dropPoint: dropPoint, dropLocked: dropLocked,
+                                  satellite: satellite, focusPoint: focusPoint,
+                                  focusVersion: focusVersion, crosshairVersion: crosshairVersion)
+    }
+
+    func makeCoordinator() -> Coordinator {
+        Coordinator(onSelectBike: onSelectBike, onDropMoved: onDropMoved, onMapCenter: onMapCenter,
+                    onMapMetrics: onMapMetrics, onNoBikeAtCrosshair: onNoBikeAtCrosshair)
+    }
+
+    static var initialRegion: MACoordinateRegion {
+        MACoordinateRegion(
+            center: CLLocationCoordinate2D(latitude: 39.5072782, longitude: 121.3251621),
+            span: MACoordinateSpan(latitudeDelta: 0.012, longitudeDelta: 0.012))
+    }
+
+    // MARK: - Coordinator
+
+    final class Coordinator: NSObject, MAMapViewDelegate, UIGestureRecognizerDelegate {
+
+        weak var mapView: MAMapView?
+
+        private var onSelectBike: (BikePin, Bool) -> Void
+        private var onDropMoved: (GeoPoint) -> Void
+        private var onMapCenter: (GeoPoint) -> Void
+        private var onMapMetrics: (Double, Double, Double) -> Void
+        private var onNoBikeAtCrosshair: () -> Void
+
+        private var bikeAnnotations: [String: MAPointAnnotation] = [:]
+        private var bikeModels: [ObjectIdentifier: (pin: BikePin, count: Int, selected: Bool, ble: Bool)] = [:]
+        private var dropAnnotation: MAPointAnnotation?
+        private var meAnnotation: MAPointAnnotation?
+        private var overlayTypes: [ObjectIdentifier: Int] = [:]
+        private var dropLocked = true
+        private var dropInParking = false
+
+        private var lastBikesSignature: Int?
+        private var lastFencesSignature: Int?
+        private var lastDropKey: String?
+        private var lastSatellite: Bool?
+        private var lastFocusVersion: Int?
+        private var lastCrosshairVersion: Int?
+
+        private var didAutoCenter = false
+        private var regionReady = false
+        private var userMovedMap = false
+        private var lastAutoId = ""
+
+        init(onSelectBike: @escaping (BikePin, Bool) -> Void,
+             onDropMoved: @escaping (GeoPoint) -> Void,
+             onMapCenter: @escaping (GeoPoint) -> Void,
+             onMapMetrics: @escaping (Double, Double, Double) -> Void,
+             onNoBikeAtCrosshair: @escaping () -> Void) {
+            self.onSelectBike = onSelectBike
+            self.onDropMoved = onDropMoved
+            self.onMapCenter = onMapCenter
+            self.onMapMetrics = onMapMetrics
+            self.onNoBikeAtCrosshair = onNoBikeAtCrosshair
+        }
+
+        func updateCallbacks(onSelectBike: @escaping (BikePin, Bool) -> Void,
+                             onDropMoved: @escaping (GeoPoint) -> Void,
+                             onMapCenter: @escaping (GeoPoint) -> Void,
+                             onMapMetrics: @escaping (Double, Double, Double) -> Void,
+                             onNoBikeAtCrosshair: @escaping () -> Void) {
+            self.onSelectBike = onSelectBike
+            self.onDropMoved = onDropMoved
+            self.onMapCenter = onMapCenter
+            self.onMapMetrics = onMapMetrics
+            self.onNoBikeAtCrosshair = onNoBikeAtCrosshair
+        }
+
+        func apply(userPoint: GeoPoint?, bikes: [BikePin], fences: [Fence],
+                   bleBikes: [String], selectedDistId: String?, dropPoint: GeoPoint?,
+                   dropLocked: Bool, satellite: Bool, focusPoint: GeoPoint?, focusVersion: Int,
+                   crosshairVersion: Int) {
+            guard let mapView else { return }
+
+            updateUser(userPoint)
+
+            if satellite != lastSatellite {
+                lastSatellite = satellite
+                mapView.mapType = satellite ? .satellite : .standard
+            }
+
+            updateFences(fences)
+            updateBikes(bikes, selectedDistId: selectedDistId, ble: Set(bleBikes))
+            updateDrop(dropPoint, locked: dropLocked, fences: fences)
+
+            if focusVersion != lastFocusVersion {
+                lastFocusVersion = focusVersion
+                if let focusPoint {
+                    mapView.setCenterCoordinate(
+                        CLLocationCoordinate2D(latitude: focusPoint.lat, longitude: focusPoint.lng),
+                        animated: true)
+                }
+            }
+
+            if crosshairVersion != lastCrosshairVersion {
+                lastCrosshairVersion = crosshairVersion
+                if crosshairVersion > 0 {
+                    pickCrosshair(mapView, userPicked: true, notifyEmpty: true)
+                }
+            }
+        }
+
+        private func updateUser(_ point: GeoPoint?) {
+            guard let mapView else { return }
+            guard let point else {
+                if let meAnnotation {
+                    mapView.removeAnnotation(meAnnotation)
+                    self.meAnnotation = nil
+                }
+                return
+            }
+            let coordinate = CLLocationCoordinate2D(latitude: point.lat, longitude: point.lng)
+            if let meAnnotation {
+                meAnnotation.coordinate = coordinate
+            } else {
+                let annotation = MAPointAnnotation()
+                annotation.coordinate = coordinate
+                meAnnotation = annotation
+                mapView.addAnnotation(annotation)
+            }
+            guard !didAutoCenter, !userMovedMap else { return }
+            didAutoCenter = true
+            regionReady = true
+            mapView.setRegion(MACoordinateRegion(
+                center: coordinate,
+                span: MACoordinateSpan(latitudeDelta: 0.012, longitudeDelta: 0.012)
+            ), animated: false)
+        }
+
+        private func updateBikes(_ bikes: [BikePin], selectedDistId: String?, ble: Set<String>) {
+            guard let mapView else { return }
+            var hasher = Hasher()
+            for bike in bikes {
+                hasher.combine(bike.distId)
+                hasher.combine(bike.bikeNo)
+                hasher.combine(bike.lat)
+                hasher.combine(bike.lng)
+                hasher.combine(bike.battery)
+                hasher.combine(bike.count)
+            }
+            hasher.combine(selectedDistId ?? "")
+            for bikeNo in ble { hasher.combine(bikeNo) }
+            let signature = hasher.finalize()
+            guard signature != lastBikesSignature else { return }
+            lastBikesSignature = signature
+
+            var wanted: [String: BikePin] = [:]
+            var clusterKeys = Set<String>()
+            for bike in bikes {
+                guard !bike.distId.isEmpty || !bike.bikeNo.isEmpty else { continue }
+                if max(1, bike.count) > 1 {
+                    let key = Self.coordinateKey(lat: bike.lat, lng: bike.lng)
+                    guard clusterKeys.insert(key).inserted else { continue }
+                    wanted["c:" + key] = bike
+                } else {
+                    wanted["b:" + (bike.distId.isEmpty ? Self.coordinateKey(lat: bike.lat, lng: bike.lng) : bike.distId)] = bike
+                }
+            }
+
+            var selectedKeys = Set<String>()
+            if let selectedDistId, let selected = bikes.first(where: { $0.distId == selectedDistId }) {
+                selectedKeys.insert(Self.coordinateKey(lat: selected.lat, lng: selected.lng))
+            }
+
+            for (key, annotation) in bikeAnnotations where wanted[key] == nil {
+                mapView.removeAnnotation(annotation)
+                bikeAnnotations.removeValue(forKey: key)
+                bikeModels.removeValue(forKey: ObjectIdentifier(annotation))
+            }
+
+            for (key, bike) in wanted {
+                let coordinate = CLLocationCoordinate2D(latitude: bike.lat, longitude: bike.lng)
+                let isCluster = max(1, bike.count) > 1
+                let selected = isCluster
+                    ? selectedKeys.contains(Self.coordinateKey(lat: bike.lat, lng: bike.lng))
+                    : bike.distId == (selectedDistId ?? "")
+                let flagged = !bike.bikeNo.isEmpty && ble.contains(bike.bikeNo)
+                if let annotation = bikeAnnotations[key] {
+                    annotation.coordinate = coordinate
+                    bikeModels[ObjectIdentifier(annotation)] = (bike, max(1, bike.count), selected, flagged)
+                    if let view = mapView.view(for: annotation) {
+                        view.image = MapArt.bike(pin: bike, selected: selected,
+                                                 count: max(1, bike.count), ble: flagged)
+                    }
+                } else {
+                    let annotation = MAPointAnnotation()
+                    annotation.coordinate = coordinate
+                    bikeAnnotations[key] = annotation
+                    bikeModels[ObjectIdentifier(annotation)] = (bike, max(1, bike.count), selected, flagged)
+                    mapView.addAnnotation(annotation)
+                }
+            }
+        }
+
+        private func updateFences(_ fences: [Fence]) {
+            guard let mapView else { return }
+            var hasher = Hasher()
+            for fence in fences {
+                hasher.combine(fence.id)
+                hasher.combine(fence.type)
+                hasher.combine(fence.points.count)
+                for point in fence.points {
+                    hasher.combine(point.lat)
+                    hasher.combine(point.lng)
+                }
+            }
+            let signature = hasher.finalize()
+            guard signature != lastFencesSignature else { return }
+            lastFencesSignature = signature
+
+            if let overlays = mapView.overlays, !overlays.isEmpty {
+                mapView.removeOverlays(overlays)
+            }
+            overlayTypes.removeAll()
+
+            for fence in fences where fence.points.count >= 3 {
+                var points = fence.type == 102
+                    ? Self.expanded(fence.points, padding: GeoGeometry.parkingPadMeters)
+                    : fence.points.map { CLLocationCoordinate2D(latitude: $0.lat, longitude: $0.lng) }
+                let polygon = MAPolygon(coordinates: &points, count: UInt(points.count))
+                overlayTypes[ObjectIdentifier(polygon)] = fence.type
+                mapView.addOverlay(polygon)
+            }
+        }
+
+        private func updateDrop(_ point: GeoPoint?, locked: Bool, fences: [Fence]) {
+            guard let mapView else { return }
+            guard let point else {
+                if let dropAnnotation {
+                    mapView.removeAnnotation(dropAnnotation)
+                    self.dropAnnotation = nil
+                }
+                return
+            }
+            let coordinate = CLLocationCoordinate2D(latitude: point.lat, longitude: point.lng)
+            let inParking = GeoGeometry.isInParking(point, fences: fences)
+            dropLocked = locked
+            dropInParking = inParking
+            let key = "\(point.lat),\(point.lng):\(locked):\(inParking)"
+            if let dropAnnotation {
+                dropAnnotation.coordinate = coordinate
+                if key != lastDropKey, let view = mapView.view(for: dropAnnotation) {
+                    view.image = MapArt.drop(locked: locked, inParking: inParking)
+                    view.isDraggable = !locked
+                }
+            } else {
+                let annotation = MAPointAnnotation()
+                annotation.coordinate = coordinate
+                dropAnnotation = annotation
+                mapView.addAnnotation(annotation)
+            }
+            lastDropKey = key
+        }
+
+        private func pickCrosshair(_ mapView: MAMapView, userPicked: Bool, notifyEmpty: Bool) {
+            guard mapView.bounds.width > 0, mapView.bounds.height > 0 else { return }
+            let center = CGPoint(x: mapView.bounds.midX, y: mapView.bounds.midY)
+            var best: (key: String, pin: BikePin)?
+            var bestDistance = CGFloat.greatestFiniteMagnitude
+            for (key, annotation) in bikeAnnotations {
+                guard let model = bikeModels[ObjectIdentifier(annotation)], model.count <= 1 else { continue }
+                let point = mapView.convert(annotation.coordinate, toPointTo: mapView)
+                let halfWidth: CGFloat = 17
+                let height: CGFloat = 52
+                let pad: CGFloat = 18
+                if center.x < point.x - halfWidth - pad || center.x > point.x + halfWidth + pad { continue }
+                if center.y < point.y - height - pad || center.y > point.y + pad { continue }
+                let visualCenter = CGPoint(x: point.x, y: point.y - height / 2)
+                let distance = hypot(visualCenter.x - center.x, visualCenter.y - center.y)
+                if distance < bestDistance {
+                    bestDistance = distance
+                    best = (key, model.pin)
+                }
+            }
+            if let best {
+                if !userPicked, lastAutoId == best.pin.distId { return }
+                lastAutoId = best.pin.distId
+                onSelectBike(best.pin, userPicked)
+            } else {
+                lastAutoId = ""
+                if notifyEmpty { onNoBikeAtCrosshair() }
+            }
+        }
+
+        // MARK: MAMapViewDelegate
+
+        func mapView(_ mapView: MAMapView!, viewFor annotation: MAAnnotation!) -> MAAnnotationView! {
+            let identifier: String
+            if let drop = dropAnnotation, annotation === drop {
+                identifier = "qx-drop"
+            } else if let me = meAnnotation, annotation === me {
+                identifier = "qx-me"
+            } else {
+                identifier = "qx-bike"
+            }
+            let view = (mapView.dequeueReusableAnnotationView(withIdentifier: identifier) as? MAAnnotationView)
+                ?? MAAnnotationView(annotation: annotation, reuseIdentifier: identifier)
+            view.annotation = annotation
+            view.canShowCallout = false
+
+            if identifier == "qx-me" {
+                view.image = MapArt.me()
+                view.centerOffset = .zero
+            } else if identifier == "qx-drop" {
+                let image = MapArt.drop(locked: dropLocked, inParking: dropInParking)
+                view.image = image
+                view.centerOffset = CGPoint(x: 0, y: -image.size.height / 2)
+                view.isDraggable = !dropLocked
+            } else if let model = bikeModels[ObjectIdentifier(annotation)] {
+                let image = MapArt.bike(pin: model.pin, selected: model.selected,
+                                        count: model.count, ble: model.ble)
+                view.image = image
+                view.centerOffset = CGPoint(x: 0, y: -image.size.height / 2)
+            }
+            return view
+        }
+
+        func mapView(_ mapView: MAMapView!, rendererFor overlay: MAOverlay!) -> MAOverlayRenderer! {
+            guard let polygon = overlay as? MAPolygon else {
+                return MAOverlayRenderer(overlay: overlay)
+            }
+            let renderer = MAPolygonRenderer(polygon: polygon)
+            switch overlayTypes[ObjectIdentifier(polygon)] ?? 0 {
+            case 102:
+                renderer.strokeColor = UIColor(red: 0x0A / 255, green: 0x84 / 255, blue: 1)
+                renderer.fillColor = UIColor(red: 0x0A / 255, green: 0x84 / 255, blue: 1, alpha: 0.14)
+                renderer.lineWidth = 2.5
+            case 103:
+                renderer.strokeColor = UIColor(red: 0xE5 / 255, green: 0x48 / 255, blue: 0x4D / 255)
+                renderer.fillColor = UIColor(red: 0xE5 / 255, green: 0x48 / 255, blue: 0x4D / 255, alpha: 0.33)
+                renderer.lineWidth = 3
+            default:
+                renderer.strokeColor = UIColor(red: 0x0A / 255, green: 0x84 / 255, blue: 1, alpha: 0.8)
+                renderer.fillColor = UIColor(red: 0x0A / 255, green: 0x84 / 255, blue: 1, alpha: 0.1)
+                renderer.lineWidth = 2
+            }
+            return renderer
+        }
+
+        func mapView(_ mapView: MAMapView!, didSelect view: MAAnnotationView!) {
+            guard let annotation = view.annotation,
+                  let model = bikeModels[ObjectIdentifier(annotation)] else { return }
+            lastAutoId = model.pin.distId
+            onSelectBike(model.pin, true)
+        }
+
+        func mapView(_ mapView: MAMapView!, annotationView view: MAAnnotationView!,
+                     didChangeDragState newState: MAAnnotationViewDragState,
+                     fromOldState oldState: MAAnnotationViewDragState) {
+            guard newState == .ending,
+                  let drop = dropAnnotation,
+                  view.annotation === drop else { return }
+            onDropMoved(GeoPoint(lat: drop.coordinate.latitude, lng: drop.coordinate.longitude))
+        }
+
+        func mapView(_ mapView: MAMapView!, regionDidChangeAnimated animated: Bool) {
+            guard regionReady || userMovedMap else { return }
+            let center = mapView.centerCoordinate
+            onMapCenter(GeoPoint(lat: center.latitude, lng: center.longitude))
+
+            let size = mapView.bounds.size
+            let span = mapView.region.span
+            // 上报给采样器的 zoom 必须和 AppModel 的“像素”换算一致：
+            // bounds 是 point，先除以屏幕 scale 得到每像素米数，否则采样网格会比屏幕大 3 倍。
+            let scale = max(1.0, Double(UIScreen.main.scale))
+            let metersPerPixel = span.latitudeDelta * 111_320.0
+                / Double(max(1, size.height)) / scale
+            let cosLat = max(0.01, cos(center.latitude * Double.pi / 180))
+            let zoom = metersPerPixel > 0
+                ? log2(156_543.03392 * cosLat / metersPerPixel)
+                : 16
+            onMapMetrics(zoom, Double(size.width), Double(size.height))
+
+            pickCrosshair(mapView, userPicked: false, notifyEmpty: false)
+        }
+
+        // MARK: 手势与工具
+
+        func attachGestures(to map: MAMapView) {
+            let pan = UIPanGestureRecognizer(target: self, action: #selector(handleMapGesture))
+            pan.cancelsTouchesInView = false
+            pan.delegate = self
+            map.addGestureRecognizer(pan)
+            let pinch = UIPinchGestureRecognizer(target: self, action: #selector(handleMapGesture))
+            pinch.cancelsTouchesInView = false
+            pinch.delegate = self
+            map.addGestureRecognizer(pinch)
+        }
+
+        @objc private func handleMapGesture() {
+            userMovedMap = true
+        }
+
+        func gestureRecognizer(_ gestureRecognizer: UIGestureRecognizer,
+                               shouldRecognizeSimultaneouslyWith otherGestureRecognizer: UIGestureRecognizer) -> Bool {
+            true
+        }
+
+        private static func coordinateKey(lat: Double, lng: Double) -> String {
+            String(format: "%.6f,%.6f", lat, lng)
+        }
+
+        private static func expanded(_ points: [GeoPoint], padding: Double) -> [CLLocationCoordinate2D] {
+            guard !points.isEmpty else { return [] }
+            let centerLat = points.map(\.lat).reduce(0, +) / Double(points.count)
+            let centerLng = points.map(\.lng).reduce(0, +) / Double(points.count)
+            let metersPerLat = 111_320.0
+            let metersPerLng = 111_320.0 * max(0.01, cos(centerLat * Double.pi / 180))
+            return points.map { point in
+                let dy = (point.lat - centerLat) * metersPerLat
+                let dx = (point.lng - centerLng) * metersPerLng
+                let radius = hypot(dx, dy)
+                guard radius >= 0.5 else {
+                    return CLLocationCoordinate2D(latitude: point.lat, longitude: point.lng)
+                }
+                let scale = min(1.8, (radius + padding) / radius)
+                return CLLocationCoordinate2D(latitude: centerLat + dy * scale / metersPerLat,
+                                              longitude: centerLng + dx * scale / metersPerLng)
+            }
+        }
+    }
+}
+#endif

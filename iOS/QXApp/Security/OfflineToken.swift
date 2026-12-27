@@ -28,11 +28,13 @@ enum OfflineToken {
         let signature = String(raw[raw.index(after: dot)...])
         guard !body.isEmpty, !signature.isEmpty else { return nil }
 
+        // 服务端与 Android 端一致：签名对象是 Base64URL 编码后的 body 字符串本身，
+        // 不是解码后的 JSON，否则每次离线校验都会验签失败。
         guard let publicKey = key(),
               let signatureData = decodeURL(signature),
               let signatureValue = try? P256.Signing.ECDSASignature(derRepresentation: signatureData),
-              let bodyData = decodeURL(body),
-              (try? publicKey.isValidSignature(signatureValue, for: bodyData)) == true else {
+              (try? publicKey.isValidSignature(signatureValue, for: Data(body.utf8))) == true,
+              let bodyData = decodeURL(body) else {
             return nil
         }
         guard let payload = try? JSONSerialization.jsonObject(with: bodyData) as? [String: Any] else {

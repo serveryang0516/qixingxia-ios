@@ -23,9 +23,11 @@ public enum DistIdDecoder {
         guard chars.count == 11, chars[0] == "8" else { return "" }
         var out = "8"
         for i in 1..<8 {
-            guard let mapped = table[chars[i]] else { return "" }
+            guard let mapped = table[chars[i]], mapped != "?" else { return "" }
             out.append(mapped)
         }
+        guard chars[9].isASCII, chars[9].isNumber,
+              chars[10].isASCII, chars[10].isNumber else { return "" }
         out.append(chars[9])
         out.append(chars[10])
         return out
@@ -35,5 +37,65 @@ public enum DistIdDecoder {
     public static func tail4(_ bikeNo: String?) -> String {
         guard let value = bikeNo, value.count >= 4 else { return "" }
         return String(value.suffix(4))
+    }
+}
+
+/// 从二维码、URL 或 JSON 文本提取并规范化车牌号。
+public enum BikePayloadParser {
+
+    private static let keyPattern = try! NSRegularExpression(
+        pattern: #"(?i)(?:^|[?&;\s"'\[\(])(b|bikecode|bikeid|bikeno|distid|code|no|n|sn|id)["']?\s*[=:]\s*["']?([0-9]{6,14})"#
+    )
+    private static let numberPattern = try! NSRegularExpression(pattern: "([0-9]{6,14})")
+
+    public static func bikeNo(from payload: String?) -> String {
+        guard let text = payload else { return "" }
+        let raw = text.trimmingCharacters(in: .whitespacesAndNewlines)
+            .replacingOccurrences(of: "&amp;", with: "&")
+        guard !raw.isEmpty else { return "" }
+
+        let decoded = percentDecode(raw)
+        let variants = decoded == raw ? [raw] : [raw, decoded]
+        for variant in variants {
+            let range = NSRange(variant.startIndex..., in: variant)
+            for match in keyPattern.matches(in: variant, range: range) {
+                guard let numberRange = Range(match.range(at: 2), in: variant) else { continue }
+                let result = normalizeNumber(String(variant[numberRange]))
+                if !result.isEmpty { return result }
+            }
+        }
+
+        if raw.range(of: "^[0-9]{6,14}$", options: .regularExpression) != nil {
+            let result = normalizeNumber(raw)
+            if !result.isEmpty { return result }
+        }
+
+        var best = ""
+        let range = NSRange(decoded.startIndex..., in: decoded)
+        for match in numberPattern.matches(in: decoded, range: range) {
+            guard let numberRange = Range(match.range(at: 1), in: decoded) else { continue }
+            let result = normalizeNumber(String(decoded[numberRange]))
+            if result.count > best.count { best = result }
+        }
+        return best
+    }
+
+    /// 8 开头的 11 位 distId 优先解码，最终仅接受 6～12 位数字。
+    private static func normalizeNumber(_ digits: String) -> String {
+        let value = digits.trimmingCharacters(in: .whitespacesAndNewlines)
+        if value.count == 11, value.first == "8" {
+            let decoded = DistIdDecoder.decode(value)
+            if isPlainBikeNo(decoded) { return decoded }
+        }
+        return isPlainBikeNo(value) ? value : ""
+    }
+
+    private static func isPlainBikeNo(_ value: String) -> Bool {
+        (6...12).contains(value.count) && value.utf8.allSatisfy { (48...57).contains($0) }
+    }
+
+    /// 百分号解码时保留 +，避免被当成空格。
+    private static func percentDecode(_ text: String) -> String {
+        text.replacingOccurrences(of: "+", with: "%2B").removingPercentEncoding ?? text
     }
 }

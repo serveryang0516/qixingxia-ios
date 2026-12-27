@@ -18,7 +18,7 @@ enum BikeAdvertisement {
         // 哈啰：名字 "HB" + 10 位数字
         if let deviceName = name, deviceName.count == 12, deviceName.hasPrefix("HB") {
             let digits = deviceName.dropFirst(2)
-            if digits.allSatisfy({ $0.isNumber }) {
+            if String(digits).isASCIIDigits {
                 return Result(bikeNo: String(digits), brand: "哈啰")
             }
         }
@@ -145,7 +145,7 @@ enum BikeAdvertisement {
 
     private static func isMeituanBikeId(_ value: String?) -> Bool {
         guard let text = value, text.count == 10, text.hasPrefix("8") else { return false }
-        return text.allSatisfy { $0.isNumber }
+        return text.isASCIIDigits
     }
 
     private static func isMeituanCompanyId(_ cid: Int) -> Bool {
@@ -159,7 +159,7 @@ enum BikeAdvertisement {
             }
         }
         if let deviceName = name, deviceName.count == 12, deviceName.hasPrefix("HB"),
-           deviceName.dropFirst(2).allSatisfy({ $0.isNumber }) {
+           String(deviceName.dropFirst(2)).isASCIIDigits {
             return true
         }
         for raw in manufacturerData {

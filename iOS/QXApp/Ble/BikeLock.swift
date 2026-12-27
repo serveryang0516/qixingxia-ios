@@ -11,7 +11,7 @@ import CoreBluetooth
 final class BikeLock: NSObject, ObservableObject {
 
     struct LockDevice: Identifiable, Equatable {
-        let id: UUID
+        var id: UUID
         var bikeNo: String
         var brand: String
         var name: String
@@ -37,11 +37,17 @@ final class BikeLock: NSObject, ObservableObject {
     private var stopTimer: Timer?
     private var deviceOrder: [String] = []
     private var target: CBPeripheral?
+    private var targetBikeNo = ""
     private var writeCharacteristic: CBCharacteristic?
-    private var notifyReady = false
+    private var notifyingCharacteristics: Set<String> = []
     private var connectContinuation: CheckedContinuation<Bool, Never>?
     private var connectAttempt: UUID?
+    private var connectionGeneration = 0
     private var writeContinuations: [UUID: CheckedContinuation<Bool, Never>] = [:]
+    private var writeRunning = false
+    private var lateWriteCallbacksToDiscard = 0
+    /// 与 Android 一致：只有蓝牙面板或连接车锁时才扫描，App 空闲不常驻扫描。
+    private var scanRequested = false
 
     override init() {
         super.init()
@@ -51,6 +57,7 @@ final class BikeLock: NSObject, ObservableObject {
     // MARK: - 扫描
 
     func startScan() {
+        scanRequested = true
         guard bluetoothReady else {
             scanStatus = "蓝牙未开启或未授权"
             return
@@ -72,6 +79,12 @@ final class BikeLock: NSObject, ObservableObject {
     }
 
     func stopScan() {
+        scanRequested = false
+        haltScan()
+    }
+
+    /// 只停定时器与系统扫描，不清除「面板仍打开」的请求标记。
+    private func haltScan() {
         scanTimer?.invalidate()
         scanTimer = nil
         refreshTimer?.invalidate()
@@ -95,7 +108,7 @@ final class BikeLock: NSObject, ObservableObject {
     func connect(bikeNo: String, timeout: TimeInterval = 12) async -> Bool {
         if let device = devices.first(where: { $0.bikeNo == bikeNo }),
            let peripheral = central.retrievePeripherals(withIdentifiers: [device.id]).first {
-            return await connect(peripheral: peripheral, timeout: timeout)
+            return await connect(peripheral: peripheral, bikeNo: bikeNo, timeout: timeout)
         }
         startScan()
         let deadline = Date().addingTimeInterval(timeout)
@@ -103,18 +116,21 @@ final class BikeLock: NSObject, ObservableObject {
             if let device = devices.first(where: { $0.bikeNo == bikeNo }),
                let peripheral = central.retrievePeripherals(withIdentifiers: [device.id]).first {
                 let remaining = max(1, min(10, deadline.timeIntervalSinceNow))
-                return await connect(peripheral: peripheral, timeout: remaining)
+                return await connect(peripheral: peripheral, bikeNo: bikeNo, timeout: remaining)
             }
             try? await Task.sleep(nanoseconds: 300_000_000)
         }
         return false
     }
 
-    func connect(peripheral: CBPeripheral, timeout: TimeInterval) async -> Bool {
+    private func connect(peripheral: CBPeripheral, bikeNo: String, timeout: TimeInterval) async -> Bool {
         disconnect()
+        let generation = connectionGeneration
         let attempt = UUID()
         connectAttempt = attempt
         target = peripheral
+        // 扫描列表会清理过期设备，连接期间必须独立保留目标车号。
+        targetBikeNo = bikeNo
         peripheral.delegate = self
         let result = await withCheckedContinuation { (continuation: CheckedContinuation<Bool, Never>) in
             connectContinuation = continuation
@@ -129,39 +145,50 @@ final class BikeLock: NSObject, ObservableObject {
                 }
             }
         }
+        // 旧连接被新连接取代后，不能在返回时清掉新连接，也不能让旧调用方继续写帧。
+        guard generation == connectionGeneration else { return false }
         if !result { disconnect() }
         return result
     }
 
     func disconnect() {
+        connectionGeneration += 1
         if let peripheral = target {
             central.cancelPeripheralConnection(peripheral)
         }
         target = nil
+        targetBikeNo = ""
         writeCharacteristic = nil
-        notifyReady = false
+        notifyingCharacteristics.removeAll()
         connectedBikeNo = ""
         connectAttempt = nil
         connectContinuation?.resume(returning: false)
         connectContinuation = nil
         let pendingWrites = writeContinuations
+        lateWriteCallbacksToDiscard += pendingWrites.count
         writeContinuations.removeAll()
         for (_, pending) in pendingWrites { pending.resume(returning: false) }
     }
 
     /// 写入关锁/开锁帧：`"60" + cmd` 补 'B' 到 120 字节，按可写长度分片
     func write(command: String) async -> Bool {
-        guard let peripheral = target, let characteristic = writeCharacteristic,
+        guard !writeRunning, let peripheral = target, let characteristic = writeCharacteristic,
               let frame = BleProtocol.buildFrame(command: command) else {
             return false
         }
+        writeRunning = true
+        defer { writeRunning = false }
+        let generation = connectionGeneration
         let maxWrite = peripheral.maximumWriteValueLength(for: .withResponse)
         // Android 的 MTU 是「ATT 头部 + 有效载荷」，这里反推出等效 MTU 供分片函数复用
         let mtu = max(23, maxWrite + 3)
         for chunk in BleProtocol.chunks(frame: frame, mtu: mtu) {
+            guard generation == connectionGeneration, target?.identifier == peripheral.identifier,
+                  writeCharacteristic == characteristic else { return false }
             var written = false
             for _ in 0..<5 where !written {
                 written = await writeChunk(Data(chunk), to: characteristic, on: peripheral)
+                guard generation == connectionGeneration else { return false }
                 if !written {
                     try? await Task.sleep(nanoseconds: 60_000_000)
                 }
@@ -174,18 +201,23 @@ final class BikeLock: NSObject, ObservableObject {
 
     private func writeChunk(_ data: Data, to characteristic: CBCharacteristic,
                             on peripheral: CBPeripheral) async -> Bool {
+        guard target?.identifier == peripheral.identifier, writeCharacteristic == characteristic else {
+            return false
+        }
         let token = UUID()
-        let ok = await withCheckedContinuation { (continuation: CheckedContinuation<Bool, Never>) in
+        return await withCheckedContinuation { (continuation: CheckedContinuation<Bool, Never>) in
             writeContinuations[token] = continuation
             peripheral.writeValue(data, for: characteristic, type: .withResponse)
             Task { @MainActor in
                 try? await Task.sleep(nanoseconds: 800_000_000)
                 if let pending = self.writeContinuations.removeValue(forKey: token) {
+                    // 迟到回调没有 token 可辨识；废弃连接并丢弃这个回调，不能误完成下一次写入。
+                    self.lateWriteCallbacksToDiscard += 1
+                    self.disconnect()
                     pending.resume(returning: false)
                 }
             }
         }
-        return ok
     }
 
     /// 车锁回包串，btupload 时使用
@@ -198,11 +230,17 @@ final class BikeLock: NSObject, ObservableObject {
     }
 
     private func finishConnectionIfPossible(_ peripheral: CBPeripheral) {
-        guard target?.identifier == peripheral.identifier else { return }
-        guard let pending = connectContinuation, writeCharacteristic != nil, notifyReady else { return }
+        guard target?.identifier == peripheral.identifier,
+              let characteristic = writeCharacteristic,
+              let notifyUUID = BleProtocol.notifyCharacteristic(
+                forWrite: characteristic.uuid.uuidString),
+              notifyingCharacteristics.contains(notifyUUID),
+              let pending = connectContinuation else { return }
         connectContinuation = nil
         connectAttempt = nil
-        connectedBikeNo = devices.first(where: { $0.id == peripheral.identifier })?.bikeNo ?? ""
+        connectedBikeNo = targetBikeNo
+        // 上一连接的回调在断连、重连和服务发现期间已经有机会排空；不能把旧配额带进本次首次写入。
+        lateWriteCallbacksToDiscard = 0
         stopScan()
         pending.resume(returning: true)
     }
@@ -220,7 +258,9 @@ final class BikeLock: NSObject, ObservableObject {
         let now = Date()
         let battery = batteryProvider?(advertisement.bikeNo) ?? -1
         if let index = devices.firstIndex(where: { $0.bikeNo == advertisement.bikeNo }) {
-            devices[index].rssi = (devices[index].rssi + rssi * 3) / 4
+            let samePeripheral = devices[index].id == peripheral.identifier
+            devices[index].id = peripheral.identifier
+            devices[index].rssi = samePeripheral ? (devices[index].rssi + rssi * 3) / 4 : rssi
             devices[index].lastSeen = now
             devices[index].name = name.isEmpty ? devices[index].name : name
             devices[index].battery = battery
@@ -284,9 +324,11 @@ extension BikeLock: CBCentralManagerDelegate {
         Task { @MainActor in
             self.bluetoothReady = central.state == .poweredOn
             if self.bluetoothReady {
-                self.startScan()
+                // 只在面板或连接流程明确要求扫描时恢复，避免启动后就常驻扫描。
+                if self.scanRequested { self.startScan() }
             } else {
-                self.stopScan()
+                self.haltScan()
+                self.disconnect()
                 self.scanStatus = "蓝牙未开启或未授权"
             }
         }
@@ -327,14 +369,9 @@ extension BikeLock: CBCentralManagerDelegate {
     nonisolated func centralManager(_ central: CBCentralManager, didDisconnectPeripheral peripheral: CBPeripheral,
                                     error: Error?) {
         Task { @MainActor in
-            // 旧连接的延迟回调不能取消下一次连接或清掉新连接状态。
+            // 异常断连也要使本代连接失效并清空 target；迟到的服务发现回调不能重新写回特征。
             guard self.target?.identifier == peripheral.identifier else { return }
-            self.connectedBikeNo = ""
-            self.writeCharacteristic = nil
-            self.notifyReady = false
-            self.connectAttempt = nil
-            self.connectContinuation?.resume(returning: false)
-            self.connectContinuation = nil
+            self.disconnect()
         }
     }
 }
@@ -356,9 +393,9 @@ extension BikeLock: CBPeripheralDelegate {
             switch uuid {
             case BleProtocol.writeCharacteristic, BleProtocol.writeCharacteristicB:
                 let hasWrite = characteristic.properties.contains(.write)
-                    || characteristic.properties.contains(.writeWithoutResponse)
                 if hasWrite {
                     Task { @MainActor in
+                        guard self.target?.identifier == peripheral.identifier else { return }
                         // 与 Android 一致：优先 FEE0，找不到才使用 FDE0。
                         if uuid == BleProtocol.writeCharacteristic || self.writeCharacteristic == nil {
                             self.writeCharacteristic = characteristic
@@ -378,21 +415,41 @@ extension BikeLock: CBPeripheralDelegate {
                                 didUpdateNotificationStateFor characteristic: CBCharacteristic,
                                 error: Error?) {
         Task { @MainActor in
-            if error == nil, characteristic.isNotifying { self.notifyReady = true }
+            guard self.target?.identifier == peripheral.identifier else { return }
+            let uuid = characteristic.uuid.uuidString.lowercased()
+            if error == nil, characteristic.isNotifying {
+                self.notifyingCharacteristics.insert(uuid)
+            } else {
+                self.notifyingCharacteristics.remove(uuid)
+            }
             self.finishConnectionIfPossible(peripheral)
         }
     }
 
     nonisolated func peripheral(_ peripheral: CBPeripheral, didUpdateValueFor characteristic: CBCharacteristic,
                                 error: Error?) {
-        guard let data = characteristic.value, !data.isEmpty else { return }
+        let uuid = characteristic.uuid.uuidString.lowercased()
+        guard uuid == BleProtocol.notifyCharacteristic || uuid == BleProtocol.notifyCharacteristicB,
+              let data = characteristic.value, !data.isEmpty else { return }
         let text = BleProtocol.notificationText([UInt8](data))
-        Task { @MainActor in self.frames.append(text) }
+        Task { @MainActor in
+            guard self.target?.identifier == peripheral.identifier,
+                  let write = self.writeCharacteristic,
+                  BleProtocol.notifyCharacteristic(forWrite: write.uuid.uuidString) == uuid else { return }
+            self.frames.append(text)
+            if self.frames.count > 200 { self.frames.removeFirst(self.frames.count - 200) }
+        }
     }
 
     nonisolated func peripheral(_ peripheral: CBPeripheral, didWriteValueFor characteristic: CBCharacteristic,
                                 error: Error?) {
         Task { @MainActor in
+            guard self.target?.identifier == peripheral.identifier,
+                  self.writeCharacteristic == characteristic else { return }
+            if self.lateWriteCallbacksToDiscard > 0 {
+                self.lateWriteCallbacksToDiscard -= 1
+                return
+            }
             guard let key = self.writeContinuations.keys.first else { return }
             if let pending = self.writeContinuations.removeValue(forKey: key) {
                 pending.resume(returning: error == nil)

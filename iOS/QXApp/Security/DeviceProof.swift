@@ -23,7 +23,9 @@ enum DeviceProof {
         let key = try privateKey()
         let timestamp = Int64(Date().timeIntervalSince1970)
         var nonceBytes = [UInt8](repeating: 0, count: 16)
-        _ = SecRandomCopyBytes(kSecRandomDefault, nonceBytes.count, &nonceBytes)
+        guard SecRandomCopyBytes(kSecRandomDefault, nonceBytes.count, &nonceBytes) == errSecSuccess else {
+            throw KeyError.random
+        }
         let nonce = base64URL(Data(nonceBytes))
 
         let message = "QXAUTH1\n\(action)\n\(subject)\n\(deviceId)\n\(timestamp)\n\(nonce)"
@@ -57,10 +59,12 @@ enum DeviceProof {
         SecItemDelete(baseQuery as CFDictionary)
 
         var error: Unmanaged<CFError>?
+        // Secure Enclave 私钥必须带 privateKeyUsage 用途标记，否则 SecKeyCreateRandomKey 直接返回 errSecParam，
+        // 结果是账号登录/注册全部报「设备密钥不可用」。
         guard let access = SecAccessControlCreateWithFlags(
             nil,
             kSecAttrAccessibleAfterFirstUnlockThisDeviceOnly,
-            [],
+            .privateKeyUsage,
             &error
         ) else {
             throw error?.takeRetainedValue() ?? KeyError.accessControl
@@ -119,7 +123,8 @@ enum DeviceProof {
     private static func publicKeySPKI() throws -> Data {
         let key = try privateKey()
         guard let publicKey = SecKeyCopyPublicKey(key),
-              let raw = SecKeyCopyExternalRepresentation(publicKey, nil) as Data? else {
+              let raw = SecKeyCopyExternalRepresentation(publicKey, nil) as Data?,
+              raw.count == 65, raw.first == 0x04 else {
             throw KeyError.publicKey
         }
         // 26 字节固定头 + 04||X||Y（65 字节）
@@ -140,6 +145,7 @@ enum DeviceProof {
     }
 
     enum KeyError: Error {
+        case random
         case accessControl
         case generate
         case sign
