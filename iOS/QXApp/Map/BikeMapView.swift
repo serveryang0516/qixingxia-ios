@@ -444,11 +444,11 @@ struct BikeMapView: UIViewRepresentable {
             let renderer = MKPolygonRenderer(polygon: polygon)
             switch overlayTypes[ObjectIdentifier(polygon)] ?? 0 {
             case 102:
-                renderer.strokeColor = UIColor(red: 0x0A / 255, green: 0x84 / 255, blue: 1)
+                renderer.strokeColor = UIColor(red: 0x0A / 255, green: 0x84 / 255, blue: 1, alpha: 1)
                 renderer.fillColor = UIColor(red: 0x0A / 255, green: 0x84 / 255, blue: 1, alpha: 0.14)
                 renderer.lineWidth = 2.5
             case 103:
-                renderer.strokeColor = UIColor(red: 0xE5 / 255, green: 0x48 / 255, blue: 0x4D / 255)
+                renderer.strokeColor = UIColor(red: 0xE5 / 255, green: 0x48 / 255, blue: 0x4D / 255, alpha: 1)
                 renderer.fillColor = UIColor(red: 0xE5 / 255, green: 0x48 / 255, blue: 0x4D / 255, alpha: 0.33)
                 renderer.lineWidth = 3
             default:
@@ -546,9 +546,9 @@ struct BikeMapView: UIViewRepresentable {
 
 enum MapArt {
 
-    private static let textColor = UIColor(red: 0x1F / 255, green: 0x21 / 255, blue: 0x29 / 255)
+    private static let textColor = UIColor(red: 0x1F / 255, green: 0x21 / 255, blue: 0x29 / 255, alpha: 1)
     private static let yellow = UIColor(red: 1, green: 0xD1 / 255, blue: 0)
-    private static let blue = UIColor(red: 0x4A / 255, green: 0x9E / 255, blue: 1)
+    private static let blue = UIColor(red: 0x4A / 255, green: 0x9E / 255, blue: 1, alpha: 1)
 
     static func bike(pin: BikePin, selected: Bool, count: Int, ble: Bool) -> UIImage {
         if count > 1 { return cluster(count: count) }
@@ -580,9 +580,9 @@ enum MapArt {
                 UIColor.white.setFill()
                 UIBezierPath(roundedRect: barRect, cornerRadius: 3).fill()
                 let level = CGFloat(max(0, min(100, pin.battery))) / 100
-                let color = pin.battery >= 60 ? UIColor(red: 0x12 / 255, green: 0xB7 / 255, blue: 0x6A / 255)
+                let color = pin.battery >= 60 ? UIColor(red: 0x12 / 255, green: 0xB7 / 255, blue: 0x6A / 255, alpha: 1)
                     : pin.battery >= 25 ? UIColor(red: 1, green: 0x8A / 255, blue: 0)
-                    : UIColor(red: 0xE5 / 255, green: 0x48 / 255, blue: 0x4D / 255)
+                    : UIColor(red: 0xE5 / 255, green: 0x48 / 255, blue: 0x4D / 255, alpha: 1)
                 color.setFill()
                 UIBezierPath(roundedRect: CGRect(x: 8, y: 36, width: max(1.5, 18 * level), height: 6),
                              cornerRadius: 3).fill()
@@ -639,8 +639,8 @@ enum MapArt {
     static func drop(locked: Bool, inParking: Bool) -> UIImage {
         let size = CGSize(width: 26, height: 34)
         let color = inParking
-            ? UIColor(red: 0x12 / 255, green: 0xB7 / 255, blue: 0x6A / 255)
-            : UIColor(red: 0xF2 / 255, green: 0x71 / 255, blue: 0x1C / 255)
+            ? UIColor(red: 0x12 / 255, green: 0xB7 / 255, blue: 0x6A / 255, alpha: 1)
+            : UIColor(red: 0xF2 / 255, green: 0x71 / 255, blue: 0x1C / 255, alpha: 1)
         return UIGraphicsImageRenderer(size: size).image { context in
             let cg = context.cgContext
             let tail = UIBezierPath()
