@@ -4,12 +4,23 @@ name: build-ios-ipa
 # 未签名 IPA 需要用 Sideloadly / AltStore 在自己的 Apple ID 下重签后才能装进手机。
 on:
   workflow_dispatch:
+    inputs:
+      runner:
+        description: "macOS runner 镜像（排队时可换池）"
+        type: choice
+        default: macos-14
+        options:
+          - macos-14
+          - macos-15
+          - macos-13
+          - macos-latest
   push:
     branches: [main, master]
 
 jobs:
   build:
-    runs-on: macos-latest
+    # 默认换到 macos-14 池：macos-latest 高峰排队严重，deploymentTarget 15 用旧镜像同样能编
+    runs-on: ${{ inputs.runner || 'macos-14' }}
     timeout-minutes: 40
 
     steps:
