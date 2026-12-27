@@ -454,14 +454,14 @@ struct AMapBikeMapView: UIViewRepresentable {
             guard let polygon = overlay as? MAPolygon else {
                 return MAOverlayRenderer(overlay: overlay)
             }
-            let renderer = MAPolygonRenderer(polygon: polygon)
+            guard let renderer = MAPolygonRenderer(polygon: polygon) else { return nil }
             switch overlayTypes[ObjectIdentifier(polygon)] ?? 0 {
             case 102:
-                renderer.strokeColor = UIColor(red: 0x0A / 255, green: 0x84 / 255, blue: 1)
+                renderer.strokeColor = UIColor(red: 0x0A / 255, green: 0x84 / 255, blue: 1, alpha: 1)
                 renderer.fillColor = UIColor(red: 0x0A / 255, green: 0x84 / 255, blue: 1, alpha: 0.14)
                 renderer.lineWidth = 2.5
             case 103:
-                renderer.strokeColor = UIColor(red: 0xE5 / 255, green: 0x48 / 255, blue: 0x4D / 255)
+                renderer.strokeColor = UIColor(red: 0xE5 / 255, green: 0x48 / 255, blue: 0x4D / 255, alpha: 1)
                 renderer.fillColor = UIColor(red: 0xE5 / 255, green: 0x48 / 255, blue: 0x4D / 255, alpha: 0.33)
                 renderer.lineWidth = 3
             default:
