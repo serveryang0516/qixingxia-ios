@@ -547,7 +547,7 @@ struct BikeMapView: UIViewRepresentable {
 enum MapArt {
 
     private static let textColor = UIColor(red: 0x1F / 255, green: 0x21 / 255, blue: 0x29 / 255, alpha: 1)
-    private static let yellow = UIColor(red: 1, green: 0xD1 / 255, blue: 0)
+    private static let yellow = UIColor(red: 1, green: 0xD1 / 255, blue: 0, alpha: 1)
     private static let blue = UIColor(red: 0x4A / 255, green: 0x9E / 255, blue: 1, alpha: 1)
 
     static func bike(pin: BikePin, selected: Bool, count: Int, ble: Bool) -> UIImage {

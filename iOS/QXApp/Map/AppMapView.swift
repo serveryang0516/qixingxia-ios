@@ -221,7 +221,7 @@ struct AMapBikeMapView: UIViewRepresentable {
             if focusVersion != lastFocusVersion {
                 lastFocusVersion = focusVersion
                 if let focusPoint {
-                    mapView.setCenterCoordinate(
+                    mapView.setCenter(
                         CLLocationCoordinate2D(latitude: focusPoint.lat, longitude: focusPoint.lng),
                         animated: true)
                 }
@@ -352,9 +352,9 @@ struct AMapBikeMapView: UIViewRepresentable {
                 var points = fence.type == 102
                     ? Self.expanded(fence.points, padding: GeoGeometry.parkingPadMeters)
                     : fence.points.map { CLLocationCoordinate2D(latitude: $0.lat, longitude: $0.lng) }
-                let polygon = MAPolygon(coordinates: &points, count: UInt(points.count))
+                guard let polygon = MAPolygon(coordinates: &points, count: UInt(points.count)) else { continue }
                 overlayTypes[ObjectIdentifier(polygon)] = fence.type
-                mapView.addOverlay(polygon)
+                mapView.add(polygon)
             }
         }
 
@@ -428,8 +428,8 @@ struct AMapBikeMapView: UIViewRepresentable {
             } else {
                 identifier = "qx-bike"
             }
-            let view = (mapView.dequeueReusableAnnotationView(withIdentifier: identifier) as? MAAnnotationView)
-                ?? MAAnnotationView(annotation: annotation, reuseIdentifier: identifier)
+            guard let view = (mapView.dequeueReusableAnnotationView(withIdentifier: identifier) as? MAAnnotationView)
+                ?? MAAnnotationView(annotation: annotation, reuseIdentifier: identifier) else { return nil }
             view.annotation = annotation
             view.canShowCallout = false
 
@@ -480,7 +480,7 @@ struct AMapBikeMapView: UIViewRepresentable {
         }
 
         func mapView(_ mapView: MAMapView!, annotationView view: MAAnnotationView!,
-                     didChangeDragState newState: MAAnnotationViewDragState,
+                     didChange newState: MAAnnotationViewDragState,
                      fromOldState oldState: MAAnnotationViewDragState) {
             guard newState == .ending,
                   let drop = dropAnnotation,

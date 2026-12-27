@@ -1116,7 +1116,7 @@ final class AppModel: ObservableObject {
         target.bikeNo = number
         // 只有查到车辆才写入搜索历史，避免错误编号污染历史。
         addSearchHistory(number)
-        bikeInventory.removeAll { $0.value.distId == target.distId || $0.value.bikeNo == number }
+        bikeInventory = bikeInventory.filter { $0.value.distId != target.distId && $0.value.bikeNo != number }
         bikeInventory[target.distId] = target
         bikes.removeAll { $0.distId == target.distId || $0.bikeNo == number }
         bikes.append(target)
