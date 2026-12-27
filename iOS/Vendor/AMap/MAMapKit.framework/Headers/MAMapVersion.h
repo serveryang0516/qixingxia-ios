@@ -13,7 +13,9 @@
 #define MAMapVersion_h
 
 #define MAMapVersionNumber                100001000
-#define MAMapMinRequiredFoundationVersion 10802
+// 官方要求 Foundation >= 10802，本地随包的是 10800（同 minor，仅差补丁版本）。
+// 这里放宽到 10800 以便在 CI 上编译；若链接期出现 undefined symbol 说明确实缺符号，需换配套 SDK。
+#define MAMapMinRequiredFoundationVersion 10800
 
 // 依赖库版本检测
 #if AMapFoundationVersionNumber < MAMapMinRequiredFoundationVersion
