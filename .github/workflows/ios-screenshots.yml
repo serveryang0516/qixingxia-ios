@@ -21,7 +21,7 @@ jobs:
 
     steps:
       - name: 检出代码
-        uses: actions/checkout@v4
+        uses: actions/checkout@v5
 
       - name: 安装 XcodeGen
         run: brew install xcodegen
@@ -93,7 +93,7 @@ jobs:
 
       - name: 上传截图
         if: always()
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v5
         with:
           name: QiXingXia-screenshots
           path: shots

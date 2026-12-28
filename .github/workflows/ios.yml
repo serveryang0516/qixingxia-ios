@@ -8,10 +8,10 @@ on:
       runner:
         description: "macOS runner 镜像（排队时可换池）"
         type: choice
-        default: macos-14
+        default: macos-15
         options:
-          - macos-14
           - macos-15
+          - macos-14
           - macos-13
           - macos-latest
   push:
@@ -19,13 +19,13 @@ on:
 
 jobs:
   build:
-    # 默认换到 macos-14 池：macos-latest 高峰排队严重，deploymentTarget 15 用旧镜像同样能编
-    runs-on: ${{ inputs.runner || 'macos-14' }}
+    # macos-latest/14 高峰易被取消，macos-15 池已验证可用；dispatch 时可手动换镜像
+    runs-on: ${{ inputs.runner || 'macos-15' }}
     timeout-minutes: 40
 
     steps:
       - name: 检出代码
-        uses: actions/checkout@v4
+        uses: actions/checkout@v5
         with:
           # 高德静态库超过 GitHub 100MB 单文件限制，需走 Git LFS 才能进仓库
           lfs: true
@@ -87,7 +87,7 @@ jobs:
           ls -lh QiXingXia-unsigned.ipa
 
       - name: 上传产物
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v5
         with:
           name: QiXingXia-ipa
           path: out/QiXingXia-unsigned.ipa
