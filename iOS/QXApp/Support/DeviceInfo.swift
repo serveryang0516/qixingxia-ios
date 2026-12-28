@@ -12,9 +12,10 @@ enum DeviceInfo {
     /// 与 Android 端 Guard.EXPECT_CERT 相同
     static let certSha256Default = "b8cd906c92957240a9b1e287a815e08373353345e9e6f54412a45ad3938ccd0e"
 
-    static var bundleId: String {
-        Bundle.main.bundleIdentifier ?? "com.meituan.biketool"
-    }
+    /// 服务端识别的应用包名，与 Android 保持一致。
+    /// 不能取 Bundle.main.bundleIdentifier：ipa 重签（Sideloadly / AltStore 等）常会改写
+    /// Bundle ID，一旦改写服务端就判 APP_MISMATCH，设备指纹也会跟着变、重装后像换了台设备。
+    static let bundleId = "com.meituan.biketool"
 
     /// 客户端版本号，与服务端 latestVersion 比较；保持与 Android 6.60(271) 对齐
     static var clientVersion: Int {
