@@ -81,6 +81,8 @@ struct DialogHeader: View {
                 Text("✕").font(.system(size: 15)).foregroundColor(Color(red: 0x5B / 255, green: 0x5F / 255, blue: 0x69 / 255))
                     .frame(width: 30, height: 30)
                     .background(Color(red: 0xF5 / 255, green: 0xF6 / 255, blue: 0xF8 / 255), in: Circle())
+                    // 与 Android Fx.edge 一致：浅灰 1dp 描边
+                    .overlay(Circle().stroke(Color(red: 0xE3 / 255, green: 0xE5 / 255, blue: 0xE9 / 255), lineWidth: 1))
             }
             .accessibilityLabel("关闭")
         }
@@ -527,10 +529,94 @@ struct LockBatteryView: View {
             : level < 30 ? QXColor.red : level < 60 ? QXColor.orange : QXColor.green
     }
     var body: some View {
-        ZStack {
-            RoundedRectangle(cornerRadius: 5).stroke(color, lineWidth: 1.5).padding(.trailing, 4)
-            Rectangle().stroke(color, lineWidth: 1.5).frame(width: 4, height: 9).offset(x: 21)
-            Text(level >= 0 ? "\(level)" : "?").font(.system(size: 10, weight: .bold)).foregroundColor(color)
+        // 与 Android BleDialog.BatteryView 一致：外框 + 半透明内填充 + 百分比
+        GeometryReader { geo in
+            let w = geo.size.width, h = geo.size.height
+            let stroke: CGFloat = 1.5
+            let capW = max(4, h * 0.20)
+            let bodyW = w - capW - stroke * 2.1
+            let bodyH = h - stroke * 2
+            ZStack(alignment: .topLeading) {
+                RoundedRectangle(cornerRadius: h * 0.26)
+                    .stroke(color, lineWidth: stroke)
+                    .frame(width: bodyW, height: bodyH)
+                    .offset(x: stroke, y: stroke)
+                RoundedRectangle(cornerRadius: h * 0.13)
+                    .stroke(color, lineWidth: stroke)
+                    .frame(width: capW, height: h * 0.4)
+                    .offset(x: stroke + bodyW + stroke * 0.35, y: h * 0.3)
+                if level >= 0 {
+                    let innerW = (bodyW - stroke * 2) * CGFloat(min(100, max(0, level))) / 100
+                    RoundedRectangle(cornerRadius: h * 0.156)
+                        .fill(color.opacity(70.0 / 255))
+                        .frame(width: max(0, innerW), height: bodyH - stroke * 2)
+                        .offset(x: stroke * 2, y: stroke * 2)
+                }
+                Text(level >= 0 ? "\(level)" : "?")
+                    .font(.system(size: 10, weight: .bold)).foregroundColor(color)
+                    .frame(width: bodyW, height: bodyH)
+                    .offset(x: stroke, y: stroke)
+            }
+        }
+    }
+}
+
+// MARK: - 与 Android 一致的自绘小图标
+
+/// 蓝牙小图标：竖线 + 两个折角（对应 Android MainActivity.bleGlyph）
+struct BluetoothGlyph: View {
+    var color: Color = Color(red: 0x2F / 255, green: 0x6B / 255, blue: 1)
+
+    var body: some View {
+        Canvas { context, size in
+            let s = min(size.width, size.height)
+            let cx = s * 0.5
+            var path = Path()
+            path.move(to: CGPoint(x: cx, y: s * 0.12))
+            path.addLine(to: CGPoint(x: cx, y: s * 0.88))
+            path.move(to: CGPoint(x: cx, y: s * 0.12))
+            path.addLine(to: CGPoint(x: s * 0.78, y: s * 0.33))
+            path.addLine(to: CGPoint(x: s * 0.22, y: s * 0.67))
+            path.move(to: CGPoint(x: cx, y: s * 0.88))
+            path.addLine(to: CGPoint(x: s * 0.78, y: s * 0.67))
+            path.addLine(to: CGPoint(x: s * 0.22, y: s * 0.33))
+            context.stroke(path, with: .color(color),
+                           style: StrokeStyle(lineWidth: max(1.5, s * 0.11),
+                                              lineCap: .round, lineJoin: .round))
+        }
+    }
+}
+
+/// 二维码小图标：13×13 网格（三个定位角 + 散点），对应 Android MainActivity.qrGlyph
+struct QrGlyph: View {
+    var color: Color = Color(red: 0x3D / 255, green: 0x41 / 255, blue: 0x48 / 255)
+
+    private static let grid = 13
+    private static let dots: [(Int, Int)] = [
+        (8, 1), (10, 1), (8, 3), (11, 4), (9, 5), (12, 6),
+        (1, 8), (3, 9), (5, 8), (7, 9), (8, 8), (10, 9), (11, 8), (9, 11), (12, 11), (11, 12)
+    ]
+
+    var body: some View {
+        Canvas { context, size in
+            let n = CGFloat(Self.grid)
+            let m = min(size.width, size.height) / n
+            var path = Path()
+            func cell(_ x: Int, _ y: Int, _ w: Int = 1, _ h: Int = 1) {
+                path.addRect(CGRect(x: CGFloat(x) * m, y: CGFloat(y) * m,
+                                    width: CGFloat(w) * m, height: CGFloat(h) * m))
+            }
+            for corner in [(0, 0), (Self.grid - 7, 0), (0, Self.grid - 7)] {
+                cell(corner.0, corner.1, 7, 1)
+                cell(corner.0, corner.1 + 6, 7, 1)
+                cell(corner.0, corner.1 + 1, 1, 5)
+                cell(corner.0 + 6, corner.1 + 1, 1, 5)
+                cell(corner.0 + 2, corner.1 + 2, 3, 3)
+            }
+            for dot in Self.dots {
+                if dot.0 < Self.grid && dot.1 < Self.grid { cell(dot.0, dot.1) }
+            }
+            context.fill(path, with: .color(color))
         }
     }
 }
@@ -650,15 +736,21 @@ struct BikeListSheet: View {
                 .frame(maxWidth: .infinity, alignment: .leading)
             }
             .buttonStyle(.plain)
-            if model.bleMap.supports(bikeNo: bike.bikeNo, mac: bike.mac) {
-                Image(systemName: "bolt.horizontal.fill").font(.system(size: 13)).foregroundColor(QXColor.blue)
-            }
             if let reference {
                 Text(distanceText(GeoGeometry.distanceMeters(reference, GeoPoint(lat: bike.lat, lng: bike.lng))))
                     .font(.system(size: 13, weight: .bold)).foregroundColor(QXColor.text)
+                    .padding(.trailing, 10)
+            }
+            // Android 顺序：距离 → 蓝牙图标 → 二维码 → 响铃
+            if model.bleMap.supports(bikeNo: bike.bikeNo, mac: bike.mac) {
+                BluetoothGlyph().frame(width: 14, height: 14).frame(width: 18, height: 18)
+                    .padding(.trailing, 4)
             }
             Button { qrBikeNo = bike.bikeNo; showQR = true } label: {
-                Image(systemName: "qrcode").font(.system(size: 17)).foregroundColor(QXColor.text).frame(width: 30, height: 28)
+                QrGlyph().frame(width: 17, height: 17)
+                    .frame(width: 30, height: 28)
+                    .background(Color(red: 0xE9 / 255, green: 0xEB / 255, blue: 0xEF / 255),
+                                in: RoundedRectangle(cornerRadius: 14))
             }
             .disabled(bike.bikeNo.count != 10)
             Button { model.selectBike(bike); Task { await model.ring(bike: bike) } } label: {
@@ -959,7 +1051,9 @@ struct AboutSheet: View {
                 .padding(.horizontal, 10).padding(.vertical, 4)
                 .background(Color(red: 1, green: 0xE0 / 255, blue: 0x4D / 255), in: RoundedRectangle(cornerRadius: 12))
             HStack(spacing: 10) {
-                Text("🚲").font(.system(size: 25)).frame(width: 42, height: 42).background(QXColor.yellow, in: Circle())
+                // 与 Android AboutDialog 一致的 ic_app_badge 图标
+                Image("app_badge").resizable().scaledToFit()
+                    .frame(width: 42, height: 42)
                 Text("骑行侠").font(.system(size: 26, weight: .bold)).foregroundColor(QXColor.text)
             }.padding(.top, 14)
             Text("v6.60 稳定版").font(.system(size: 20, weight: .bold)).foregroundColor(QXColor.text).padding(.top, 16)
@@ -1223,8 +1317,7 @@ struct ScanSheet: View {
                 VStack {
                     HStack {
                         Button { scanner.stop(); dismiss() } label: {
-                            Image(systemName: "xmark").font(.system(size: 22, weight: .light)).foregroundColor(.white)
-                                .frame(width: 44, height: 44)
+                            ScanCloseIcon()
                         }.accessibilityLabel("关闭").padding(.leading, 10)
                         Spacer()
                     }
@@ -1232,8 +1325,9 @@ struct ScanSheet: View {
                     .padding(.top, 4)
                     Spacer()
                     HStack(spacing: 20) {
-                        scanTool(scanner.torchOn ? "关闭手电" : "手电筒", scanner.torchOn ? "flashlight.on.fill" : "flashlight.off.fill") { scanner.toggleTorch() }
-                        scanTool("相册", "photo.on.rectangle") { scanner.pauseAnalysis(); showAlbum = true }
+                        scanTool(scanner.torchOn ? "关闭手电" : "手电筒",
+                                 icon: { ScanTorchIcon(on: scanner.torchOn) }) { scanner.toggleTorch() }
+                        scanTool("相册", icon: { ScanAlbumIcon() }) { scanner.pauseAnalysis(); showAlbum = true }
                     }.padding(.bottom, 48)
                 }
 
@@ -1303,12 +1397,14 @@ struct ScanSheet: View {
         }
     }
 
-    private func scanTool(_ title: String, _ icon: String, action: @escaping () -> Void) -> some View {
+    private func scanTool<Icon: View>(_ title: String, @ViewBuilder icon: () -> Icon,
+                                      action: @escaping () -> Void) -> some View {
         Button(action: action) {
-            VStack(spacing: 7) {
-                Image(systemName: icon).font(.system(size: 27, weight: .light))
-                Text(title).font(.system(size: 12))
-            }.foregroundColor(.white).frame(width: 96)
+            VStack(spacing: 6) {
+                icon().frame(width: 38, height: 38)
+                Text(title).font(.system(size: 11))
+                    .foregroundColor(.white.opacity(0xDD / 255))
+            }.frame(width: 96)
         }
     }
 
@@ -1374,6 +1470,93 @@ struct ScanResultPanel: View {
         }
         .padding(.horizontal, 20).padding(.top, 16).padding(.bottom, 18)
         .background(Color.white, in: RoundedRectangle(cornerRadius: 20))
+    }
+}
+
+/// 关闭：半透明圆形底 + 白色 ✕（对应 Android ScanActivity.IconView TYPE_CLOSE）
+struct ScanCloseIcon: View {
+    var body: some View {
+        Canvas { context, size in
+            let s = min(size.width, size.height)
+            let ox = (size.width - s) / 2, oy = (size.height - s) / 2
+            let disc = CGRect(x: ox + s / 2 - s * 0.34, y: oy + s / 2 - s * 0.34,
+                              width: s * 0.68, height: s * 0.68)
+            context.fill(Path(ellipseIn: disc), with: .color(.black.opacity(0x40 / 255)))
+            var cross = Path()
+            cross.move(to: CGPoint(x: ox + s * 0.35, y: oy + s * 0.35))
+            cross.addLine(to: CGPoint(x: ox + s * 0.65, y: oy + s * 0.65))
+            cross.move(to: CGPoint(x: ox + s * 0.65, y: oy + s * 0.35))
+            cross.addLine(to: CGPoint(x: ox + s * 0.35, y: oy + s * 0.65))
+            context.stroke(cross, with: .color(.white),
+                           style: StrokeStyle(lineWidth: 1.9, lineCap: .round, lineJoin: .round))
+        }
+        .frame(width: 44, height: 44)
+    }
+}
+
+/// 手电筒：筒身折线；开启时美团黄填充并多两道光线（对应 Android TYPE_TORCH）
+struct ScanTorchIcon: View {
+    let on: Bool
+
+    var body: some View {
+        Canvas { context, size in
+            let s = min(size.width, size.height)
+            let ox = (size.width - s) / 2, oy = (size.height - s) / 2
+            func point(_ x: CGFloat, _ y: CGFloat) -> CGPoint {
+                CGPoint(x: ox + s * x, y: oy + s * y)
+            }
+            var torch = Path()
+            torch.move(to: point(0.36, 0.24))
+            torch.addLine(to: point(0.64, 0.24))
+            torch.addLine(to: point(0.58, 0.46))
+            torch.addLine(to: point(0.58, 0.78))
+            torch.addLine(to: point(0.42, 0.78))
+            torch.addLine(to: point(0.42, 0.46))
+            torch.closeSubpath()
+            let color: Color = on ? QXColor.yellow : .white
+            if on { context.fill(torch, with: .color(color)) }
+            context.stroke(torch, with: .color(color),
+                           style: StrokeStyle(lineWidth: 1.9, lineCap: .round, lineJoin: .round))
+
+            var rays = Path()
+            rays.move(to: point(0.26, 0.34)); rays.addLine(to: point(0.14, 0.26))
+            rays.move(to: point(0.74, 0.34)); rays.addLine(to: point(0.86, 0.26))
+            if on {
+                rays.move(to: point(0.30, 0.52)); rays.addLine(to: point(0.16, 0.52))
+                rays.move(to: point(0.70, 0.52)); rays.addLine(to: point(0.84, 0.52))
+            }
+            context.stroke(rays, with: .color(color),
+                           style: StrokeStyle(lineWidth: 1.9, lineCap: .round))
+        }
+        .frame(width: 38, height: 38)
+    }
+}
+
+/// 相册：圆角相框 + 太阳 + 山形（对应 Android TYPE_ALBUM）
+struct ScanAlbumIcon: View {
+    var body: some View {
+        Canvas { context, size in
+            let s = min(size.width, size.height)
+            let ox = (size.width - s) / 2, oy = (size.height - s) / 2
+            let l = ox + s * 0.14, t = oy + s * 0.20
+            let r = ox + s * 0.86, b = oy + s * 0.80
+            let frame = Path(roundedRect: CGRect(x: l, y: t, width: r - l, height: b - t),
+                             cornerRadius: s * 0.14)
+            context.stroke(frame, with: .color(.white),
+                           style: StrokeStyle(lineWidth: 1.9, lineCap: .round, lineJoin: .round))
+            let sun = CGRect(x: l + s * 0.24 - s * 0.055, y: t + s * 0.20 - s * 0.055,
+                             width: s * 0.11, height: s * 0.11)
+            context.stroke(Path(ellipseIn: sun), with: .color(.white), lineWidth: 1.9)
+            var hill = Path()
+            hill.move(to: CGPoint(x: l + s * 0.05, y: b - s * 0.06))
+            hill.addLine(to: CGPoint(x: l + s * 0.34, y: b - s * 0.34))
+            hill.addLine(to: CGPoint(x: l + s * 0.52, y: b - s * 0.16))
+            hill.addLine(to: CGPoint(x: l + s * 0.64, y: b - s * 0.28))
+            hill.addLine(to: CGPoint(x: r - s * 0.05, y: b - s * 0.06))
+            context.stroke(hill, with: .color(.white),
+                           style: StrokeStyle(lineWidth: 1.9, lineCap: .round, lineJoin: .round))
+        }
+        .frame(width: 38, height: 38)
     }
 }
 

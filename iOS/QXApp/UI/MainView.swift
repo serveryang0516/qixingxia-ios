@@ -330,7 +330,7 @@ struct MainView: View {
                 Settings.set("map_satellite", model.satellite)
             }
             railDivider
-            railButton("罗盘") { model.toggleCompass() }
+            railButton("罗盘", active: model.compassEnabled) { model.toggleCompass() }
             railDivider
             railButton("列表") { sheet = .bikeList }
             railDivider
@@ -358,13 +358,20 @@ struct MainView: View {
             .padding(.vertical, 2)
     }
 
-    private func railButton(_ title: String, action: @escaping () -> Void) -> some View {
+    private func railButton(_ title: String, active: Bool = false,
+                            action: @escaping () -> Void) -> some View {
         Button(action: action) {
             Text(title)
                 .font(.system(size: 12, weight: .bold))
                 .foregroundColor(QXColor.text)
                 .frame(maxWidth: .infinity)
                 .frame(height: 34)
+                // 与 Android 一致：开启态只用美团黄底 + 浅灰描边反馈，文案不变。
+                .background(active ? QXColor.yellow : Color.clear,
+                            in: RoundedRectangle(cornerRadius: 14))
+                .overlay(RoundedRectangle(cornerRadius: 14)
+                    .stroke(active ? Color(red: 0xE3 / 255, green: 0xE5 / 255, blue: 0xE9 / 255) : Color.clear,
+                            lineWidth: 1))
                 .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
@@ -380,7 +387,8 @@ struct MainView: View {
                         .frame(width: 26, height: 26)
                 }
             }
-            CompassDial(angle: model.findTargetAngle ?? 0)
+            CompassDial(angle: model.findTargetAngle,
+                        heading: model.location.heading ?? 0)
                 .frame(width: 120, height: 120)
                 .padding(.top, 2)
             Text(model.findTargetDistance.map { formatDistance($0) } ?? "等待定位")
@@ -760,9 +768,11 @@ struct MeituanConfirmDialog: View {
 struct CrosshairPin: View {
     var body: some View {
         ZStack {
-            Circle().fill(QXColor.orange.opacity(0.24)).frame(width: 20, height: 20)
+            // 与 Android PinFactory.unifiedPin(STYLE_ANCHOR) 同一套几何：60 画布缩到 20pt
+            Circle().fill(Color.black.opacity(0.2)).frame(width: 12.7, height: 12.7)
+                .offset(x: 0.5, y: 0.83)
+            Circle().fill(QXColor.orange.opacity(0.235)).frame(width: 18, height: 18)
             Circle().fill(QXColor.orange).frame(width: 12.7, height: 12.7)
-                .shadow(color: .black.opacity(0.2), radius: 0.5, x: 0.5, y: 0.8)
             Circle().fill(Color.white).frame(width: 4.7, height: 4.7)
             Circle().fill(QXColor.orange).frame(width: 2.7, height: 2.7)
         }
@@ -808,33 +818,85 @@ struct BatteryBadge: View {
 }
 
 struct CompassDial: View {
-    let angle: Double
+    /// 目标相对正北的角度（手机朝向已扣除），nil 表示还没有目标。
+    let angle: Double?
+    /// 手机朝向，刻度盘与 N/E/S/W 随它旋转。
+    let heading: Double
 
     var body: some View {
-        ZStack {
-            Canvas { context, size in
-                let center = CGPoint(x: size.width / 2, y: size.height / 2)
-                let radius = min(size.width, size.height) / 2 - 5
-                for tick in 0..<60 {
-                    let radians = Double(tick) * .pi / 30 - .pi / 2
-                    let major = tick % 5 == 0
-                    let inner = radius - (major ? 8 : 4)
-                    var path = Path()
-                    path.move(to: CGPoint(x: center.x + cos(radians) * inner,
-                                          y: center.y + sin(radians) * inner))
-                    path.addLine(to: CGPoint(x: center.x + cos(radians) * radius,
-                                             y: center.y + sin(radians) * radius))
-                    context.stroke(path, with: .color(major ? QXColor.text : QXColor.sub.opacity(0.55)),
-                                   lineWidth: major ? 1.5 : 0.8)
-                }
+        Canvas { context, size in
+            let side = min(size.width, size.height)
+            let center = CGPoint(x: size.width / 2, y: size.height / 2)
+            let radius = side / 2 - 6
+            let actualHeading = heading
+
+            // 与 Android FindCompassView 一致：浅灰底盘 + 浅灰描边
+            let base = Path(ellipseIn: CGRect(x: center.x - radius, y: center.y - radius,
+                                              width: radius * 2, height: radius * 2))
+            context.fill(base, with: .color(Color(red: 0xF7 / 255, green: 0xF8 / 255, blue: 0xFA / 255)))
+            context.stroke(base, with: .color(Color(red: 0xE6 / 255, green: 0xE8 / 255, blue: 0xEC / 255)),
+                           lineWidth: 1)
+
+            // 每 10° 一根刻度，45° 的整数倍为主刻度
+            for degree in stride(from: 0, to: 360, by: 10) {
+                let radians = (Double(degree) - actualHeading - 90) * .pi / 180
+                let major = degree % 45 == 0
+                let inner = radius - (major ? 10 : 5)
+                let dx = CGFloat(cos(radians)), dy = CGFloat(sin(radians))
+                var tick = Path()
+                tick.move(to: CGPoint(x: center.x + dx * inner,
+                                      y: center.y + dy * inner))
+                tick.addLine(to: CGPoint(x: center.x + dx * (radius - 2),
+                                         y: center.y + dy * (radius - 2)))
+                context.stroke(tick,
+                               with: .color(major ? QXColor.text
+                                                  : Color(red: 0xCB / 255, green: 0xD0 / 255, blue: 0xD6 / 255)),
+                               style: StrokeStyle(lineWidth: major ? 2 : 1, lineCap: .round))
             }
-            Text("北").font(.system(size: 11, weight: .bold)).foregroundColor(QXColor.red).offset(y: -39)
-            Image(systemName: "location.north.fill")
-                .font(.system(size: 40, weight: .bold))
-                .foregroundColor(QXColor.blue)
-                .rotationEffect(.degrees(angle))
-            Circle().fill(Color.white).frame(width: 10, height: 10)
-            Circle().fill(QXColor.text).frame(width: 4, height: 4)
+
+            let names = ["N", "E", "S", "W"]
+            for (index, name) in names.enumerated() {
+                let radians = (Double(index) * 90 - actualHeading - 90) * .pi / 180
+                let textRadius = radius - 21
+                let point = CGPoint(x: center.x + CGFloat(cos(radians)) * textRadius,
+                                    y: center.y + CGFloat(sin(radians)) * textRadius)
+                context.draw(Text(name)
+                    .font(.system(size: 11, weight: index == 0 ? .bold : .regular))
+                    .foregroundColor(index == 0
+                                     ? Color(red: 0xE6 / 255, green: 0x4A / 255, blue: 0x19 / 255)
+                                     : QXColor.sub),
+                             at: point)
+            }
+
+            if let angle {
+                // 目标箭头：美团黄三角 + 圆盘边缘的黄色圆点
+                let radians = (angle - 90) * .pi / 180
+                let ux = CGFloat(cos(radians))
+                let uy = CGFloat(sin(radians))
+                let px = -uy, py = ux
+                let tip = CGPoint(x: center.x + ux * radius * 0.62,
+                                  y: center.y + uy * radius * 0.62)
+                let basePoint = CGPoint(x: center.x - ux * radius * 0.18,
+                                        y: center.y - uy * radius * 0.18)
+                let half = radius * 0.16
+                var arrow = Path()
+                arrow.move(to: tip)
+                arrow.addLine(to: CGPoint(x: basePoint.x + px * half, y: basePoint.y + py * half))
+                arrow.addLine(to: CGPoint(x: basePoint.x - px * half, y: basePoint.y - py * half))
+                arrow.closeSubpath()
+                context.fill(arrow, with: .color(QXColor.yellow))
+
+                let rim = CGRect(x: center.x + ux * (radius - 3) - 4,
+                                 y: center.y + uy * (radius - 3) - 4,
+                                 width: 8, height: 8)
+                context.fill(Path(ellipseIn: rim), with: .color(QXColor.yellow))
+            }
+
+            // 中心：深色圆点 + 白色小点
+            context.fill(Path(ellipseIn: CGRect(x: center.x - 7, y: center.y - 7,
+                                                 width: 14, height: 14)), with: .color(QXColor.text))
+            context.fill(Path(ellipseIn: CGRect(x: center.x - 2, y: center.y - 2,
+                                                 width: 4, height: 4)), with: .color(.white))
         }
     }
 }

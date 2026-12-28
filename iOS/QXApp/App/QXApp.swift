@@ -56,7 +56,6 @@ struct SplashView: View {
                         .resizable()
                         .scaledToFit()
                         .frame(width: 54, height: 54)
-                        .clipShape(RoundedRectangle(cornerRadius: 12))
                     VStack(alignment: .leading, spacing: 3) {
                         Text("骑行侠")
                             .font(.system(size: 21, weight: .bold))
