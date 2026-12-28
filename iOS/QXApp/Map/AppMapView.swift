@@ -161,6 +161,8 @@ struct AMapBikeMapView: UIViewRepresentable {
         private var bikeModels: [ObjectIdentifier: (pin: BikePin, count: Int, selected: Bool, ble: Bool)] = [:]
         private var dropAnnotation: MAPointAnnotation?
         private var meAnnotation: MAPointAnnotation?
+        private var parkingAnnotations: [MAPointAnnotation] = []
+        private var parkingIds: Set<ObjectIdentifier> = []
         private var overlayTypes: [ObjectIdentifier: Int] = [:]
         private var dropLocked = true
         private var dropInParking = false
@@ -348,6 +350,12 @@ struct AMapBikeMapView: UIViewRepresentable {
             }
             overlayTypes.removeAll()
 
+            if !parkingAnnotations.isEmpty {
+                mapView.removeAnnotations(parkingAnnotations)
+                parkingAnnotations.removeAll()
+                parkingIds.removeAll()
+            }
+
             for fence in fences where fence.points.count >= 3 {
                 var points = fence.type == 102
                     ? Self.expanded(fence.points, padding: GeoGeometry.parkingPadMeters)
@@ -355,6 +363,16 @@ struct AMapBikeMapView: UIViewRepresentable {
                 guard let polygon = MAPolygon(coordinates: &points, count: UInt(points.count)) else { continue }
                 overlayTypes[ObjectIdentifier(polygon)] = fence.type
                 mapView.add(polygon)
+                if fence.type == 102 {
+                    let count = Double(fence.points.count)
+                    let annotation = MAPointAnnotation()
+                    annotation.coordinate = CLLocationCoordinate2D(
+                        latitude: fence.points.reduce(0) { $0 + $1.lat } / count,
+                        longitude: fence.points.reduce(0) { $0 + $1.lng } / count)
+                    parkingAnnotations.append(annotation)
+                    parkingIds.insert(ObjectIdentifier(annotation))
+                    mapView.addAnnotation(annotation)
+                }
             }
         }
 
@@ -395,8 +413,8 @@ struct AMapBikeMapView: UIViewRepresentable {
             for (key, annotation) in bikeAnnotations {
                 guard let model = bikeModels[ObjectIdentifier(annotation)], model.count <= 1 else { continue }
                 let point = mapView.convert(annotation.coordinate, toPointTo: mapView)
-                let halfWidth: CGFloat = 17
-                let height: CGFloat = 52
+                let halfWidth: CGFloat = 16
+                let height: CGFloat = 43
                 let pad: CGFloat = 18
                 if center.x < point.x - halfWidth - pad || center.x > point.x + halfWidth + pad { continue }
                 if center.y < point.y - height - pad || center.y > point.y + pad { continue }
@@ -425,6 +443,8 @@ struct AMapBikeMapView: UIViewRepresentable {
                 identifier = "qx-drop"
             } else if let me = meAnnotation, annotation === me {
                 identifier = "qx-me"
+            } else if parkingIds.contains(ObjectIdentifier(annotation)) {
+                identifier = "qx-parking"
             } else {
                 identifier = "qx-bike"
             }
@@ -439,8 +459,13 @@ struct AMapBikeMapView: UIViewRepresentable {
             } else if identifier == "qx-drop" {
                 let image = MapArt.drop(locked: dropLocked, inParking: dropInParking)
                 view.image = image
-                view.centerOffset = CGPoint(x: 0, y: -image.size.height / 2)
+                // Android 红点 anchor 为 (0.5, 0.78)
+                view.centerOffset = CGPoint(x: 0, y: -image.size.height * 0.28)
                 view.isDraggable = !dropLocked
+            } else if identifier == "qx-parking" {
+                view.image = MapArt.parking()
+                view.centerOffset = .zero
+                view.isUserInteractionEnabled = false
             } else if let model = bikeModels[ObjectIdentifier(annotation)] {
                 let image = MapArt.bike(pin: model.pin, selected: model.selected,
                                         count: model.count, ble: model.ble)

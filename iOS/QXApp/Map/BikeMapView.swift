@@ -96,6 +96,15 @@ struct BikeMapView: UIViewRepresentable {
         }
     }
 
+    /// P 停车点标记，与 Android 每块 102 围栏中心绘制一个 P 一致
+    final class ParkingAnnotation: NSObject, MKAnnotation {
+        @objc dynamic var coordinate: CLLocationCoordinate2D
+
+        init(coordinate: CLLocationCoordinate2D) {
+            self.coordinate = coordinate
+        }
+    }
+
     // MARK: - Coordinator
 
     final class Coordinator: NSObject, MKMapViewDelegate, UIGestureRecognizerDelegate {
@@ -111,6 +120,7 @@ struct BikeMapView: UIViewRepresentable {
         private var bikeAnnotations: [String: BikeAnnotation] = [:]
         private var dropAnnotation: DropAnnotation?
         private var meAnnotation: MeAnnotation?
+        private var parkingAnnotations: [ParkingAnnotation] = []
         private var overlayTypes: [ObjectIdentifier: Int] = [:]
 
         private var lastBikesSignature: Int?
@@ -316,18 +326,30 @@ struct BikeMapView: UIViewRepresentable {
             mapView.removeOverlays(old)
             overlayTypes.removeAll()
 
+            if !parkingAnnotations.isEmpty {
+                mapView.removeAnnotations(parkingAnnotations)
+                parkingAnnotations.removeAll()
+            }
+
             for fence in fences where fence.points.count >= 3 {
                 var coordinates = fence.points.map {
                     CLLocationCoordinate2D(latitude: $0.lat, longitude: $0.lng)
                 }
-                var polygon = MKPolygon(coordinates: coordinates, count: coordinates.count)
                 if fence.type == 102 {
                     // 与 Android 一致：P 点向外扩 15 米后绘制。
                     coordinates = Self.expanded(fence.points, padding: GeoGeometry.parkingPadMeters)
-                    polygon = MKPolygon(coordinates: coordinates, count: coordinates.count)
                 }
+                let polygon = MKPolygon(coordinates: coordinates, count: coordinates.count)
                 overlayTypes[ObjectIdentifier(polygon)] = fence.type
                 mapView.addOverlay(polygon)
+                if fence.type == 102 {
+                    let count = Double(fence.points.count)
+                    let annotation = ParkingAnnotation(coordinate: CLLocationCoordinate2D(
+                        latitude: fence.points.reduce(0) { $0 + $1.lat } / count,
+                        longitude: fence.points.reduce(0) { $0 + $1.lng } / count))
+                    parkingAnnotations.append(annotation)
+                    mapView.addAnnotation(annotation)
+                }
             }
         }
 
@@ -372,8 +394,8 @@ struct BikeMapView: UIViewRepresentable {
             var bestDistance = CGFloat.greatestFiniteMagnitude
             for (_, annotation) in bikeAnnotations where annotation.displayCount <= 1 {
                 let point = mapView.convert(annotation.coordinate, toPointTo: mapView)
-                let halfWidth: CGFloat = 17
-                let height: CGFloat = 52
+                let halfWidth: CGFloat = 16
+                let height: CGFloat = 43
                 let pad: CGFloat = 18
                 if center.x < point.x - halfWidth - pad || center.x > point.x + halfWidth + pad { continue }
                 if center.y < point.y - height - pad || center.y > point.y + pad { continue }
@@ -419,7 +441,8 @@ struct BikeMapView: UIViewRepresentable {
                 view.displayPriority = .required
                 let image = MapArt.drop(locked: drop.locked, inParking: drop.inParking)
                 view.image = image
-                view.centerOffset = CGPoint(x: 0, y: -image.size.height / 2)
+                // Android 红点 anchor 为 (0.5, 0.78)
+                view.centerOffset = CGPoint(x: 0, y: -image.size.height * 0.28)
                 view.isDraggable = !drop.locked
                 return view
             }
@@ -431,6 +454,17 @@ struct BikeMapView: UIViewRepresentable {
                 view.canShowCallout = false
                 view.displayPriority = .required
                 view.image = MapArt.me()
+                view.isUserInteractionEnabled = false
+                return view
+            }
+            if annotation is ParkingAnnotation {
+                let identifier = "qx-parking"
+                let view = (mapView.dequeueReusableAnnotationView(withIdentifier: identifier) as? MKAnnotationView)
+                    ?? MKAnnotationView(annotation: annotation, reuseIdentifier: identifier)
+                view.annotation = annotation
+                view.canShowCallout = false
+                view.displayPriority = .defaultHigh
+                view.image = MapArt.parking()
                 view.isUserInteractionEnabled = false
                 return view
             }
@@ -569,49 +603,75 @@ enum MapArt {
     }()
 
     private static func renderBike(pin: BikePin, selected: Bool, ble: Bool, suffix: String) -> UIImage {
-        let size = CGSize(width: 34, height: 52)
+        // 与 Android PinFactory.bike 同一套几何参数：96×128 画布按 1/3 缩放到 pt，
+        // 因此 iOS 端图钉的物理像素尺寸与安卓 3x 屏一致。
+        let hasSuffix = !suffix.isEmpty
+        let size = CGSize(width: 32, height: hasSuffix ? 42.67 : 37.33)
         return UIGraphicsImageRenderer(size: size).image { context in
             let cg = context.cgContext
-            let center = CGPoint(x: 17, y: 19)
-            cg.setFillColor(UIColor.black.withAlphaComponent(0.18).cgColor)
-            cg.fillEllipse(in: CGRect(x: center.x - 12, y: center.y - 9, width: 27, height: 27))
+            let cx: CGFloat = 16
+            let cy: CGFloat = 14.67
+            let r: CGFloat = 12.67
+            cg.setFillColor(UIColor.black.withAlphaComponent(0.2).cgColor)
+            cg.fillEllipse(in: CGRect(x: cx - r + 0.67, y: cy - r + 1, width: r * 2, height: r * 2))
             if selected {
-                cg.setFillColor(blue.withAlphaComponent(0.35).cgColor)
-                cg.fillEllipse(in: CGRect(x: center.x - 16, y: center.y - 16, width: 32, height: 32))
+                cg.setFillColor(blue.withAlphaComponent(0.2).cgColor)
+                cg.fillEllipse(in: CGRect(x: cx - r - 2, y: cy - r - 2,
+                                          width: (r + 2) * 2, height: (r + 2) * 2))
+                cg.setFillColor(blue.withAlphaComponent(0.4).cgColor)
+                cg.fillEllipse(in: CGRect(x: cx - r - 1, y: cy - r - 1,
+                                          width: (r + 1) * 2, height: (r + 1) * 2))
             }
             cg.setFillColor(yellow.cgColor)
-            cg.fillEllipse(in: CGRect(x: center.x - 14, y: center.y - 14, width: 28, height: 28))
+            cg.fillEllipse(in: CGRect(x: cx - r, y: cy - r, width: r * 2, height: r * 2))
             cg.setStrokeColor((selected ? blue : UIColor.white).cgColor)
-            cg.setLineWidth(selected ? 3 : 2)
-            cg.strokeEllipse(in: CGRect(x: center.x - 14, y: center.y - 14, width: 28, height: 28))
-            ("🚲" as NSString).draw(in: CGRect(x: center.x - 9, y: center.y - 10, width: 18, height: 20),
-                                    withAttributes: [.font: UIFont.systemFont(ofSize: 15)])
-            if ble {
-                cg.setFillColor(blue.cgColor)
-                cg.fillEllipse(in: CGRect(x: center.x + 5, y: center.y - 18, width: 11, height: 11))
-                ("⚡" as NSString).draw(in: CGRect(x: center.x + 5.5, y: center.y - 18, width: 10, height: 11),
-                                        withAttributes: [.font: UIFont.systemFont(ofSize: 8)])
-            }
+            cg.setLineWidth(selected ? 2.67 : 1.67)
+            cg.strokeEllipse(in: CGRect(x: cx - r, y: cy - r, width: r * 2, height: r * 2))
+            ("🚲" as NSString).draw(in: CGRect(x: cx - 6.67, y: cy - 2.33, width: 13.33, height: 13.33),
+                                    withAttributes: [.font: UIFont.systemFont(ofSize: 13.33)])
             if pin.battery >= 0 {
-                let barRect = CGRect(x: 8, y: 36, width: 18, height: 6)
+                let barW: CGFloat = 19.33
+                let barH: CGFloat = 4
+                let barX = cx - barW / 2
+                let barY = cy + r - 2.67
                 UIColor.white.setFill()
-                UIBezierPath(roundedRect: barRect, cornerRadius: 3).fill()
+                UIBezierPath(roundedRect: CGRect(x: barX - 0.67, y: barY - 0.67,
+                                                 width: barW + 1.33, height: barH + 1.33),
+                             cornerRadius: 2.33).fill()
+                UIColor(red: 0xD9 / 255, green: 0xDC / 255, blue: 0xE1 / 255, alpha: 1).setFill()
+                UIBezierPath(roundedRect: CGRect(x: barX, y: barY, width: barW, height: barH),
+                             cornerRadius: 2).fill()
                 let level = CGFloat(max(0, min(100, pin.battery))) / 100
-                let color = pin.battery >= 60 ? UIColor(red: 0x12 / 255, green: 0xB7 / 255, blue: 0x6A / 255, alpha: 1)
-                    : pin.battery >= 25 ? UIColor(red: 1, green: 0x8A / 255, blue: 0, alpha: 1)
-                    : UIColor(red: 0xE5 / 255, green: 0x48 / 255, blue: 0x4D / 255, alpha: 1)
+                let color = pin.battery < 30
+                    ? UIColor(red: 0xE5 / 255, green: 0x48 / 255, blue: 0x4D / 255, alpha: 1)
+                    : pin.battery < 60
+                        ? UIColor(red: 0xF2 / 255, green: 0x71 / 255, blue: 0x1C / 255, alpha: 1)
+                        : UIColor(red: 0x12 / 255, green: 0xB7 / 255, blue: 0x6A / 255, alpha: 1)
                 color.setFill()
-                UIBezierPath(roundedRect: CGRect(x: 8, y: 36, width: max(1.5, 18 * level), height: 6),
-                             cornerRadius: 3).fill()
-            }
-            if !suffix.isEmpty {
-                let attributes: [NSAttributedString.Key: Any] = [
-                    .font: UIFont.systemFont(ofSize: 9, weight: .bold),
+                UIBezierPath(roundedRect: CGRect(x: barX, y: barY,
+                                                 width: max(0.7, barW * level), height: barH),
+                             cornerRadius: 2).fill()
+                let pct = "\(pin.battery)%" as NSString
+                let pctAttributes: [NSAttributedString.Key: Any] = [
+                    .font: UIFont.systemFont(ofSize: 3.67, weight: .bold),
                     .foregroundColor: textColor
+                ]
+                let pctWidth = pct.size(withAttributes: pctAttributes).width
+                pct.draw(at: CGPoint(x: cx - pctWidth / 2, y: barY - 5),
+                         withAttributes: pctAttributes)
+            }
+            if hasSuffix {
+                UIColor(red: 0x3A / 255, green: 0x3D / 255, blue: 0x45 / 255, alpha: 0.7).setFill()
+                UIBezierPath(roundedRect: CGRect(x: 4, y: size.height - 11, width: 24, height: 7.33),
+                             cornerRadius: 2.33).fill()
+                let attributes: [NSAttributedString.Key: Any] = [
+                    .font: UIFont.systemFont(ofSize: 5.67, weight: .bold),
+                    .foregroundColor: UIColor.white
                 ]
                 let text = suffix as NSString
                 let width = text.size(withAttributes: attributes).width
-                text.draw(at: CGPoint(x: (size.width - width) / 2, y: 42.5), withAttributes: attributes)
+                text.draw(at: CGPoint(x: (size.width - width) / 2, y: size.height - 8.67),
+                          withAttributes: attributes)
             }
         }
     }
@@ -619,24 +679,27 @@ enum MapArt {
     static func cluster(count: Int) -> UIImage {
         let key = "c\(count)" as NSString
         if let cached = bikeCache.object(forKey: key) { return cached }
-        let size = CGSize(width: 37, height: 37)
+        // Android cluster：110×110 画布，半径 46，白边 7，数字 42/48
+        let size = CGSize(width: 36.67, height: 36.67)
         let image = UIGraphicsImageRenderer(size: size).image { context in
             let cg = context.cgContext
-            cg.setFillColor(UIColor.black.withAlphaComponent(0.18).cgColor)
-            cg.fillEllipse(in: CGRect(x: 3, y: 4, width: 31, height: 31))
+            let center = CGPoint(x: 18.33, y: 18.33)
+            let r: CGFloat = 15.33
+            cg.setFillColor(UIColor.black.withAlphaComponent(0.2).cgColor)
+            cg.fillEllipse(in: CGRect(x: center.x - r + 1, y: center.y - r + 1.33,
+                                      width: r * 2, height: r * 2))
             cg.setFillColor(yellow.cgColor)
-            cg.fillEllipse(in: CGRect(x: 2, y: 2, width: 31, height: 31))
+            cg.fillEllipse(in: CGRect(x: center.x - r, y: center.y - r, width: r * 2, height: r * 2))
             cg.setStrokeColor(UIColor.white.cgColor)
-            cg.setLineWidth(2)
-            cg.strokeEllipse(in: CGRect(x: 2, y: 2, width: 31, height: 31))
+            cg.setLineWidth(2.33)
+            cg.strokeEllipse(in: CGRect(x: center.x - r, y: center.y - r, width: r * 2, height: r * 2))
             let attributes: [NSAttributedString.Key: Any] = [
-                .font: UIFont.systemFont(ofSize: 14, weight: .bold),
+                .font: UIFont.systemFont(ofSize: count >= 10 ? 14 : 16, weight: .bold),
                 .foregroundColor: textColor
             ]
             let text = "\(count)" as NSString
             let textSize = text.size(withAttributes: attributes)
-            text.draw(at: CGPoint(x: (size.width - textSize.width) / 2,
-                                  y: (size.height - textSize.height) / 2),
+            text.draw(at: CGPoint(x: center.x - textSize.width / 2, y: center.y - textSize.height / 2),
                       withAttributes: attributes)
         }
         bikeCache.setObject(image, forKey: key)
@@ -644,48 +707,91 @@ enum MapArt {
     }
 
     static func me() -> UIImage {
-        let size = CGSize(width: 18, height: 18)
+        // Android STYLE_ME：60×60 画布，蓝色光晕 + 蓝圆 + 白点 + 蓝心
+        let size = CGSize(width: 20, height: 20)
         return UIGraphicsImageRenderer(size: size).image { context in
             let cg = context.cgContext
+            let center = CGPoint(x: 10, y: 10)
+            cg.setFillColor(UIColor.black.withAlphaComponent(0.2).cgColor)
+            cg.fillEllipse(in: CGRect(x: center.x - 6.33 + 0.5, y: center.y - 6.33 + 0.83,
+                                      width: 12.67, height: 12.67))
+            cg.setFillColor(blue.withAlphaComponent(0.24).cgColor)
+            cg.fillEllipse(in: CGRect(x: center.x - 9, y: center.y - 9, width: 18, height: 18))
+            cg.setFillColor(UIColor(red: 0x2E / 255, green: 0x7C / 255, blue: 0xF6 / 255, alpha: 1).cgColor)
+            cg.fillEllipse(in: CGRect(x: center.x - 6.33, y: center.y - 6.33,
+                                      width: 12.67, height: 12.67))
             cg.setFillColor(UIColor.white.cgColor)
-            cg.fillEllipse(in: CGRect(x: 0, y: 0, width: 18, height: 18))
-            cg.setFillColor(blue.cgColor)
-            cg.fillEllipse(in: CGRect(x: 2, y: 2, width: 14, height: 14))
-            cg.setFillColor(UIColor.white.cgColor)
-            cg.fillEllipse(in: CGRect(x: 6, y: 6, width: 6, height: 6))
+            cg.fillEllipse(in: CGRect(x: center.x - 2.33, y: center.y - 2.33,
+                                      width: 4.67, height: 4.67))
+            cg.setFillColor(UIColor(red: 0x2E / 255, green: 0x7C / 255, blue: 0xF6 / 255, alpha: 1).cgColor)
+            cg.fillEllipse(in: CGRect(x: center.x - 1.33, y: center.y - 1.33,
+                                      width: 2.67, height: 2.67))
         }
     }
 
     static func drop(locked: Bool, inParking: Bool) -> UIImage {
-        let size = CGSize(width: 26, height: 34)
+        // 与 Android unifiedPin 的 DROP 样式一致：正圆、无尖角、无白描边。
+        let size = CGSize(width: 20, height: 20)
         let color = inParking
             ? UIColor(red: 0x12 / 255, green: 0xB7 / 255, blue: 0x6A / 255, alpha: 1)
             : UIColor(red: 0xF2 / 255, green: 0x71 / 255, blue: 0x1C / 255, alpha: 1)
         return UIGraphicsImageRenderer(size: size).image { context in
             let cg = context.cgContext
-            let tail = UIBezierPath()
-            tail.move(to: CGPoint(x: 13, y: 33))
-            tail.addLine(to: CGPoint(x: 7, y: 22))
-            tail.addLine(to: CGPoint(x: 19, y: 22))
-            tail.close()
+            let center = CGPoint(x: 10, y: 10)
+            cg.setFillColor(UIColor.black.withAlphaComponent(0.2).cgColor)
+            cg.fillEllipse(in: CGRect(x: center.x - 6.33 + 0.5, y: center.y - 6.33 + 0.83,
+                                      width: 12.67, height: 12.67))
             color.setFill()
-            tail.fill()
-            cg.setFillColor(UIColor.black.withAlphaComponent(0.18).cgColor)
-            cg.fillEllipse(in: CGRect(x: 2, y: 2, width: 24, height: 24))
-            color.setFill()
-            cg.fillEllipse(in: CGRect(x: 1, y: 1, width: 24, height: 24))
-            cg.setStrokeColor(UIColor.white.cgColor)
-            cg.setLineWidth(2)
-            cg.strokeEllipse(in: CGRect(x: 1, y: 1, width: 24, height: 24))
-            let symbol = inParking ? "✓" : (locked ? "锁" : "!")
+            cg.fillEllipse(in: CGRect(x: center.x - 6.33, y: center.y - 6.33,
+                                      width: 12.67, height: 12.67))
+            if inParking {
+                cg.setStrokeColor(UIColor.white.cgColor)
+                cg.setLineWidth(1.33)
+                cg.setLineCap(.round)
+                cg.move(to: CGPoint(x: center.x - 2.67, y: center.y))
+                cg.addLine(to: CGPoint(x: center.x - 0.67, y: center.y + 2))
+                cg.addLine(to: CGPoint(x: center.x + 3, y: center.y - 2))
+                cg.strokePath()
+            } else {
+                let attributes: [NSAttributedString.Key: Any] = [
+                    .font: UIFont.systemFont(ofSize: 8.67, weight: .bold),
+                    .foregroundColor: UIColor.white
+                ]
+                let text = "!" as NSString
+                let textSize = text.size(withAttributes: attributes)
+                text.draw(at: CGPoint(x: center.x - textSize.width / 2, y: center.y - textSize.height / 2 + 1),
+                          withAttributes: attributes)
+            }
+        }
+    }
+
+    /// P 停车点标记：蓝色圆角方块 + 白色 P（对应 Android PinFactory.parking）
+    static func parking() -> UIImage {
+        let key = "parking" as NSString
+        if let cached = bikeCache.object(forKey: key) { return cached }
+        let size = CGSize(width: 20, height: 20)
+        let image = UIGraphicsImageRenderer(size: size).image { context in
+            UIColor.black.withAlphaComponent(0.2).setFill()
+            UIBezierPath(roundedRect: CGRect(x: 3.67, y: 4, width: 12.67, height: 12.67),
+                         cornerRadius: 4.67).fill()
+            UIColor(red: 0x0A / 255, green: 0x84 / 255, blue: 1, alpha: 1).setFill()
+            UIBezierPath(roundedRect: CGRect(x: 3.33, y: 3.33, width: 13.33, height: 13.33),
+                         cornerRadius: 4.67).fill()
+            UIColor.white.setStroke()
+            let border = UIBezierPath(roundedRect: CGRect(x: 3.33, y: 3.33, width: 13.33, height: 13.33),
+                                      cornerRadius: 4.67)
+            border.lineWidth = 1.33
+            border.stroke()
             let attributes: [NSAttributedString.Key: Any] = [
-                .font: UIFont.systemFont(ofSize: inParking ? 14 : (locked ? 10 : 15), weight: .bold),
+                .font: UIFont.systemFont(ofSize: 9.33, weight: .bold),
                 .foregroundColor: UIColor.white
             ]
-            let text = symbol as NSString
+            let text = "P" as NSString
             let textSize = text.size(withAttributes: attributes)
-            text.draw(at: CGPoint(x: (26 - textSize.width) / 2, y: (24 - textSize.height) / 2 + 1),
+            text.draw(at: CGPoint(x: 10 - textSize.width / 2, y: 10 - textSize.height / 2 + 0.5),
                       withAttributes: attributes)
         }
+        bikeCache.setObject(image, forKey: key)
+        return image
     }
 }

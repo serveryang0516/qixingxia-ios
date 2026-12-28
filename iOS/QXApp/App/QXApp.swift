@@ -52,13 +52,11 @@ struct SplashView: View {
             VStack {
                 Spacer()
                 HStack(spacing: 12) {
-                    ZStack {
-                        RoundedRectangle(cornerRadius: 12).fill(QXColor.yellow)
-                        Image(systemName: "bicycle")
-                            .font(.system(size: 28, weight: .bold))
-                            .foregroundColor(QXColor.text)
-                    }
-                    .frame(width: 54, height: 54)
+                    Image("app_badge")
+                        .resizable()
+                        .scaledToFit()
+                        .frame(width: 54, height: 54)
+                        .clipShape(RoundedRectangle(cornerRadius: 12))
                     VStack(alignment: .leading, spacing: 3) {
                         Text("骑行侠")
                             .font(.system(size: 21, weight: .bold))

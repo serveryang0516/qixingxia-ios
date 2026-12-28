@@ -31,6 +31,7 @@ struct MainView: View {
     @State private var toastText = ""
     @State private var notice: QXNotice?
     @State private var pendingAccountLogin = false
+    @State private var headerAutoHideTask: DispatchWorkItem?
 
     var body: some View {
         ZStack {
@@ -82,7 +83,7 @@ struct MainView: View {
                         .padding(.top, 6)
                         .transition(.move(edge: .top).combined(with: .opacity))
                 } else {
-                    Button { withAnimation(.easeOut(duration: 0.2)) { headerHidden = false } } label: {
+                    Button { showHeaderTemporarily() } label: {
                         Capsule()
                             .fill(Color(red: 0xB4 / 255, green: 0xBA / 255, blue: 0xC4 / 255))
                             .frame(width: 40, height: 5)
@@ -165,7 +166,8 @@ struct MainView: View {
         }
         .task { model.bootstrap() }
         .onAppear {
-            DispatchQueue.main.asyncAfter(deadline: .now() + 2.5) {
+            // 与 Android 一致：已登录时顶栏首次布局后立即收起，不再停留 2.5 秒。
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.15) {
                 if account.hasLocalAccount, !headerHidden {
                     withAnimation(.easeOut(duration: 0.2)) { headerHidden = true }
                 }
@@ -291,6 +293,7 @@ struct MainView: View {
     private var headerGesture: some Gesture {
         DragGesture(minimumDistance: 12).onEnded { value in
             if value.translation.height < -12 {
+                headerAutoHideTask?.cancel()
                 withAnimation(.easeOut(duration: 0.2)) { headerHidden = true }
             }
         }
@@ -298,10 +301,19 @@ struct MainView: View {
 
     private var headerPullGesture: some Gesture {
         DragGesture(minimumDistance: 6).onEnded { value in
-            if value.translation.height > 6 {
-                withAnimation(.easeOut(duration: 0.2)) { headerHidden = false }
-            }
+            if value.translation.height > 6 { showHeaderTemporarily() }
         }
+    }
+
+    /// 与 Android 一致：手动拉回顶栏后 4 秒自动收回
+    private func showHeaderTemporarily() {
+        withAnimation(.easeOut(duration: 0.2)) { headerHidden = false }
+        headerAutoHideTask?.cancel()
+        let task = DispatchWorkItem {
+            withAnimation(.easeOut(duration: 0.2)) { headerHidden = true }
+        }
+        headerAutoHideTask = task
+        DispatchQueue.main.asyncAfter(deadline: .now() + 4, execute: task)
     }
 
     private var mapRail: some View {

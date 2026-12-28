@@ -275,7 +275,7 @@ struct LoginSheet: View {
     @State private var showWeb = false
 
     var body: some View {
-        AndroidDialog(widthRatio: 0.9, heightRatio: 0.88, dim: 0.45, cornerRadius: 22) {
+        AndroidDialog(widthRatio: 0.92, heightRatio: 0.88, dim: 0.45, cornerRadius: 22) {
             VStack(spacing: 0) {
                 DialogHeader(title: "登录美团账户", subtitle: "登录后可查询订单、开锁与还车", titleSize: 19)
                     .padding(.bottom, 12)
