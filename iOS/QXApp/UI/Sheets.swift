@@ -280,7 +280,8 @@ struct LoginSheet: View {
                 DialogHeader(title: "登录美团账户", subtitle: "登录后可查询订单、开锁与还车", titleSize: 19)
                     .padding(.bottom, 12)
                 if showWeb || model.meituanToken.isEmpty {
-                    MeituanLoginView { cookie in model.applyMeituanCookie(cookie) }
+                    MeituanLoginView(onCookie: { cookie in model.applyMeituanCookie(cookie) },
+                                      onLog: { model.log($0) })
                         .clipShape(RoundedRectangle(cornerRadius: 12))
                     Text(model.statusText.isEmpty ? "登录成功后会自动获取并验证 Token" : model.statusText)
                         .font(.system(size: 11)).foregroundColor(QXColor.sub)
@@ -315,11 +316,20 @@ struct LoginSheet: View {
 
 struct MeituanLoginView: UIViewRepresentable {
     var onCookie: (String) -> Void
+    var onLog: (String) -> Void = { _ in }
+
+    /// 与 Android 端 LoginDialog 完全一致的 UA。
+    /// 用 iOS 默认 Safari UA 时，美团登录页会判定为非客户端环境，直接跳下载页/风控，登录必然失败。
+    static let loginUserAgent = "Mozilla/5.0 (Linux; Android 16; V2301A) AppleWebKit/537.36 "
+        + "(KHTML, like Gecko) Version/4.0 Chrome/138.0.7204.180 Mobile Safari/537.36"
 
     func makeUIView(context: Context) -> WKWebView {
         let config = WKWebViewConfiguration()
         config.defaultWebpagePreferences.allowsContentJavaScript = true
+        // 登录完成后可能用 window.open 回跳，缺这个开关会停在空白页
+        config.preferences.javaScriptCanOpenWindowsAutomatically = true
         let webView = WKWebView(frame: .zero, configuration: config)
+        webView.customUserAgent = MeituanLoginView.loginUserAgent
         webView.navigationDelegate = context.coordinator
         if let url = URL(string: "https://i.meituan.com/mttouch/page/login") {
             webView.load(URLRequest(url: url))
@@ -328,7 +338,7 @@ struct MeituanLoginView: UIViewRepresentable {
     }
 
     func updateUIView(_ webView: WKWebView, context: Context) {}
-    func makeCoordinator() -> Coordinator { Coordinator(onCookie: onCookie) }
+    func makeCoordinator() -> Coordinator { Coordinator(onCookie: onCookie, onLog: onLog) }
     static func dismantleUIView(_ webView: WKWebView, coordinator: Coordinator) {
         coordinator.stopMonitoring()
         webView.navigationDelegate = nil
@@ -352,21 +362,34 @@ struct MeituanLoginView: UIViewRepresentable {
 
     final class Coordinator: NSObject, WKNavigationDelegate {
         private let onCookie: (String) -> Void
+        private let onLog: (String) -> Void
         private var monitor: Timer?
         private var lastSignature = ""
         private var lastAttempt = Date.distantPast
         private var active = true
 
-        init(onCookie: @escaping (String) -> Void) { self.onCookie = onCookie }
+        init(onCookie: @escaping (String) -> Void, onLog: @escaping (String) -> Void) {
+            self.onCookie = onCookie
+            self.onLog = onLog
+        }
         deinit { monitor?.invalidate() }
 
         func webView(_ webView: WKWebView, didFinish navigation: WKNavigation!) {
+            onLog("美团登录页已加载完成")
             readCookies()
             guard monitor == nil else { return }
             monitor = Timer.scheduledTimer(withTimeInterval: 1.5, repeats: true) { [weak self, weak webView] _ in
                 guard webView != nil else { self?.stopMonitoring(); return }
                 self?.readCookies()
             }
+        }
+
+        func webView(_ webView: WKWebView, didFail navigation: WKNavigation!, withError error: Error) {
+            onLog("美团登录页加载失败：\(error.localizedDescription)")
+        }
+
+        func webView(_ webView: WKWebView, didFailProvisionalNavigation navigation: WKNavigation!, withError error: Error) {
+            onLog("美团登录页无法连接：\(error.localizedDescription)")
         }
 
         func stopMonitoring() {
@@ -876,7 +899,9 @@ struct LogSheet: View {
             VStack(spacing: 0) {
                 DialogHeader(title: "运行日志", titleSize: 17)
                 ScrollView {
-                    Text(model.logs.isEmpty ? "暂无日志" : model.logs.joined(separator: "\n"))
+                    Text(model.logs.isEmpty
+                         ? "暂无日志。启动、定位、附近车辆采样、开锁与还车等操作会自动记录。"
+                         : model.logs.joined(separator: "\n"))
                         .font(.system(size: 10, design: .monospaced)).foregroundColor(Color(red: 0x5B / 255, green: 0x5F / 255, blue: 0x69 / 255))
                         .textSelection(.enabled).frame(maxWidth: .infinity, alignment: .leading).padding(10)
                 }

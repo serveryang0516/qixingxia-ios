@@ -47,7 +47,9 @@ public final class URLSessionTransport: HttpTransport {
         let config = URLSessionConfiguration.default
         config.httpShouldUsePipelining = false
         config.requestCachePolicy = .reloadIgnoringLocalCacheData
-        config.httpMaximumConnectionsPerHost = 4
+        // 网格采样一轮最多 324 个点，与 Android 端 32 线程池对齐；
+        // 若限制成 4 条连接，请求会被串行化，采样要几十秒，表现就是卡顿且车辆加载不全。
+        config.httpMaximumConnectionsPerHost = 32
         config.timeoutIntervalForRequest = 8
         session = URLSession(configuration: config)
     }

@@ -552,6 +552,23 @@ enum MapArt {
 
     static func bike(pin: BikePin, selected: Bool, count: Int, ble: Bool) -> UIImage {
         if count > 1 { return cluster(count: count) }
+        // 外观只由电量、选中、蓝牙、车号后四位决定；
+        // 每次采样都对上千辆车重绘图标会明显掉帧，这里按外观缓存。
+        let suffix = pin.bikeNo.count >= 4 ? String(pin.bikeNo.suffix(4)) : ""
+        let key = "\(pin.battery)|\(selected)|\(ble)|\(suffix)" as NSString
+        if let cached = bikeCache.object(forKey: key) { return cached }
+        let image = renderBike(pin: pin, selected: selected, ble: ble, suffix: suffix)
+        bikeCache.setObject(image, forKey: key)
+        return image
+    }
+
+    private static let bikeCache: NSCache<NSString, UIImage> = {
+        let cache = NSCache<NSString, UIImage>()
+        cache.countLimit = 600
+        return cache
+    }()
+
+    private static func renderBike(pin: BikePin, selected: Bool, ble: Bool, suffix: String) -> UIImage {
         let size = CGSize(width: 34, height: 52)
         return UIGraphicsImageRenderer(size: size).image { context in
             let cg = context.cgContext
@@ -587,7 +604,6 @@ enum MapArt {
                 UIBezierPath(roundedRect: CGRect(x: 8, y: 36, width: max(1.5, 18 * level), height: 6),
                              cornerRadius: 3).fill()
             }
-            let suffix = pin.bikeNo.count >= 4 ? String(pin.bikeNo.suffix(4)) : ""
             if !suffix.isEmpty {
                 let attributes: [NSAttributedString.Key: Any] = [
                     .font: UIFont.systemFont(ofSize: 9, weight: .bold),
@@ -601,8 +617,10 @@ enum MapArt {
     }
 
     static func cluster(count: Int) -> UIImage {
+        let key = "c\(count)" as NSString
+        if let cached = bikeCache.object(forKey: key) { return cached }
         let size = CGSize(width: 37, height: 37)
-        return UIGraphicsImageRenderer(size: size).image { context in
+        let image = UIGraphicsImageRenderer(size: size).image { context in
             let cg = context.cgContext
             cg.setFillColor(UIColor.black.withAlphaComponent(0.18).cgColor)
             cg.fillEllipse(in: CGRect(x: 3, y: 4, width: 31, height: 31))
@@ -621,6 +639,8 @@ enum MapArt {
                                   y: (size.height - textSize.height) / 2),
                       withAttributes: attributes)
         }
+        bikeCache.setObject(image, forKey: key)
+        return image
     }
 
     static func me() -> UIImage {

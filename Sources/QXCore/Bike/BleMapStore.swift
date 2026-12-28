@@ -51,6 +51,24 @@ public final class BleMapStore {
             || (!value.isEmpty && seenMacs.contains(value))
     }
 
+    /// 一次性判断一批车号是否已有本机扫描证据。
+    /// 地图每帧对上千辆车逐个加锁查询会明显掉帧，这里合并成一次加锁。
+    public func supportedBikeNos(_ bikeNos: [String]) -> Set<String> {
+        lock.lock(); defer { lock.unlock() }
+        load()
+        var out = Set<String>()
+        for bikeNo in bikeNos {
+            let bike = BleMapStore.normBike(bikeNo)
+            guard !bike.isEmpty else { continue }
+            if seenBikes.contains(bike) {
+                out.insert(bike)
+            } else if let mac = byBike[bike], seenMacs.contains(mac) {
+                out.insert(bike)
+            }
+        }
+        return out
+    }
+
     public func seenPairs() -> [String] {
         lock.lock(); defer { lock.unlock() }
         load()
@@ -82,6 +100,29 @@ public final class BleMapStore {
         if mappingNeeded || !alreadyWritten,
            append([line], fileName: BleMapStore.mapFileName) { written.insert(line) }
         return true
+    }
+
+    /// 批量写入映射：一次落盘，避免逐条 open/write/close。
+    /// 采样一轮可能有上千辆车，逐条写会造成明显卡顿。
+    @discardableResult
+    public func putMany(_ pairs: [(bikeNo: String, mac: String)]) -> Int {
+        lock.lock(); defer { lock.unlock() }
+        load()
+        var lines: [String] = []
+        for pair in pairs {
+            let bike = BleMapStore.normBike(pair.bikeNo)
+            let value = BleMapStore.normMac(pair.mac)
+            if bike.isEmpty || value.isEmpty { continue }
+            let line = "\(bike)|\(value)"
+            let alreadyWritten = written.contains(line)
+            let mappingNeeded = needsMapping(bike: bike, mac: value)
+            guard mappingNeeded || !alreadyWritten else { continue }
+            merge(bike: bike, mac: value)
+            lines.append(line)
+        }
+        guard !lines.isEmpty, append(lines, fileName: BleMapStore.mapFileName) else { return 0 }
+        for line in lines { written.insert(line) }
+        return lines.count
     }
 
     /// 真实扫描命中车锁时调用：除更新映射外，单独记录蓝牙可见证据

@@ -27,8 +27,12 @@ final class AppModel: ObservableObject {
                let fresh = bikes.first(where: { $0.distId == target.distId }) {
                 findTarget = fresh
             }
+            refreshBleVisibility()
         }
     }
+    /// 已有本机蓝牙扫描证据的车号：地图每帧都要用，
+    /// 之前每辆车都单独加锁查询，上千辆时明显掉帧。
+    @Published private(set) var bleVisibleBikeNos: Set<String> = []
     @Published var fences: [Fence] = []
     @Published var statusText = ""
     @Published var mapStateText = "地图：初始化"
@@ -89,6 +93,11 @@ final class AppModel: ObservableObject {
     private var bikeInventory: [String: BikePin] = [:]
     private var lastGridCenter: GeoPoint?
     private var gridSampling = false
+    /// 采样期间又收到的新中心点：本轮结束后立刻补跑，避免丢弃导致车辆停在旧位置。
+    private var pendingNearbyPoint: GeoPoint?
+    /// 上一次采样摘要，只在结果变化时写日志，避免每 10 秒刷屏。
+    private var lastNearbySummary = ""
+    private var loggedFirstFix = false
     private var bleBatteries: [String: Int] = [:]
     private var lastRideSnapshot = ""
     private var selectionGuardUntil = Date.distantPast
@@ -153,7 +162,9 @@ final class AppModel: ObservableObject {
             dropPoint = GeoPoint(lat: lat, lng: lng)
         }
         lock.onObserved = { [weak self] bikeNo in
-            self?.bleMap.putObserved(bikeNo: bikeNo, mac: "")
+            guard let self else { return }
+            self.bleMap.putObserved(bikeNo: bikeNo, mac: "")
+            self.refreshBleVisibility()
         }
         lock.batteryProvider = { [weak self] bikeNo in
             guard let self else { return -1 }
@@ -161,7 +172,14 @@ final class AppModel: ObservableObject {
                 ?? self.bikes.first(where: { $0.bikeNo == bikeNo })?.battery
                 ?? -1
         }
-        location.objectWillChange.sink { [weak self] _ in self?.objectWillChange.send() }
+        location.objectWillChange.sink { [weak self] _ in
+            guard let self else { return }
+            self.objectWillChange.send()
+            if !self.loggedFirstFix, self.location.gcj != nil {
+                self.loggedFirstFix = true
+                self.log("已获取定位 \(self.location.latText),\(self.location.lngText)")
+            }
+        }
             .store(in: &cancellables)
         lock.objectWillChange.sink { [weak self] _ in self?.objectWillChange.send() }
             .store(in: &cancellables)
@@ -171,6 +189,7 @@ final class AppModel: ObservableObject {
 
     func bootstrap() {
         location.start()
+        log("应用启动 V\(DeviceInfo.clientVersion)")
         Task {
             await api.warmUp()
             if account.autoLogin, account.hasStoredSession {
@@ -178,6 +197,7 @@ final class AppModel: ObservableObject {
                     statusText = "离线校验通过，正在在线复核"
                 }
                 let result = await account.validate()
+                log("账号在线复核：\(result.ok ? "通过" : result.error)")
                 if !result.ok, result.error != "NETWORK" {
                     statusText = AccountSession.message(for: result.error)
                 }
@@ -185,6 +205,7 @@ final class AppModel: ObservableObject {
             let token = meituanToken
             if !token.isEmpty {
                 let state = await api.verifyToken(token)
+                log("美团登录态检查：\(state)")
                 if state == "EXPIRED", token == meituanToken {
                     meituanLoginGeneration += 1
                     meituanToken = ""
@@ -220,6 +241,11 @@ final class AppModel: ObservableObject {
         formatter.dateFormat = "HH:mm:ss"
         logs.insert("\(formatter.string(from: Date()))  \(message)", at: 0)
         if logs.count > 300 { logs.removeLast(logs.count - 300) }
+    }
+
+    /// 重算哪些车在地图上显示蓝牙标识
+    private func refreshBleVisibility() {
+        bleVisibleBikeNos = bleMap.supportedBikeNos(bikes.map(\.bikeNo))
     }
 
     func clearLogs() { logs.removeAll() }
@@ -360,13 +386,27 @@ final class AppModel: ObservableObject {
 
     func refreshNearby(force: Bool, at override: GeoPoint? = nil) async {
         let point = override ?? mapCenter ?? location.gcj
-        guard let point, !gridSampling, (!busy || force) else { return }
+        guard let point, (!busy || force) else { return }
         if !force, Date().timeIntervalSince(lastNearbyAt) < 10 { return }
+        // 正在采样时只记住最新目标，本轮结束后立刻补跑；
+        // 直接丢弃会让拖动地图后的车辆长时间停在旧位置。
+        if gridSampling {
+            pendingNearbyPoint = point
+            return
+        }
         lastNearbyAt = Date()
+        gridSampling = true
+        await performNearbySample(at: point)
+        gridSampling = false
+        if let next = pendingNearbyPoint {
+            pendingNearbyPoint = nil
+            await refreshNearby(force: true, at: next)
+        }
+    }
+
+    private func performNearbySample(at point: GeoPoint) async {
         mapStateText = "地图：网格采样中…"
         let loginGeneration = meituanLoginGeneration
-        gridSampling = true
-        defer { gridSampling = false }
         if let lastGridCenter, GeoGeometry.distanceMeters(lastGridCenter, point) > 2500 {
             bikeInventory.removeAll()
         }
@@ -393,47 +433,54 @@ final class AppModel: ObservableObject {
         }
 
         let api = self.api
-        var successCount = 0
-        var observedIds = Set<String>()
-        var firstRaw = ""
-        for start in stride(from: 0, to: points.count, by: 32) {
-            if busy && !force { return }
-            let batch = Array(points[start..<min(start + 32, points.count)])
-            let responses = await withTaskGroup(of: String.self, returning: [String].self) { group in
-                for sample in batch {
-                    group.addTask {
-                        await api.nearbyBikesRaw(token: "",
-                                                 lat: String(format: "%.6f", sample.lat),
-                                                 lng: String(format: "%.6f", sample.lng))
-                    }
-                }
-                var values: [String] = []
-                for await value in group { values.append(value) }
-                return values
-            }
-            guard loginGeneration == meituanLoginGeneration else { return }
-            for raw in responses {
-                guard !raw.hasPrefix("ERR"), raw.contains("\"bike\"") else { continue }
-                successCount += 1
-                if firstRaw.isEmpty { firstRaw = raw }
-                for pin in MeituanApi.parseBikePins(raw, grid: 0) {
-                    guard !pin.distId.isEmpty else { continue }
-                    observedIds.insert(pin.distId)
-                    if let old = bikeInventory[pin.distId] {
-                        var updated = pin
-                        if updated.remainMileage < 0 { updated.remainMileage = old.remainMileage }
-                        if updated.serverDistance.isEmpty { updated.serverDistance = old.serverDistance }
-                        bikeInventory[pin.distId] = updated
-                    } else {
-                        bikeInventory[pin.distId] = pin
-                    }
+        // 一次性提交全部采样点，由 URLSession 连接池排队；
+        // 之前每 32 个点一批且等整批返回，总耗时被放大成 批数 × 单批时长。
+        let responses = await withTaskGroup(of: String.self, returning: [String].self) { group in
+            for sample in points {
+                group.addTask {
+                    await api.nearbyBikesRaw(token: "",
+                                             lat: String(format: "%.6f", sample.lat),
+                                             lng: String(format: "%.6f", sample.lng))
                 }
             }
+            var values: [String] = []
+            values.reserveCapacity(points.count)
+            for await value in group { values.append(value) }
+            return values
         }
-
         guard loginGeneration == meituanLoginGeneration else {
             log("登录状态已变化，丢弃旧地图采样结果")
             return
+        }
+        // 几百份响应在主线程解析会直接卡住界面，放到后台解析，主线程只做字典合并。
+        let parsed = await Task.detached(priority: .userInitiated) { () -> [(String, [BikePin])] in
+            responses.map { ($0, MeituanApi.parseBikePins($0, grid: 0)) }
+        }.value
+
+        var successCount = 0
+        var observedIds = Set<String>()
+        var firstRaw = ""
+        var firstError = ""
+        for (raw, pins) in parsed {
+            if raw.hasPrefix("ERR") {
+                if firstError.isEmpty { firstError = raw }
+                continue
+            }
+            guard raw.contains("\"bike\"") else { continue }
+            successCount += 1
+            if firstRaw.isEmpty { firstRaw = raw }
+            for pin in pins {
+                guard !pin.distId.isEmpty else { continue }
+                observedIds.insert(pin.distId)
+                if let old = bikeInventory[pin.distId] {
+                    var updated = pin
+                    if updated.remainMileage < 0 { updated.remainMileage = old.remainMileage }
+                    if updated.serverDistance.isEmpty { updated.serverDistance = old.serverDistance }
+                    bikeInventory[pin.distId] = updated
+                } else {
+                    bikeInventory[pin.distId] = pin
+                }
+            }
         }
         // 部分请求失败时无法证明车辆已被骑走，本轮只做增量更新，不清缓存。
         if successCount == points.count {
@@ -449,8 +496,12 @@ final class AppModel: ObservableObject {
         }
         let sorted = bikeInventory.values.sorted { byDistance($0) < byDistance($1) }.prefix(2000).map { $0 }
         if successCount > 0 || bikes.isEmpty { bikes = sorted }
-        for pin in sorted where !pin.mac.isEmpty && !pin.bikeNo.isEmpty {
-            bleMap.put(bikeNo: pin.bikeNo, mac: pin.mac)
+        // 逐辆写盘会在主线程反复 open/write/close，几千次必然卡顿；改成批量并放到后台。
+        let pairs = sorted.filter { !$0.mac.isEmpty && !$0.bikeNo.isEmpty }
+            .map { (bikeNo: $0.bikeNo, mac: $0.mac) }
+        if !pairs.isEmpty {
+            let store = bleMap
+            Task.detached(priority: .utility) { store.putMany(pairs) }
         }
         if !firstRaw.isEmpty, MeituanApi.hasPricing(firstRaw) {
             pricing = MeituanApi.parsePricing(firstRaw)
@@ -458,8 +509,15 @@ final class AppModel: ObservableObject {
         if successCount == 0, sorted.isEmpty {
             mapStateText = "地图：采样失败"
             statusText = "附近车辆加载失败，请稍后重试"
+            log("附近车辆加载失败：\(points.count) 个采样点全部无有效响应"
+                + (firstError.isEmpty ? "" : "，首个错误：\(String(firstError.prefix(80)))"))
         } else {
             mapStateText = "地图：显示 \(bikes.count) / 累计 \(bikeInventory.count) 辆"
+            let summary = "附近车辆：采样 \(successCount)/\(points.count) 成功，显示 \(bikes.count) 辆"
+            if summary != lastNearbySummary {
+                lastNearbySummary = summary
+                log(summary)
+            }
         }
         lock.refreshBatteries()
         Task { [weak self] in await self?.refreshBikeListDetails() }
@@ -1781,13 +1839,15 @@ final class AppModel: ObservableObject {
         let plausible = MeituanApi.probeCandidates(cookie: cookie)
         guard !plausible.isEmpty else {
             statusText = "未从登录页获取到有效 Cookie"
+            log("美团登录页未取到可用 Token（Cookie 长度 \(cookie.count)）")
             return
         }
         meituanLoginGeneration += 1
         let generation = meituanLoginGeneration
         statusText = "正在验证美团登录态"
+        log("已获取 \(plausible.count) 个候选 Token，开始验证")
         Task {
-            for token in plausible {
+            for (index, token) in plausible.enumerated() {
                 let response = await api.probeToken(token: token, bikeSession: bikeSession)
                 guard generation == meituanLoginGeneration else { return }
                 if MeituanApi.isTokenAccepted(response) {
@@ -1796,11 +1856,13 @@ final class AppModel: ObservableObject {
                     meituanToken = token
                     Settings.set("meituan_token", token)
                     statusText = "美团账号已登录"
+                    log("美团登录成功（候选 \(index + 1) 通过校验）")
                     await refreshNearby(force: true)
                     await syncRideState()
                     await loadBills(showBusy: false)
                     return
                 }
+                log("候选 \(index + 1) 校验未通过：\(String(response.prefix(80)))")
             }
             guard generation == meituanLoginGeneration else { return }
             statusText = "登录态验证失败，请在美团登录页完成登录后重试"

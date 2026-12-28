@@ -236,6 +236,25 @@ final class CoreTests: XCTestCase {
         XCTAssertEqual(reloaded.bikeOfMac(oldMac), "8123456789")
     }
 
+    func testBleMapPutManyAndBatchSupportQuery() {
+        let dir = FileManager.default.temporaryDirectory
+            .appendingPathComponent("blemap-batch-\(UUID().uuidString)")
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let store = BleMapStore(directory: dir)
+        let pairs = [(bikeNo: "8123456789", mac: "a0:b1:c2:d3:e4:f5"),
+                     (bikeNo: "8123456790", mac: "a0:b1:c2:d3:e4:f6")]
+        // 一次写入两条，重复调用不再产生新行
+        XCTAssertEqual(store.putMany(pairs), 2)
+        XCTAssertEqual(store.putMany(pairs), 0)
+        XCTAssertEqual(store.macOfBike("8123456789"), "A0:B1:C2:D3:E4:F5")
+        XCTAssertEqual(store.macOfBike("8123456790"), "A0:B1:C2:D3:E4:F6")
+
+        // 只有映射没有扫描证据，批量查询不能把车标成可见蓝牙
+        XCTAssertTrue(store.supportedBikeNos(["8123456789", "8123456790", "", "abc"]).isEmpty)
+        store.putObserved(bikeNo: "8123456789", mac: "a0:b1:c2:d3:e4:f5")
+        XCTAssertEqual(store.supportedBikeNos(["8123456789", "8123456790", ""]), ["8123456789"])
+    }
+
     func testBleMapRetriesAfterPersistenceFailure() {
         let path = FileManager.default.temporaryDirectory
             .appendingPathComponent("blemap-retry-\(UUID().uuidString)")
