@@ -166,6 +166,8 @@ struct AMapBikeMapView: UIViewRepresentable {
         private var overlayTypes: [ObjectIdentifier: Int] = [:]
         private var dropLocked = true
         private var dropInParking = false
+        private var dropDragging = false
+        private var currentFences: [Fence] = []
 
         private var lastBikesSignature: Int?
         private var lastFencesSignature: Int?
@@ -208,6 +210,7 @@ struct AMapBikeMapView: UIViewRepresentable {
                    dropLocked: Bool, satellite: Bool, focusPoint: GeoPoint?, focusVersion: Int,
                    crosshairVersion: Int) {
             guard let mapView else { return }
+            currentFences = fences
 
             updateUser(userPoint)
 
@@ -394,7 +397,7 @@ struct AMapBikeMapView: UIViewRepresentable {
                 dropAnnotation.coordinate = coordinate
                 if key != lastDropKey, let view = mapView.view(for: dropAnnotation) {
                     view.image = MapArt.drop(locked: locked, inParking: inParking)
-                    view.isDraggable = !locked
+                    view.isDraggable = false
                 }
             } else {
                 let annotation = MAPointAnnotation()
@@ -461,7 +464,8 @@ struct AMapBikeMapView: UIViewRepresentable {
                 view.image = image
                 // Android 红点 anchor 为 (0.5, 0.78)
                 view.centerOffset = CGPoint(x: 0, y: -image.size.height * 0.28)
-                view.isDraggable = !dropLocked
+                // 拖动由 handleDropPan 统一处理，关闭 SDK 自带长按拖动
+                view.isDraggable = false
             } else if identifier == "qx-parking" {
                 view.image = MapArt.parking()
                 view.centerOffset = .zero
@@ -545,10 +549,46 @@ struct AMapBikeMapView: UIViewRepresentable {
             pinch.cancelsTouchesInView = false
             pinch.delegate = self
             map.addGestureRecognizer(pinch)
+            // 与 Android installDropDrag 一致：手指落在红点附近就进入拖动，
+            // 不依赖高德 SDK 的长按拖动（长按判定慢，且和地图手势抢事件）。
+            let dropPan = UIPanGestureRecognizer(target: self, action: #selector(handleDropPan(_:)))
+            dropPan.cancelsTouchesInView = false
+            dropPan.delegate = self
+            map.addGestureRecognizer(dropPan)
         }
 
         @objc private func handleMapGesture() {
             userMovedMap = true
+        }
+
+        @objc private func handleDropPan(_ gesture: UIPanGestureRecognizer) {
+            guard let mapView, let drop = dropAnnotation else { return }
+            let location = gesture.location(in: mapView)
+            switch gesture.state {
+            case .began:
+                guard !dropLocked else { return }
+                let anchor = mapView.convert(drop.coordinate, toPointTo: mapView)
+                // Android 判定半径 62dp，中心按图标高度上移 20dp
+                let center = CGPoint(x: anchor.x, y: anchor.y - 20)
+                guard hypot(location.x - center.x, location.y - center.y) < 62 else { return }
+                dropDragging = true
+                mapView.isScrollEnabled = false
+            case .changed:
+                guard dropDragging else { return }
+                let coordinate = mapView.convert(location, toCoordinateFrom: mapView)
+                drop.coordinate = coordinate
+                dropInParking = GeoGeometry.isInParking(
+                    GeoPoint(lat: coordinate.latitude, lng: coordinate.longitude), fences: currentFences)
+                mapView.view(for: drop)?.image = MapArt.drop(locked: dropLocked, inParking: dropInParking)
+            case .ended, .cancelled, .failed:
+                guard dropDragging else { return }
+                dropDragging = false
+                mapView.isScrollEnabled = true
+                let coordinate = drop.coordinate
+                onDropMoved(GeoPoint(lat: coordinate.latitude, lng: coordinate.longitude))
+            default:
+                break
+            }
         }
 
         func gestureRecognizer(_ gestureRecognizer: UIGestureRecognizer,

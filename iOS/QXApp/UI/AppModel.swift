@@ -59,6 +59,8 @@ final class AppModel: ObservableObject {
     var mapHeight: Double = 844
     @Published var dropPoint: GeoPoint?
     @Published var dropLocked = true
+    /// 红点只是启动占位，等 P 点围栏加载后自动搬到最近 P 点
+    private var dropAutoPlaced = false
     @Published var satellite = false
     @Published var focusPoint: GeoPoint?
     @Published var focusVersion = 0
@@ -162,6 +164,14 @@ final class AppModel: ObservableObject {
         if let lat = Double(Settings.string("drop_lat")),
            let lng = Double(Settings.string("drop_lng")) {
             dropPoint = GeoPoint(lat: lat, lng: lng)
+        }
+        // 与 Android restoreDrop 一致：没有历史还车点时，先摆到最近的 P 点中心；
+        // 没有 P 点缓存时用长兴岛默认坐标，保证未登录首屏也能看到红点。
+        if dropPoint == nil {
+            let fallback = location.gcj ?? GeoPoint(lat: 39.5072782, lng: 121.3251621)
+            dropPoint = GeoGeometry.nearestParkingCenter(fallback, fences: fences) ?? fallback
+            // 没有 P 点缓存时先占位，等围栏加载后再自动挪到最近 P 点。
+            dropAutoPlaced = fences.isEmpty
         }
         lock.onObserved = { [weak self] bikeNo in
             guard let self else { return }
@@ -607,7 +617,11 @@ final class AppModel: ObservableObject {
         guard token == meituanToken, loginGeneration == meituanLoginGeneration else { return false }
         fences = GeoGeometry.mergeFences(old: fences, fresh: fresh, center: queryPoint)
         saveFenceCache()
-        if dropPoint == nil {
+        if dropAutoPlaced, let ref = dropPoint ?? location.gcj ?? mapCenter {
+            dropPoint = GeoGeometry.nearestParkingCenter(ref, fences: fences) ?? ref
+            if let dropPoint { saveDropPoint(dropPoint) }
+            dropAutoPlaced = false
+        } else if dropPoint == nil {
             dropPoint = GeoGeometry.nearestParkingCenter(point, fences: fences) ?? point
             if let dropPoint { saveDropPoint(dropPoint) }
         }
@@ -690,6 +704,7 @@ final class AppModel: ObservableObject {
 
     func updateDropPoint(_ point: GeoPoint) {
         dropPoint = point
+        dropAutoPlaced = false
         saveDropPoint(point)
         if GeoGeometry.isInNoPark(point, fences: fences) {
             mapStateText = "地图：⛔ 禁停区内，无法还车"
