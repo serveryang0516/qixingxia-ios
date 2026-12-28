@@ -14,7 +14,7 @@ on:
 
 jobs:
   build:
-    runs-on: macos-14
+    runs-on: macos-15
     timeout-minutes: 40
     env:
       CERT_B64: ${{ secrets.BUILD_CERTIFICATE_BASE64 }}
