@@ -223,7 +223,8 @@ struct AccountLoginSheet: View {
                     dismiss()
                 }
             } else {
-                message = AccountSession.message(for: result.error)
+                // 带上服务端原始错误码，方便定位是网络、设备证明还是账号状态问题
+                message = "\(AccountSession.message(for: result.error))（\(result.error)）"
                 normalMessage = false
             }
         }
