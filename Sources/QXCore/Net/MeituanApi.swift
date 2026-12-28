@@ -86,7 +86,7 @@ public final class MeituanApi {
             url: url,
             headers: headers,
             body: Data(form.encoded.utf8),
-            timeout: max(readTimeout, 6)
+            timeout: readTimeout
         )
         do {
             let response = try await transport.send(request)
@@ -445,10 +445,19 @@ public final class MeituanApi {
     /// 服务器时间（毫秒）；失败返回 0
     public func serverTime(token: String, bikeSession: String, uuid: String) async -> Double {
         guard let url = URL(string: MeituanApi.host + "/api/v3/riding/status") else { return 0 }
-        var headers = baseHeaders(timestamp: Int64(Date().timeIntervalSince1970 * 1000))
-        headers["accesstoken"] = token
-        headers["userSource"] = "100"
-        headers["userSourceExtends"] = "100"
+        // 与 Android Api.serverTime 一致：只发这几个头，不带 version/wxapp 等基础头。
+        let now = Int64(Date().timeIntervalSince1970 * 1000)
+        var headers: [String: String] = [
+            "content-type": "application/x-www-form-urlencoded",
+            "platform": "236",
+            "time": String(now),
+            "eption": eption(now),
+            "citycode": "210200",
+            "accesstoken": token,
+            "userSource": "100",
+            "userSourceExtends": "100",
+            "User-Agent": MeituanApi.userAgent
+        ]
         if !bikeSession.isEmpty { headers["bikeSessionId"] = bikeSession }
         if !uuid.isEmpty { headers["uuid"] = uuid }
         let request = HttpRequest(method: "POST", url: url, headers: headers,

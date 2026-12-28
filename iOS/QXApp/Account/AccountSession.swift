@@ -414,8 +414,8 @@ final class AccountSession: ObservableObject {
     }
 
     private static func isDefinitiveFailure(_ error: String) -> Bool {
-        // 与 Android 一致：只有账号确实失效/被停用/到期/设备不符才清本地会话。
-        ["SESSION_INVALID", "DEVICE_MISMATCH", "ACCOUNT_DISABLED", "ACCOUNT_EXPIRED"]
+        // 与 Android 一致：只有账号确实失效/待开通/被停用/到期/安装包不符才清本地会话。
+        ["SESSION_INVALID", "ACCOUNT_PENDING", "ACCOUNT_DISABLED", "ACCOUNT_EXPIRED", "APP_MISMATCH"]
             .contains(error)
     }
 

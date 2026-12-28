@@ -16,7 +16,9 @@ final class AppModel: ObservableObject {
 
     @Published var meituanToken = ""
     @Published var bikeSession = ""
-    @Published var uuid = UUID().uuidString.replacingOccurrences(of: "-", with: "")
+    /// 与 Android 一致：Api 各接口的 uuid 头/参数始终为空串，只有 prepareLock 的
+    /// extraHeaders 才带官方抓包里的 SESSION_UUID。
+    @Published var uuid = ""
     @Published var bikes: [BikePin] = [] {
         didSet {
             if let selected = selectedBike,
@@ -991,11 +993,7 @@ final class AppModel: ObservableObject {
                                bikeSession: bikeSession, uuid: uuid)
         guard expectedToken == meituanToken else { return }
 
-        let frameDeadline = Date().addingTimeInterval(4.5)
-        while lock.joinedFrames.isEmpty, Date() < frameDeadline {
-            try? await Task.sleep(nanoseconds: 150_000_000)
-        }
-        let frames = lock.joinedFrames
+        let frames = await awaitLockFrames()
         if !frames.isEmpty {
             guard expectedToken == meituanToken else { return }
             _ = await api.btUpload(token: expectedToken, bikeId: bikeNo, orderId: currentOrderId,
@@ -1004,6 +1002,24 @@ final class AppModel: ObservableObject {
         }
         guard expectedToken == meituanToken else { return }
         statusText = "蓝牙指令已写入，正在确认订单"
+    }
+
+    /// 与 Android awaitBleFrames 一致：等到回包在连续 700ms 内不再增长再上报，
+    /// 避免只上传第一条通知或漏掉后续分片。
+    private func awaitLockFrames(timeout: TimeInterval = 4.5) async -> String {
+        let deadline = Date().addingTimeInterval(timeout)
+        var last = ""
+        var lastChange = Date()
+        while Date() < deadline {
+            let current = lock.joinedFrames
+            if current != last {
+                last = current
+                lastChange = Date()
+            }
+            if !current.isEmpty, Date().timeIntervalSince(lastChange) >= 0.7 { return current }
+            try? await Task.sleep(nanoseconds: 100_000_000)
+        }
+        return last
     }
 
     @discardableResult
@@ -1588,11 +1604,7 @@ final class AppModel: ObservableObject {
                                type: "2", success: true, responseInfo: "0", btData: command,
                                bikeSession: bikeSession, uuid: uuid)
         guard expectedToken == meituanToken else { return false }
-        let deadline = Date().addingTimeInterval(4.5)
-        while lock.joinedFrames.isEmpty && Date() < deadline {
-            try? await Task.sleep(nanoseconds: 150_000_000)
-        }
-        let frames = lock.joinedFrames
+        let frames = await awaitLockFrames()
         if !frames.isEmpty {
             guard expectedToken == meituanToken else { return false }
             _ = await api.btUpload(token: expectedToken, bikeId: bike, orderId: order,
