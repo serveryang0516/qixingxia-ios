@@ -93,7 +93,7 @@ jobs:
 
       - name: 上传截图
         if: always()
-        uses: actions/upload-artifact@v5
+        uses: actions/upload-artifact@v6
         with:
           name: QiXingXia-screenshots
           path: shots

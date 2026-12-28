@@ -87,7 +87,7 @@ jobs:
           ls -lh QiXingXia-unsigned.ipa
 
       - name: 上传产物
-        uses: actions/upload-artifact@v5
+        uses: actions/upload-artifact@v6
         with:
           name: QiXingXia-ipa
           path: out/QiXingXia-unsigned.ipa

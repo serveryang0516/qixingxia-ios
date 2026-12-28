@@ -105,7 +105,7 @@ jobs:
           ls -lh QiXingXia-signed.ipa
 
       - name: 上传产物
-        uses: actions/upload-artifact@v5
+        uses: actions/upload-artifact@v6
         with:
           name: QiXingXia-signed-ipa
           path: out/QiXingXia-signed.ipa
