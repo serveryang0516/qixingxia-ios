@@ -55,7 +55,9 @@ struct AndroidDialog<Content: View>: View {
             }
             .frame(width: geo.size.width, height: geo.size.height)
         }
-        .ignoresSafeArea()
+        // 只忽略容器安全区，不忽略键盘：键盘弹出时 geo 高度会缩小，
+        // 居中对话框随之上移，底部提示不再被输入法遮住。
+        .ignoresSafeArea(.container)
         .background(QXClearBackground())
     }
 }
@@ -111,6 +113,9 @@ struct AccountLoginSheet: View {
     @State private var message = "登录后使用全部功能；注册后需等待管理员开通"
     @State private var normalMessage = true
     @State private var busy = false
+    @State private var registered = false
+    private enum Field { case user, password }
+    @FocusState private var focus: Field?
 
     var body: some View {
         AndroidDialog(widthRatio: 0.9, dim: 0.45) {
@@ -120,9 +125,9 @@ struct AccountLoginSheet: View {
                     Spacer()
                     Button("关闭") { dismiss() }.font(.system(size: 13)).foregroundColor(QXColor.sub)
                 }
-                accountInput("用户名（3-32 位字母、数字或下划线）", text: $username, secure: false, maxLength: 32)
+                accountInput("用户名（3-32 位字母、数字或下划线）", text: $username, secure: false, maxLength: 32, field: .user)
                     .padding(.top, 16)
-                accountInput("密码（8-128 位）", text: $password, secure: true, maxLength: 128)
+                accountInput("密码（8-128 位）", text: $password, secure: true, maxLength: 128, field: .password)
                     .padding(.top, 10)
                 Button { submit(register: false) } label: {
                     Text(busy ? "登录中…" : "登录")
@@ -143,17 +148,38 @@ struct AccountLoginSheet: View {
                     .font(.system(size: 12))
                     .foregroundColor(normalMessage ? Color(red: 0x5B / 255, green: 0x5F / 255, blue: 0x69 / 255) : QXColor.red)
                     .multilineTextAlignment(.center).frame(maxWidth: .infinity).padding(.top, 14)
+                if registered {
+                    Button {
+                        UIPasteboard.general.string = registrationReceipt
+                        message = "注册信息已复制，发给管理员即可开通"
+                        normalMessage = true
+                    } label: {
+                        Text("复制注册信息给管理员")
+                            .font(.system(size: 12, weight: .medium)).foregroundColor(QXColor.blue)
+                            .frame(maxWidth: .infinity).padding(.top, 8)
+                    }
+                }
             }
             .padding(.horizontal, 22).padding(.top, 20).padding(.bottom, 16)
         }
         .onAppear { username = account.username }
+        // 键盘右上角常驻「收起键盘」，避免提示文字被输入法挡住后只能盲点
+        .toolbar {
+            ToolbarItemGroup(placement: .keyboard) {
+                Spacer()
+                Button("收起键盘") { focus = nil }
+            }
+        }
     }
 
-    private func accountInput(_ hint: String, text: Binding<String>, secure: Bool, maxLength: Int) -> some View {
+    private func accountInput(_ hint: String, text: Binding<String>, secure: Bool, maxLength: Int, field: Field) -> some View {
         Group {
-            if secure { SecureField(hint, text: text) } else { TextField(hint, text: text).textInputAutocapitalization(.never) }
+            if secure { SecureField(hint, text: text).focused($focus, equals: field) }
+            else { TextField(hint, text: text).textInputAutocapitalization(.never).focused($focus, equals: field) }
         }
         .autocorrectionDisabled().font(.system(size: 15)).foregroundColor(QXColor.text)
+        .submitLabel(.done)
+        .onSubmit { focus = nil }
         .padding(.horizontal, 14).frame(height: 46)
         .background(QXColor.row, in: RoundedRectangle(cornerRadius: 12))
         .overlay(RoundedRectangle(cornerRadius: 12).stroke(Color(red: 0xE3 / 255, green: 0xE5 / 255, blue: 0xE9 / 255), lineWidth: 1))
@@ -162,7 +188,20 @@ struct AccountLoginSheet: View {
         }
     }
 
+    private var registrationReceipt: String {
+        let fmt = DateFormatter(); fmt.dateFormat = "yyyy-MM-dd HH:mm:ss"
+        return """
+        骑行侠注册回执
+        账号：\(username)
+        设备号：\(DeviceInfo.deviceId)
+        版本：\(DeviceInfo.clientVersion)
+        时间：\(fmt.string(from: Date()))
+        状态：待管理员开通
+        """
+    }
+
     private func submit(register: Bool) {
+        focus = nil
         guard AccountLogic.inputError(user: username, password: password) == nil else {
             message = "用户名须为 3-32 位字母、数字或下划线，密码须为 8-128 位"
             normalMessage = false
@@ -178,6 +217,7 @@ struct AccountLoginSheet: View {
             if result.ok {
                 if register {
                     password = ""
+                    registered = true
                     message = "注册成功，请等待管理员开通后再登录"
                 } else {
                     dismiss()
