@@ -90,13 +90,15 @@ final class AppModel: ObservableObject {
     private var bikeDetailRunning = false
     private var fenceRefreshing = false
     private var meituanLoginGeneration = 0
+    private var lastProbeSignature = ""
+    private var lastProbeAt = Date.distantPast
     private var bikeInventory: [String: BikePin] = [:]
     private var lastGridCenter: GeoPoint?
     private var gridSampling = false
     /// 采样期间又收到的新中心点：本轮结束后立刻补跑，避免丢弃导致车辆停在旧位置。
     private var pendingNearbyPoint: GeoPoint?
-    /// 上一次采样摘要，只在结果变化时写日志，避免每 10 秒刷屏。
-    private var lastNearbySummary = ""
+    private var lastNearbyShownCount = -1
+    private var lastNearbyFailedAt = Date.distantPast
     private var loggedFirstFix = false
     private var bleBatteries: [String: Int] = [:]
     private var lastRideSnapshot = ""
@@ -387,8 +389,14 @@ final class AppModel: ObservableObject {
     func refreshNearby(force: Bool, at override: GeoPoint? = nil) async {
         let point = override ?? mapCenter ?? location.gcj
         guard let point, (!busy || force) else { return }
-        if !force, Date().timeIntervalSince(lastNearbyAt) < 10 { return }
-        // 正在采样时只记住最新目标，本轮结束后立刻补跑；
+        // 采样一轮要发几百个请求，必须限频：地图拖动会高频触发，
+        // 不限频就会一轮未完又来一轮，把网络和主线程都压死。
+        let minInterval: TimeInterval = force ? 4 : 10
+        if Date().timeIntervalSince(lastNearbyAt) < minInterval {
+            pendingNearbyPoint = point
+            return
+        }
+        // 正在采样时只记住最新目标，本轮结束后立刻补跑，
         // 直接丢弃会让拖动地图后的车辆长时间停在旧位置。
         if gridSampling {
             pendingNearbyPoint = point
@@ -396,12 +404,18 @@ final class AppModel: ObservableObject {
         }
         lastNearbyAt = Date()
         gridSampling = true
-        await performNearbySample(at: point)
-        gridSampling = false
-        if let next = pendingNearbyPoint {
-            pendingNearbyPoint = nil
-            await refreshNearby(force: true, at: next)
+        // 关键：采样放进独立任务。地图防抖任务（mapMoveTask）一 cancel，
+        // 正在等待的 URLSession 请求会全部变成 -999「已取消」，整轮采样报废。
+        let worker = Task { @MainActor [weak self] in
+            guard let self else { return }
+            await self.performNearbySample(at: point)
+            self.gridSampling = false
+            if let next = self.pendingNearbyPoint {
+                self.pendingNearbyPoint = nil
+                await self.refreshNearby(force: true, at: next)
+            }
         }
+        await worker.value
     }
 
     private func performNearbySample(at point: GeoPoint) async {
@@ -482,8 +496,9 @@ final class AppModel: ObservableObject {
                 }
             }
         }
-        // 部分请求失败时无法证明车辆已被骑走，本轮只做增量更新，不清缓存。
-        if successCount == points.count {
+        // 覆盖率够时就清理过期车辆：网格点间隔 90 米、单点半径 1000 米，点位高度重叠，
+        // 少量点位失败不会误删。要求 100% 成功会让陈旧车辆一直累积到上限。
+        if successCount * 5 >= points.count * 4 {
             bikeInventory = BikeInventoryLogic.removingStale(
                 bikeInventory, observedIds: observedIds, samplePoints: points)
         }
@@ -494,8 +509,10 @@ final class AppModel: ObservableObject {
             let keep = bikeInventory.values.sorted { byDistance($0) < byDistance($1) }.prefix(2000)
             bikeInventory = Dictionary(uniqueKeysWithValues: keep.map { ($0.distId, $0) })
         }
-        let sorted = bikeInventory.values.sorted { byDistance($0) < byDistance($1) }.prefix(2000).map { $0 }
-        if successCount > 0 || bikes.isEmpty { bikes = sorted }
+        // 地图上最多保留 600 辆：annotation 太多会明显卡顿，Android 端也只画可视范围。
+        let sorted = bikeInventory.values.sorted { byDistance($0) < byDistance($1) }.prefix(600).map { $0 }
+        // 部分点位失败时 sorted 可能为空，这时不能把地图清空，否则会看到车辆忽有忽无。
+        if successCount > 0, !sorted.isEmpty || bikes.isEmpty { bikes = sorted }
         // 逐辆写盘会在主线程反复 open/write/close，几千次必然卡顿；改成批量并放到后台。
         let pairs = sorted.filter { !$0.mac.isEmpty && !$0.bikeNo.isEmpty }
             .map { (bikeNo: $0.bikeNo, mac: $0.mac) }
@@ -509,14 +526,20 @@ final class AppModel: ObservableObject {
         if successCount == 0, sorted.isEmpty {
             mapStateText = "地图：采样失败"
             statusText = "附近车辆加载失败，请稍后重试"
-            log("附近车辆加载失败：\(points.count) 个采样点全部无有效响应"
-                + (firstError.isEmpty ? "" : "，首个错误：\(String(firstError.prefix(80)))"))
+            // 网络抖动会连续失败，只在首次失败时记日志，避免刷屏冲掉有用信息。
+            if lastNearbyFailedAt == .distantPast
+                || Date().timeIntervalSince(lastNearbyFailedAt) > 30 {
+                lastNearbyFailedAt = Date()
+                log("附近车辆加载失败：\(points.count) 个采样点无有效响应"
+                    + (firstError.isEmpty ? "" : "，首个错误：\(String(firstError.prefix(60)))"))
+            }
         } else {
             mapStateText = "地图：显示 \(bikes.count) / 累计 \(bikeInventory.count) 辆"
-            let summary = "附近车辆：采样 \(successCount)/\(points.count) 成功，显示 \(bikes.count) 辆"
-            if summary != lastNearbySummary {
-                lastNearbySummary = summary
-                log(summary)
+            // 车辆数每轮都在小范围变动，逐轮记录会把日志刷满，只在数量明显变化时记。
+            let shown = bikes.count
+            if abs(shown - lastNearbyShownCount) >= 20 {
+                lastNearbyShownCount = shown
+                log("附近车辆：采样 \(successCount)/\(points.count) 成功，显示 \(shown) 辆")
             }
         }
         lock.refreshBatteries()
@@ -1842,6 +1865,15 @@ final class AppModel: ObservableObject {
             log("美团登录页未取到可用 Token（Cookie 长度 \(cookie.count)）")
             return
         }
+        // 登录页 Cookie 里带动态字段，同一组候选会被反复探测；
+        // 同一组候选 8 秒内只验一次，避免日志被 401 刷屏、也避免反复打扰服务端。
+        let signature = plausible.joined(separator: "|")
+        if signature == lastProbeSignature,
+           Date().timeIntervalSince(lastProbeAt) < 8 {
+            return
+        }
+        lastProbeSignature = signature
+        lastProbeAt = Date()
         meituanLoginGeneration += 1
         let generation = meituanLoginGeneration
         statusText = "正在验证美团登录态"
