@@ -479,8 +479,13 @@ final class AppModel: ObservableObject {
         lastGridCenter = point
 
         let scale = Double(UIScreen.main.scale)
-        let width = max(1, mapWidth * scale)
-        let height = max(1, mapHeight * scale)
+        // 地图首次布局前上报的尺寸可能是 0：若直接乘 scale 会得到 1×1 像素，
+        // 网格退化成 6×6 个点、只覆盖几十米，表现就是“附近上万台车只显示几十辆”。
+        let screen = UIScreen.main.bounds.size
+        let logicalWidth = mapWidth > 2 ? mapWidth : Double(max(1, screen.width))
+        let logicalHeight = mapHeight > 2 ? mapHeight : Double(max(1, screen.height))
+        let width = max(1, logicalWidth * scale)
+        let height = max(1, logicalHeight * scale)
         let cosLat = max(0.01, cos(point.lat * .pi / 180))
         let metersPerPixel = 156543.03392 * cosLat / pow(2, mapZoom)
         let span = max(width, height) * metersPerPixel

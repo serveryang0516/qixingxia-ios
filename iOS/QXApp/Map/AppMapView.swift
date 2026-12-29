@@ -527,6 +527,8 @@ struct AMapBikeMapView: UIViewRepresentable {
             onMapCenter(GeoPoint(lat: center.latitude, lng: center.longitude))
 
             let size = mapView.bounds.size
+            // 布局完成前 bounds 为 0，上报 0 会让采样网格退化成 6×6 个点。
+            guard size.width > 1, size.height > 1 else { return }
             let span = mapView.region.span
             // 上报给采样器的 zoom 必须和 AppModel 的“像素”换算一致：
             // bounds 是 point，先除以屏幕 scale 得到每像素米数，否则采样网格会比屏幕大 3 倍。
