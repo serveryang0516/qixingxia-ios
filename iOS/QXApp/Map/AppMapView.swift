@@ -181,6 +181,10 @@ struct AMapBikeMapView: UIViewRepresentable {
         private var regionReady = false
         private var userMovedMap = false
         private var lastAutoId = ""
+        /// 上一次回灌给 AppModel 的地图中心，用于掐断「回调→@Published→重算→再回调」的循环
+        private var lastReportedCenter: CLLocationCoordinate2D?
+        /// 上一次回灌的缩放与尺寸，值没变就不再通知，避免同样的循环
+        private var lastReportedMetrics: (zoom: Double, width: Double, height: Double)?
 
         init(onSelectBike: @escaping (BikePin, Bool) -> Void,
              onDropMoved: @escaping (GeoPoint) -> Void,
@@ -267,6 +271,14 @@ struct AMapBikeMapView: UIViewRepresentable {
             guard !userMovedMap else { return }
             didAutoCenter = true
             regionReady = true
+            // 与 Android applyLocation 一致：中心已经一致时绝不能再 setCenter。
+            // 否则 setCenter → regionDidChange → mapCenter(@Published) → body 重算
+            // → updateUIView → setCenter 形成死循环，真机 10 秒后会被 watchdog 杀掉。
+            let current = mapView.centerCoordinate
+            if abs(current.latitude - coordinate.latitude) < 1e-6,
+               abs(current.longitude - coordinate.longitude) < 1e-6 {
+                return
+            }
             mapView.setCenter(coordinate, animated: false)
         }
 
@@ -529,6 +541,14 @@ struct AMapBikeMapView: UIViewRepresentable {
         func mapView(_ mapView: MAMapView!, regionDidChangeAnimated animated: Bool) {
             guard regionReady || userMovedMap else { return }
             let center = mapView.centerCoordinate
+            // 位置没变（布局重排、程序化移动）就不要回灌 mapCenter，
+            // 否则会触发 SwiftUI 重算 → updateUIView → 再移动地图的反馈环。
+            if let last = lastReportedCenter,
+               abs(last.latitude - center.latitude) < 1e-7,
+               abs(last.longitude - center.longitude) < 1e-7 {
+                return
+            }
+            lastReportedCenter = center
             onMapCenter(GeoPoint(lat: center.latitude, lng: center.longitude))
 
             let size = mapView.bounds.size
@@ -544,6 +564,17 @@ struct AMapBikeMapView: UIViewRepresentable {
             let zoom = metersPerPixel > 0
                 ? log2(156_543.03392 * cosLat / metersPerPixel)
                 : 16
+            // 缩放和尺寸都没变就不再通知：mapZoom/mapWidth/mapHeight 都是 @Published，
+            // 重复赋值同样会触发 body 重算。
+            let metrics = (zoom, Double(size.width), Double(size.height))
+            if let last = lastReportedMetrics,
+               abs(last.zoom - metrics.0) < 0.01,
+               abs(last.width - metrics.1) < 0.5,
+               abs(last.height - metrics.2) < 0.5 {
+                pickCrosshair(mapView, userPicked: false, notifyEmpty: false, pad: 12)
+                return
+            }
+            lastReportedMetrics = metrics
             onMapMetrics(zoom, Double(size.width), Double(size.height))
 
             pickCrosshair(mapView, userPicked: false, notifyEmpty: false, pad: 12)
