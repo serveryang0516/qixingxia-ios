@@ -1230,7 +1230,7 @@ struct BillsSheet: View {
         let owed = !bill.paid && bill.due > 0.005
         return HStack(spacing: 0) {
             VStack(alignment: .leading, spacing: 3) {
-                Text("\(displayTime(bill.endMs > 0 ? bill.endMs : bill.startMs, milliseconds: bill.endMs > 0 ? bill.endMs : bill.startMs))  ·  \(durationText(bill))")
+                Text("\(displayTime(bill.endTime, milliseconds: bill.endMs > 0 ? bill.endMs : bill.startMs))  ·  \(durationText(bill))")
                     .font(.system(size: 14, weight: .bold)).foregroundColor(QXColor.text).lineLimit(1).minimumScaleFactor(0.8)
                 Text((bill.bikeNo.isEmpty ? "车号未知" : bill.bikeNo) + (bill.desc.isEmpty ? "" : "  ·  \(bill.desc)"))
                     .font(.system(size: 11)).foregroundColor(Color(red: 0x8A / 255, green: 0x8F / 255, blue: 0x99 / 255)).lineLimit(1)
