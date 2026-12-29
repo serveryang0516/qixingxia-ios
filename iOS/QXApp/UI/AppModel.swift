@@ -704,6 +704,19 @@ final class AppModel: ObservableObject {
             log("登录状态已变化，丢弃旧地图采样结果")
             return
         }
+        // 采不到车时打印一次状态分布：区分网络错误、WAF 限流（403/429）还是服务端确实返回空，
+        // 否则界面只会显示「0 辆」，无法判断问题在哪一层。
+        if !responses.contains(where: { $0.contains("\"bike\"") }) {
+            var counts: [String: Int] = [:]
+            for item in responses {
+                let status = item.split(separator: " ", maxSplits: 1).first.map(String.init) ?? "空"
+                counts[status, default: 0] += 1
+            }
+            let summary = counts.sorted { $0.value > $1.value }.prefix(3)
+                .map { "\($0.key)×\($0.value)" }.joined(separator: " ")
+            let first = responses.first(where: { !$0.isEmpty })?.prefix(120) ?? ""
+            log("采样为空：\(responses.count) 个请求 [\(summary)] 首个响应 \(first)")
+        }
         // 几百份响应在主线程解析会直接卡住界面，放到后台解析，主线程只做字典合并。
         let parsed = await Task.detached(priority: .userInitiated) { () -> [(String, [BikePin])] in
             responses.map { ($0, MeituanApi.parseBikePins($0, grid: 0)) }
