@@ -591,9 +591,12 @@ struct AMapBikeMapView: UIViewRepresentable {
                     mapView.view(for: drop)?.image = MapArt.drop(locked: dropLocked, inParking: dropInParking)
                 }
             case .ended, .cancelled, .failed:
-                guard dropDragging else { return }
+                let wasDragging = dropDragging
                 dropDragging = false
-                mapView.isScrollEnabled = true
+                // shouldReceive 命中红点时会先停掉地图平移，这里必须无条件恢复，
+                // 否则点击红点但没拖动也会让地图永远不能平移。
+                if !mapView.isScrollEnabled { mapView.isScrollEnabled = true }
+                guard wasDragging else { return }
                 let coordinate = drop.coordinate
                 onDropMoved(GeoPoint(lat: coordinate.latitude, lng: coordinate.longitude))
             default:
@@ -601,14 +604,24 @@ struct AMapBikeMapView: UIViewRepresentable {
             }
         }
 
+        /// 只有按在红点附近且未锁定时才让 dropPan 参与手势：
+        /// 其余时间完全不接收触摸，地图平移/缩放不受影响。
+        func gestureRecognizer(_ gestureRecognizer: UIGestureRecognizer,
+                               shouldReceive touch: UITouch) -> Bool {
+            guard gestureRecognizer === dropPanGesture,
+                  let mapView, let drop = dropAnnotation, !dropLocked else { return false }
+            let location = touch.location(in: mapView)
+            let anchor = mapView.convert(drop.coordinate, toPointTo: mapView)
+            let center = CGPoint(x: anchor.x, y: anchor.y - 20)
+            guard hypot(location.x - center.x, location.y - center.y) < 62 else { return false }
+            // 命中红点就立刻停掉地图平移，避免红点和地图一起动。
+            mapView.isScrollEnabled = false
+            return true
+        }
+
         func gestureRecognizer(_ gestureRecognizer: UIGestureRecognizer,
                                shouldRecognizeSimultaneouslyWith otherGestureRecognizer: UIGestureRecognizer) -> Bool {
-            // 红点拖动不能和地图平移同时识别：同时识别时地图跟着手指跑，
-            // 红点与手指位置错开，表现就是“红点拖不动”。
-            if gestureRecognizer === dropPanGesture || otherGestureRecognizer === dropPanGesture {
-                return false
-            }
-            return true
+            true
         }
 
         private static func coordinateKey(lat: Double, lng: Double) -> String {
