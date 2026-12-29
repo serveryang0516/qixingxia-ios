@@ -50,14 +50,16 @@ public final class URLSessionTransport: HttpTransport {
         // 网格采样一轮最多 324 个点，与 Android 端 32 线程池对齐；
         // 若限制成 4 条连接，请求会被串行化，采样要几十秒，表现就是卡顿且车辆加载不全。
         config.httpMaximumConnectionsPerHost = 32
-        config.timeoutIntervalForRequest = 8
+        // Android 是 connectTimeout 6s + readTimeout N 秒；这里给每个请求 6+N 的总预算
+        config.timeoutIntervalForRequest = 30
         session = URLSession(configuration: config)
     }
 
     public func send(_ request: HttpRequest) async throws -> HttpResponse {
         var urlRequest = URLRequest(url: request.url)
         urlRequest.httpMethod = request.method
-        urlRequest.timeoutInterval = request.timeout
+        // 与 Android 对齐：连接超时 6 秒 + 读取超时 request.timeout
+        urlRequest.timeoutInterval = request.timeout + 6
         urlRequest.cachePolicy = .reloadIgnoringLocalCacheData
         for (key, value) in request.headers {
             urlRequest.setValue(value, forHTTPHeaderField: key)

@@ -52,7 +52,9 @@ final class AccountSession: ObservableObject {
     private var session: String = ""
     private var offlineToken: String = ""
     private var offlineClaims: OfflineToken.Claims?
-    private var validUntil: Date = .distantPast
+    /// 与 Android validUntilElapsed 一致：用单调时钟（systemUptime）计时，
+    /// 改系统时间不会让会话提前失效或续命。
+    private var validUntilUptime: TimeInterval = 0
     private var loaded = false
     private var authGeneration = 0
     private var validateTask: Task<Result, Never>?
@@ -71,7 +73,7 @@ final class AccountSession: ObservableObject {
     /// 只有本进程完成过登录/在线校验且未到期才为 true
     var hasValidSession: Bool {
         load()
-        return !session.isEmpty && validUntil > Date()
+        return !session.isEmpty && validUntilUptime > ProcessInfo.processInfo.systemUptime
     }
 
     /// 离线凭证是否有效（设备公钥绑定校验）
@@ -85,7 +87,7 @@ final class AccountSession: ObservableObject {
         guard !deviceHash.isEmpty, deviceHash == claims.deviceKeyHash else { return false }
         if expiresAt <= 0 && claims.accountExpiresAt > 0 {
             expiresAt = claims.accountExpiresAt
-            Settings.set(Self.expiryKey, String(expiresAt))
+            Settings.setSync(Self.expiryKey, String(expiresAt))
         }
         return true
     }
@@ -226,12 +228,12 @@ final class AccountSession: ObservableObject {
         offlineToken = ""
         offlineClaims = nil
         expiresAt = 0
-        validUntil = .distantPast
+        validUntilUptime = 0
         onlineValid = false
-        Settings.set(Self.sessionKey, "")
-        Settings.set(Self.usernameKey, "")
-        Settings.set(Self.lastCheckKey, "")
-        Settings.set(Self.expiryKey, "")
+        Settings.setSync(Self.sessionKey, "")
+        Settings.setSync(Self.usernameKey, "")
+        Settings.setSync(Self.lastCheckKey, "")
+        Settings.setSync(Self.expiryKey, "")
         deleteOfflineToken()
     }
 
@@ -340,24 +342,22 @@ final class AccountSession: ObservableObject {
         guard !value.isEmpty, value.count <= 4096 else { return .failure("SESSION_INVALID") }
         let name = response["username"] as? String ?? ""
         let remaining = (response["remainingSeconds"] as? NSNumber)?.int64Value ?? -1
-        guard let newValidUntil = AccountLogic.sessionValidUntil(remainingSeconds: remaining) else {
-            return .failure("ACCOUNT_EXPIRED")
-        }
+        guard remaining > 0 else { return .failure("ACCOUNT_EXPIRED") }
         guard name.range(of: "^[A-Za-z0-9_]{3,32}$", options: .regularExpression) != nil else {
             return .failure("SESSION_INVALID")
         }
         let encrypted = TokenVault.encrypt(value)
         guard encrypted.hasPrefix("enc1:") else { return .failure("LOCAL_ERROR") }
 
-        Settings.set(Self.sessionKey, encrypted)
-        Settings.set(Self.usernameKey, name)
+        Settings.setSync(Self.sessionKey, encrypted)
+        Settings.setSync(Self.usernameKey, name)
         session = value
         username = name
         expiresAt = (response["expiresAt"] as? NSNumber)?.int64Value ?? 0
-        Settings.set(Self.expiryKey, String(expiresAt))
+        Settings.setSync(Self.expiryKey, String(expiresAt))
         // 会话剩余秒数只保留在内存。
-        validUntil = newValidUntil
-        onlineValid = validUntil > Date()
+        validUntilUptime = ProcessInfo.processInfo.systemUptime + Double(remaining)
+        onlineValid = validUntilUptime > ProcessInfo.processInfo.systemUptime
         lastError = ""
         loaded = true
         if let offline = response["offlineToken"] as? String, !offline.isEmpty, offline.count <= 4096 {
@@ -365,19 +365,22 @@ final class AccountSession: ObservableObject {
             offlineToken = offline
             offlineClaims = OfflineToken.verify(offline)
         }
-        Settings.set(Self.lastCheckKey, String(Int64(Date().timeIntervalSince1970 * 1000)))
+        Settings.setSync(Self.lastCheckKey, String(Int64(Date().timeIntervalSince1970 * 1000)))
         return .success()
     }
 
     private func failure(_ response: [String: Any]) -> Result {
         let error = AccountSession.errorOf(response)
-        let body = Result(
-            ok: false,
-            error: error,
-            latestVersion: (response["latestVersion"] as? NSNumber)?.intValue ?? 0,
-            updateURL: AccountSession.trustedUpdateURL(response["updateUrl"] as? String ?? "")
-        )
+        var body = Result(ok: false, error: error)
         lastError = error
+        // 与 Android Result.failure(error, response) 一致：只有停止服务时才回填版本号，
+        // 服务端没下发时按 257 兜底，后续登录弹窗和更新入口都用得到。
+        guard error == "CLIENT_UPDATE_REQUIRED" else { return body }
+        let latest = (response["latestVersion"] as? NSNumber)?.intValue ?? 257
+        let url = AccountSession.trustedUpdateURL(response["updateUrl"] as? String ?? "")
+        latestVersion = latest
+        body.latestVersion = latest
+        body.updateURL = url
         return body
     }
 

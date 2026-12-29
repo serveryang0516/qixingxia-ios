@@ -43,6 +43,13 @@ public enum DistIdDecoder {
 /// 从二维码、URL 或 JSON 文本提取并规范化车牌号。
 public enum BikePayloadParser {
 
+    /// 与 Android ScanActivity.isMobikeLink 一致：只认美团单车车身二维码直链
+    public static func isMobikeLink(_ raw: String?) -> Bool {
+        guard let value = raw?.trimmingCharacters(in: .whitespacesAndNewlines) else { return false }
+        return value.hasPrefix("http://www.mobike.com/download/app.html?b=")
+            || value.hasPrefix("https://www.mobike.com/download/app.html?b=")
+    }
+
     private static let keyPattern = try! NSRegularExpression(
         pattern: #"(?i)(?:^|[?&;\s"'\[\(])(b|bikecode|bikeid|bikeno|distid|code|no|n|sn|id)["']?\s*[=:]\s*["']?([0-9]{6,14})"#
     )

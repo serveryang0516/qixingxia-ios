@@ -47,8 +47,20 @@ final class AppModel: ObservableObject {
     @Published var bills: [Bill] = []
     @Published private(set) var billsRefreshing = false
     @Published var lastSettlement: Bill?
+    /// 与 Android 结算页一致：结算完成后副标题显示「骑行结束」
+    @Published private(set) var settlementSubtitle = ""
     @Published var meituanInstallPrompt = false
+    /// 与 Android showUpdateDialog 一致的更新弹窗
+    @Published var updatePrompt: UpdatePrompt?
+    /// 与 Android 还车失败弹窗一致：标题「还车未完成」，主按钮「重试还车」
+    @Published var returnFailure: ReturnFailure?
+    struct ReturnFailure: Identifiable {
+        let id = UUID()
+        let message: String
+    }
     @Published var accountLoginRequested = false
+    /// 与 Android AccountLoginDialog 的 passive 一致：账号被在线校验判失效时被动打开
+    @Published var accountLoginPassive = false
     @Published var inputBikeNo = ""
     @Published var tempLocked = false
     @Published var unpaidOrderId = ""
@@ -71,6 +83,8 @@ final class AppModel: ObservableObject {
     @Published var bleUploadEnabled = true {
         didSet {
             Settings.set("ble_upload_on", bleUploadEnabled)
+            // 与 Android SettingsDialog 一致：切换后立即提示，开启时补传当天数据
+            statusText = bleUploadEnabled ? "已开启自动上传" : "已关闭自动上传"
             if bleUploadEnabled { Task { await self.uploadBleSeen(manual: false) } }
         }
     }
@@ -84,6 +98,8 @@ final class AppModel: ObservableObject {
     private var rideStartedAt: Date?
     private var lastNearbyAt = Date.distantPast
     private var lastActionAt = Date.distantPast
+    /// 与 Android lastStateSyncAt 一致：上一次订单同步的时间，轮询据此保持 15 秒间隔
+    private var lastRideSyncAt = Date.distantPast
     private var lastBillsAt = Date.distantPast
     private var lastSettleAt = Date.distantPast
     private var billsLoading = false
@@ -91,11 +107,14 @@ final class AppModel: ObservableObject {
     private var rideStateSyncing = false
     private var bleUploadRunning = false
     private var bleDetailRunning = false
-    private var bikeDetailRunning = false
     private var fenceRefreshing = false
     private var meituanLoginGeneration = 0
     private var lastProbeSignature = ""
     private var lastProbeAt = Date.distantPast
+    /// 罗盘提示去重：同一条原因只消费一次，避免重复刷状态行
+    private var lastCompassNotice = ""
+    /// 与 Android LoginDialog.rejected 一致：明确业务失败过的候选不再反复探测
+    private var rejectedProbeTokens = Set<String>()
     private var bikeInventory: [String: BikePin] = [:]
     private var lastGridCenter: GeoPoint?
     private var gridSampling = false
@@ -104,20 +123,45 @@ final class AppModel: ObservableObject {
     private var loggedFirstFix = false
     /// 靠近车辆只提醒一次，离开 150 米后复位（与 Android nearbyNotified 一致）
     private var nearbyNotified = false
+    /// 与 Android GridSampler.coordSeen 一致：同一坐标只保留第一台车
+    private var coordSeen = Set<String>()
+    /// 定位跟随采样节流：与 Android 的「15 秒或移动 25 米」一致
+    private var lastFollowLat = 0.0
+    private var lastFollowLng = 0.0
+    private var lastFollowRefreshAt: Date = .distantPast
     /// 列表续航已经请求过的 distId，避免滚动时重复打详情接口
     private var rangeRequested = Set<String>()
     private var bleBatteries: [String: Int] = [:]
+    /// 蓝牙面板附近接口最近一次拉取时间（Android 10 秒节流）
+    private var lastBleNearbyAt = Date.distantPast
+    /// 蓝牙面板最近一次附近响应，用于按 distId 查详情（Android serverPinByNo）
+    private var bleServerPins: [String: BikePin] = [:]
+    /// 详情查询失败次数与下次可重试时间（Android batteryTries / batteryRetryAt）
+    private var bleBatteryTries: [String: Int] = [:]
+    private var bleBatteryRetryAt: [String: Date] = [:]
     private var lastRideSnapshot = ""
     private var selectionGuardUntil = Date.distantPast
     private var cancellables: Set<AnyCancellable> = []
 
     var hasActiveOrder: Bool { !currentOrderId.isEmpty }
+
+    /// 更新弹窗数据（Android AccountSession.Result + showUpdateDialog 组合）
+    struct UpdatePrompt: Identifiable {
+        let id = UUID()
+        let latest: Int
+        let name: String
+        let notes: String
+        let url: String
+        let manual: Bool
+    }
+    private var updatePrompted = false
     /// 服务端 bikeId 参数与车锁蓝牙扫描都用 10 位车号（与 Android currentBike 一致）；
     /// 只有在车号确实未知时才退回 distId，避免拿 11 位 distId 去扫不到车锁。
     var actionBikeId: String { currentBikeNo.isEmpty ? currentBikeId : currentBikeNo }
     var payBlocked: Bool { !hasActiveOrder && !unpaidOrderId.isEmpty }
     var unpaidBills: [Bill] { bills.filter { !$0.paid && $0.due > 0.005 } }
-    var unpaidTotal: Double { unpaidBills.reduce(0) { $0 + $1.due } }
+    /// 与 Android Bills.unpaidTotal 一致：合计所有未支付账单的未付金额
+    var unpaidTotal: Double { bills.filter { !$0.paid }.reduce(0) { $0 + $1.due } }
     var findTargetDistance: Double? {
         guard let findTarget, let coordinate = location.gcj else { return nil }
         return GeoGeometry.distanceMeters(
@@ -141,6 +185,24 @@ final class AppModel: ObservableObject {
         statusText = "已接近车辆 \(number)，约 \(Int(distance.rounded())) 米"
         log("靠近车辆 \(number)，本机距离约 \(Int(distance.rounded())) 米")
     }
+
+    /// 与 Android 定位跟随一致：每 15 秒或移动超过 25 米才刷新一次附近车辆。
+    private func maybeFollowRefresh() {
+        guard let coordinate = location.gcj, !busy else { return }
+        let now = Date()
+        let point = GeoPoint(lat: coordinate.lat, lng: coordinate.lng)
+        let moved = GeoGeometry.distanceMeters(
+            GeoPoint(lat: lastFollowLat, lng: lastFollowLng), point)
+        var shouldRefresh = lastFollowRefreshAt == .distantPast
+        if !shouldRefresh {
+            shouldRefresh = now.timeIntervalSince(lastFollowRefreshAt) > 15 || moved > 25
+        }
+        guard shouldRefresh else { return }
+        lastFollowRefreshAt = now
+        lastFollowLat = coordinate.lat
+        lastFollowLng = coordinate.lng
+        Task { await self.refreshNearby(force: false, at: point) }
+    }
     /// 相对手机朝向的目标角度；没有罗盘数据时返回正北绝对方位角。
     var findTargetAngle: Double? {
         guard let findTarget, let coordinate = location.gcj else { return nil }
@@ -163,7 +225,16 @@ final class AppModel: ObservableObject {
         try? FileManager.default.createDirectory(at: support, withIntermediateDirectories: true)
         bleMap = BleMapStore(directory: support)
         bleMap.warm()
-        meituanToken = Settings.string("meituan_token", "")
+        meituanToken = TokenVault.decrypt(Settings.string("tok", ""))
+        if meituanToken.isEmpty {
+            // 旧版本用明文键 meituan_token 存过 token，迁移到与 Android 同名的加密键
+            let legacy = Settings.string("meituan_token", "")
+            if !legacy.isEmpty {
+                Settings.set("tok", TokenVault.encrypt(legacy))
+                Settings.remove("meituan_token")
+                meituanToken = legacy
+            }
+        }
         bikeSession = Settings.string("bike_session")
         if bikeSession.isEmpty {
             bikeSession = MeituanApi.newBikeSession()
@@ -171,17 +242,21 @@ final class AppModel: ObservableObject {
         }
         inputBikeNo = Settings.string("pinned_bike")
         tempLocked = !Settings.string("temp_lock_oid").isEmpty
-        dropLocked = Settings.bool("drop_locked", true)
+        dropLocked = Settings.string("droplock", "1") != "0"
         satellite = Settings.bool("map_satellite")
         bleUploadEnabled = Settings.bool("ble_upload_on", true)
-        searchHistory = Settings.string("bike_search_history")
+        searchHistory = Settings.string("bike_hist")
             .split(separator: ",").map(String.init).filter { !$0.isEmpty }
         if let data = Settings.string("ride_bills").data(using: .utf8) {
             bills = (try? JSONDecoder().decode([Bill].self, from: data)) ?? []
         }
         refreshUnpaid()
         let cachedFences = Settings.string("fences_json")
-        if !cachedFences.isEmpty { fences = MeituanApi.parseFences(cachedFences) }
+        if !cachedFences.isEmpty {
+            fences = MeituanApi.parseFences(cachedFences)
+            let parkingCount = fences.filter { $0.type == 102 }.count
+            if parkingCount > 0 { mapStateText = "地图：已恢复 \(parkingCount) 个停车点" }
+        }
         if let lat = Double(Settings.string("drop_lat")),
            let lng = Double(Settings.string("drop_lng")) {
             dropPoint = GeoPoint(lat: lat, lng: lng)
@@ -215,6 +290,11 @@ final class AppModel: ObservableObject {
             guard let self else { return }
             self.bleMap.putObserved(bikeNo: bikeNo, mac: "")
             self.refreshBleVisibility()
+            // 与 Android 一致：新扫到的车辆没有电量时，2.5 秒节流补拉附近接口。
+            if self.bleBatteries[bikeNo] == nil,
+               (self.bikes.first(where: { $0.bikeNo == bikeNo })?.battery ?? -1) < 0 {
+                Task { await self.refreshBleNearby(minInterval: 2.5) }
+            }
         }
         lock.batteryProvider = { [weak self] bikeNo in
             guard let self else { return -1 }
@@ -231,6 +311,12 @@ final class AppModel: ObservableObject {
                 self.log("首次定位 \(self.location.latText),\(self.location.lngText)\(accuracy) [系统]")
             }
             self.checkNearbyBike()
+            self.maybeFollowRefresh()
+        }
+            .store(in: &cancellables)
+        // 罗盘不可用/启动失败的通知可能异步到达（heading 失败回调），单独订阅
+        location.$compassNotice.sink { [weak self] notice in
+            self?.consumeCompassNotice(notice)
         }
             .store(in: &cancellables)
         lock.objectWillChange.sink { [weak self] _ in self?.objectWillChange.send() }
@@ -242,6 +328,11 @@ final class AppModel: ObservableObject {
     func bootstrap() {
         location.start()
         log("应用启动 V\(DeviceInfo.clientVersion)")
+        // 与 Android 一致：启动 1.5 秒后检查版本，与账号状态无关
+        Task {
+            try? await Task.sleep(nanoseconds: 1_500_000_000)
+            await checkForUpdate(manual: false)
+        }
         Task {
             await api.warmUp()
             if account.autoLogin, account.hasStoredSession {
@@ -251,8 +342,12 @@ final class AppModel: ObservableObject {
                 let result = await account.validate()
                 log("账号在线复核：\(result.ok ? "通过" : result.error)")
                 if !result.ok, result.error != "NETWORK" {
-                    statusText = AccountSession.message(for: result.error)
+                    // 与 Android validateStoredAccount 一致
+                    statusText = "登录失败：" + AccountSession.message(for: result.error)
                 }
+            } else if account.hasStoredSession {
+                // 与 Android resumeAccountState 一致：有历史会话但已关闭自动登录
+                statusText = "未登录（已关闭自动登录）"
             }
             let token = meituanToken
             if !token.isEmpty {
@@ -261,8 +356,8 @@ final class AppModel: ObservableObject {
                 if state == "EXPIRED", token == meituanToken {
                     meituanLoginGeneration += 1
                     meituanToken = ""
-                    Settings.set("meituan_token", "")
-                    statusText = "美团登录已失效，请重新登录"
+                    Settings.set("tok", "")
+                    statusText = "Token 已失效，请重新登录"
                 }
             }
             startRefreshLoop()
@@ -288,11 +383,63 @@ final class AppModel: ObservableObject {
         }
     }
 
+    /// 与 Android checkForUpdate 一致：启动自动检查会被“忽略此版本”拦截，
+    /// 关于页手动检查始终给结果提示。
+    func checkForUpdate(manual: Bool) async {
+        if !manual, updatePrompted { return }
+        if manual { statusText = "正在检查更新…" }
+        guard let info = await account.checkLatestVersion() else {
+            if manual { statusText = "检查更新失败，请检查网络后重试" }
+            return
+        }
+        if info.latestVersion <= DeviceInfo.clientVersion {
+            if manual {
+                statusText = "已是最新版本 \(DeviceInfo.versionName)（\(DeviceInfo.clientVersion)）"
+            }
+            return
+        }
+        if !manual, let ignored = Int(Settings.string("update_ignored_version")),
+           info.latestVersion <= ignored {
+            log("已忽略版本 \(info.latestVersion)，跳过启动提示")
+            return
+        }
+        updatePrompted = true
+        updatePrompt = UpdatePrompt(
+            latest: info.latestVersion,
+            name: info.versionName.isEmpty ? "6.60" : info.versionName,
+            notes: info.notes,
+            url: info.updateURL,
+            manual: manual)
+    }
+
+    func dismissUpdatePrompt(ignore: Bool) {
+        if let prompt = updatePrompt {
+            if ignore {
+                Settings.set("update_ignored_version", prompt.latest)
+                log("已忽略版本 \(prompt.latest)")
+            }
+        }
+        updatePrompt = nil
+    }
+
+    func openUpdateDownload() {
+        defer { updatePrompt = nil }
+        guard let prompt = updatePrompt, let url = URL(string: prompt.url) else { return }
+        UIApplication.shared.open(url)
+    }
+
     func log(_ message: String) {
         let formatter = DateFormatter()
         formatter.dateFormat = "HH:mm:ss"
-        logs.insert("\(formatter.string(from: Date()))  \(message)", at: 0)
-        if logs.count > 300 { logs.removeLast(logs.count - 300) }
+        // 与 Android 一致：正序追加（最新在末尾），按字符数裁剪到 20000，超出保留最后 12000
+        logs.append("\(formatter.string(from: Date()))  \(message)")
+        var total = logs.reduce(0) { $0 + $1.count + 1 }
+        if total > 20000 {
+            while total > 12000, !logs.isEmpty {
+                total -= logs[0].count + 1
+                logs.removeFirst()
+            }
+        }
     }
 
     /// 重算哪些车在地图上显示蓝牙标识
@@ -317,16 +464,24 @@ final class AppModel: ObservableObject {
     func startRefreshLoop() {
         refreshTask?.cancel()
         rideSyncTask?.cancel()
-        refreshTask = Task { [weak self] in
-            while !Task.isCancelled {
-                try? await Task.sleep(nanoseconds: 20_000_000_000)
-                await self?.refreshNearby(force: false)
-            }
-        }
+        // 与 Android 一致：附近车辆不靠定时轮询，由定位回调按「15 秒或移动 25 米」触发
+        // （见 handleLocationFollow），地图移动另有 700ms 防抖触发。
+        refreshTask = nil
         rideSyncTask = Task { [weak self] in
+            var tick = 0
             while !Task.isCancelled {
+                // 与 Android MainActivity.syncer 一致：5 秒一跳，只有骑行/临停时才查订单，
+                // 且两次订单同步至少间隔 15 秒，避免空闲高频请求触发风控。
                 try? await Task.sleep(nanoseconds: 5_000_000_000)
-                await self?.syncRideState()
+                guard let self else { return }
+                if (self.hasActiveOrder || self.tempLocked)
+                    && Date().timeIntervalSince(self.lastRideSyncAt) >= 15 {
+                    await self.syncRideState()
+                }
+                // 与 Android 一致：每 15 秒只刷新本机未支付缓存，服务端账单在启动、
+                // 回前台和支付后再同步。
+                tick += 1
+                if tick % 3 == 0 { self.refreshUnpaid() }
             }
         }
     }
@@ -340,7 +495,8 @@ final class AppModel: ObservableObject {
                       self.account.needsOnlineCheck(interval: 1800) else { continue }
                 let result = await self.account.validate()
                 if !result.ok, result.error != "NETWORK", !self.account.hasLocalAccount {
-                    self.statusText = AccountSession.message(for: result.error)
+                    self.statusText = "登录失败：" + AccountSession.message(for: result.error)
+                    self.accountLoginPassive = true
                     self.accountLoginRequested = true
                 }
             }
@@ -364,11 +520,15 @@ final class AppModel: ObservableObject {
         let result = await account.validate()
         guard result.ok else {
             statusText = result.error == "NETWORK" ? "网络不可用，请稍后重试" : AccountSession.message(for: result.error)
-            if result.error != "NETWORK", !account.hasLocalAccount { accountLoginRequested = true }
+            if result.error != "NETWORK", !account.hasLocalAccount {
+                accountLoginPassive = true
+                accountLoginRequested = true
+            }
             return false
         }
         guard account.hasValidSession else {
             statusText = AccountSession.message(for: "ACCOUNT_EXPIRED")
+            accountLoginPassive = true
             accountLoginRequested = true
             return false
         }
@@ -380,6 +540,7 @@ final class AppModel: ObservableObject {
     func syncRideState() async {
         guard !meituanToken.isEmpty, !busy, !rideStateSyncing else { return }
         if Date().timeIntervalSince(lastActionAt) < 5 { return }
+        lastRideSyncAt = Date()
         rideStateSyncing = true
         defer { rideStateSyncing = false }
         let token = meituanToken
@@ -432,13 +593,14 @@ final class AppModel: ObservableObject {
             markLocalBillsPaidWhileRiding()
         }
         if previousOrder != state.orderId || previousTemp != tempLocked {
-            statusText = tempLocked ? "临时锁车中 · 计时继续" : "骑行中"
+            statusText = tempLocked ? "骑行中（临停）" : "骑行中"
         }
     }
 
     func refreshNearby(force: Bool, at override: GeoPoint? = nil) async {
         let point = override ?? mapCenter ?? location.gcj
-        guard let point, (!busy || force) else { return }
+        // 与 Android gridSampler.setPaused(busy) 一致：开锁/还车期间暂停采样
+        guard let point, !busy else { return }
         // 采样一轮要发几百个请求，必须限频：地图拖动会高频触发，
         // 不限频就会一轮未完又来一轮，把网络和主线程都压死。
         // 与 Android GridSampler 的 THROTTLE_MS=700 保持一致。
@@ -470,10 +632,13 @@ final class AppModel: ObservableObject {
     }
 
     private func performNearbySample(at point: GeoPoint) async {
+        // Android fetchOne 入队后还会复查 paused，这里同样再判一次
+        guard !busy else { return }
         mapStateText = "地图：网格采样中…"
         let loginGeneration = meituanLoginGeneration
         if let lastGridCenter, GeoGeometry.distanceMeters(lastGridCenter, point) > 2500 {
             bikeInventory.removeAll()
+            coordSeen.removeAll()
         }
         lastGridCenter = point
 
@@ -544,21 +709,26 @@ final class AppModel: ObservableObject {
             responses.map { ($0, MeituanApi.parseBikePins($0, grid: 0)) }
         }.value
 
-        var firstRaw = ""
         for (raw, pins) in parsed {
             if raw.hasPrefix("ERR") { continue }
             guard raw.contains("\"bike\"") else { continue }
-            if firstRaw.isEmpty { firstRaw = raw }
             for pin in pins {
                 guard !pin.distId.isEmpty else { continue }
+                // 与 Android GridSampler.fetchOne 一致：distId 已存在就直接覆盖并登记坐标；
+                // 新 distId 若坐标已出现过则跳过，避免同一位置重复上屏。
+                // 与 Android GridSampler.coordKey 一致：坐标按 1e-5 取整，同格只留第一台车
+                let coordinateKey = "\(Int((pin.lat * 100_000).rounded()))_\(Int((pin.lng * 100_000).rounded()))"
                 if let old = bikeInventory[pin.distId] {
                     var updated = pin
                     if updated.remainMileage < 0 { updated.remainMileage = old.remainMileage }
                     if updated.serverDistance.isEmpty { updated.serverDistance = old.serverDistance }
                     bikeInventory[pin.distId] = updated
-                } else {
-                    bikeInventory[pin.distId] = pin
+                    coordSeen.insert(coordinateKey)
+                    continue
                 }
+                if coordSeen.contains(coordinateKey) { continue }
+                coordSeen.insert(coordinateKey)
+                bikeInventory[pin.distId] = pin
             }
         }
         func byDistance(_ bike: BikePin) -> Double {
@@ -568,6 +738,8 @@ final class AppModel: ObservableObject {
         if bikeInventory.count > 3000 {
             let keep = bikeInventory.values.sorted { byDistance($0) < byDistance($1) }.prefix(2000)
             bikeInventory = Dictionary(uniqueKeysWithValues: keep.map { ($0.distId, $0) })
+            // Android 裁剪后会重建 coordSeen
+            coordSeen = Set(keep.map { "\(Int(($0.lat * 100_000).rounded()))_\(Int(($0.lng * 100_000).rounded()))" })
         }
         // 地图最多显示最近 2000 辆。
         let sorted = bikeInventory.values.sorted { byDistance($0) < byDistance($1) }.prefix(2000).map { $0 }
@@ -579,26 +751,16 @@ final class AppModel: ObservableObject {
             let store = bleMap
             Task.detached(priority: .utility) { store.putMany(pairs) }
         }
-        if !firstRaw.isEmpty, MeituanApi.hasPricing(firstRaw) {
-            pricing = MeituanApi.parsePricing(firstRaw)
-        }
         mapStateText = "地图：显示 \(bikes.count) / 累计 \(bikeInventory.count) 辆"
         log("采样完成：显示 \(bikes.count) 辆，累计 \(bikeInventory.count) 辆")
         lock.refreshBatteries()
-        Task { [weak self] in await self?.refreshBikeListDetails() }
-        await refreshFences(at: point)
     }
 
     @discardableResult
     func refreshFences(at override: GeoPoint? = nil, force: Bool = false) async -> Bool {
         let point = override ?? mapCenter ?? location.gcj
-        if fenceRefreshing {
-            guard force else { return false }
-            while fenceRefreshing && !Task.isCancelled {
-                try? await Task.sleep(nanoseconds: 50_000_000)
-            }
-        }
-        guard !Task.isCancelled, !meituanToken.isEmpty, let point, !fenceRefreshing else { return false }
+        if fenceRefreshing { return false }
+        guard !Task.isCancelled, !meituanToken.isEmpty, let point else { return false }
         fenceRefreshing = true
         defer { fenceRefreshing = false }
         let queryPoint = dropPoint ?? point
@@ -608,10 +770,11 @@ final class AppModel: ObservableObject {
         let order = currentOrderId
 
         func query(_ p: GeoPoint, type: String = "2") async -> String {
+            // 与 Android MainActivity 一致：queryFences 的 uuid 参数固定传空串
             await api.queryFences(token: token,
                                   lat: String(format: "%.7f", p.lat),
                                   lng: String(format: "%.7f", p.lng),
-                                  bikeSession: bikeSession, uuid: uuid,
+                                  bikeSession: bikeSession, uuid: "",
                                   bike: bike, orderId: order, queryType: type)
         }
 
@@ -649,6 +812,10 @@ final class AppModel: ObservableObject {
         guard token == meituanToken, loginGeneration == meituanLoginGeneration else { return false }
         fences = GeoGeometry.mergeFences(old: fences, fresh: fresh, center: queryPoint)
         saveFenceCache()
+        let parkingCount = fences.filter { $0.type == 102 }.count
+        let noParkCount = fences.filter { $0.type == 103 }.count
+        mapStateText = "地图：已找到 \(parkingCount) 个停车点"
+        log("停车点已加载: \(parkingCount) 个" + (noParkCount > 0 ? "，禁停区 \(noParkCount) 个（红色）" : ""))
         if dropAutoPlaced, let ref = dropPoint {
             // 只吸附 5 公里内的 P 点：缓存里可能只有外地的围栏，
             // 不能因为“最近的 P 点在别的城市”就把长兴岛默认红点搬走。
@@ -700,6 +867,8 @@ final class AppModel: ObservableObject {
     }
 
     private func applyBikeSelection(_ bike: BikePin, moveMap: Bool) {
+        // 与 Android setFindTarget 一致：更换找车目标后重新武装靠近提醒。
+        if findTarget?.bikeNo != bike.bikeNo { nearbyNotified = false }
         selectedBike = bike
         findTarget = bike
         if !bike.bikeNo.isEmpty {
@@ -714,22 +883,24 @@ final class AppModel: ObservableObject {
     }
 
     func toggleCompass() {
-        if findTarget == nil {
-            // 已经通过输入框或历史选中车号时，用地图上同号车辆补上找车目标，
-            // 不再要求用户必须先点一次车（Android 也是按当前车号找车）。
-            let number = inputBikeNo.trimmingCharacters(in: .whitespacesAndNewlines)
-            if let selectedBike {
-                findTarget = selectedBike
-            } else if !number.isEmpty, let matched = bikes.first(where: { $0.bikeNo == number }) {
-                applyBikeSelection(matched, moveMap: false)
-            }
-        }
+        // 与 Android toggleCompass 一致：没有找车目标时只提示，不自己补选车辆。
         guard findTarget != nil else {
-            statusText = "请先在地图或车辆列表中选择找车目标"
+            statusText = "请先扫码或输入 10 位编号找车"
             return
         }
         compassEnabled.toggle()
         location.setCompassActive(compassEnabled)
+        consumeCompassNotice()
+    }
+
+    /// 与 Android 罗盘提示一致：设备不支持或启动失败时关掉罗盘并把原因写进状态行。
+    private func consumeCompassNotice(_ notice: String? = nil) {
+        let value = notice ?? location.compassNotice
+        guard !value.isEmpty, value != lastCompassNotice else { return }
+        lastCompassNotice = value
+        if value == "当前设备不支持罗盘" { compassEnabled = false }
+        statusText = value
+        log(value)
     }
 
     func clearFindTarget() {
@@ -745,12 +916,17 @@ final class AppModel: ObservableObject {
         }
         focusPoint = GeoPoint(lat: point.lat, lng: point.lng)
         focusVersion += 1
+        // 与 Android backToMyLocation 一致
+        log(String(format: "回到 GPS 位置 %.6f,%.6f", point.lat, point.lng))
+        mapStateText = "地图：已定位"
     }
 
     func setDropLocked(_ locked: Bool) {
         dropLocked = locked
-        Settings.set("drop_locked", locked)
-        statusText = locked ? "还车点已锁定" : "还车点已解锁，可拖动红点"
+        Settings.set("droplock", locked ? "1" : "0")
+        // 与 Android SettingsDialog 一致：按「切换后的状态」给提示
+        statusText = locked ? "红点已锁定，可还车" : "红点已解锁，可拖动"
+        log(locked ? "红点已锁定，拖动无效" : "红点已解锁，可拖动到 P 点")
     }
 
     func updateDropPoint(_ point: GeoPoint) {
@@ -789,17 +965,17 @@ final class AppModel: ObservableObject {
         searchHistory.removeAll { $0 == value }
         searchHistory.insert(value, at: 0)
         if searchHistory.count > 8 { searchHistory.removeLast(searchHistory.count - 8) }
-        Settings.set("bike_search_history", searchHistory.joined(separator: ","))
+        Settings.set("bike_hist", searchHistory.joined(separator: ","))
     }
 
     func removeSearchHistory(_ value: String) {
         searchHistory.removeAll { $0 == value }
-        Settings.set("bike_search_history", searchHistory.joined(separator: ","))
+        Settings.set("bike_hist", searchHistory.joined(separator: ","))
     }
 
     func clearSearchHistory() {
         searchHistory.removeAll()
-        Settings.set("bike_search_history", "")
+        Settings.set("bike_hist", "")
     }
 
     // MARK: - 开锁
@@ -809,22 +985,23 @@ final class AppModel: ObservableObject {
         let bikeNo = rawBikeNo.trimmingCharacters(in: .whitespacesAndNewlines)
         guard await validateAccountForAction() else { return }
         guard !meituanToken.isEmpty else {
-            statusText = "请先登录美团账号"
+            statusText = "未登录"
             return
         }
         let token = meituanToken
         guard !payBlocked else {
-            statusText = "上笔订单尚未支付，请先在账单中完成支付"
+            let due = bills.first(where: { $0.orderId == unpaidOrderId })?.due ?? 0
+            statusText = due > 0
+                ? String(format: "上笔订单待付 %.2f 元，付清后才能继续骑", due)
+                : "上笔订单未支付，付清后才能继续骑"
             return
         }
         guard (6...12).contains(bikeNo.count), bikeNo.isASCIIDigits else {
-            statusText = "请输入 6~12 位数字车辆编号"
+            statusText = "请先输入或扫描车牌号"
             return
         }
-        guard currentOrderId.isEmpty else {
-            statusText = "当前有进行中的订单，请先还车"
-            return
-        }
+        // 与 Android doUnlockAfterAccount 一致：不在这里拦截已有订单，
+        // 交给 unlock check 返回 505/500/102504 走「恢复骑行状态」分支。
         guard let point = location.gcj else {
             statusText = "等待定位"
             return
@@ -852,7 +1029,7 @@ final class AppModel: ObservableObject {
         let checkCode = MeituanApi.responseCode(check)
         // 与 Android 一致：车辆仍在本账号订单里（骑行/临停）时自动恢复，不把用户卡在错误提示。
         if ["505", "500", "102504"].contains(checkCode) {
-            statusText = "车辆仍在你名下，正在恢复骑行状态"
+            statusText = "订单仍在你名下，尝试解除临停"
             if await recoverRidingOrder(bikeNo: bikeNo, token: token, check: check) { return }
             statusText = actionError(check, fallback: "车辆仍在你的订单中", expectedToken: token)
             return
@@ -890,7 +1067,9 @@ final class AppModel: ObservableObject {
         if currentOrderId.isEmpty { currentOrderId = MeituanApi.orderId(from: check) }
         currentBikeNo = bikeNo
         currentBikeId = bikeNo
-        statusText = "开锁指令已受理，正在确认订单"
+        // 与 Android noteRidingBike/setState 一致：订单已建立但计时未开始时先显示「已开锁 <车号>」
+        statusText = "已开锁 " + bikeNo
+        log("车锁已响应，正在确认订单…")
 
         var btCommand = JsonScan.findField(check, "btCommand")
         if btCommand.count <= 10 || btCommand == "null" {
@@ -902,8 +1081,16 @@ final class AppModel: ObservableObject {
         if mac == "null" { mac = "" }
         if !mac.isEmpty { bleMap.put(bikeNo: bikeNo, mac: mac) }
         if btCommand.count > 10, btCommand != "null" {
-            await sendRideCommandFrame(btCommand, bikeNo: bikeNo, mac: mac, expectedToken: token)
-            guard token == meituanToken else { return }
+            if mac.count < 17 {
+                // 与 Android 一致：有帧但没有车锁 MAC，只走远程
+                bleTip("未下发车锁蓝牙地址，走远程开锁")
+            } else {
+                // 与 Android 一致：蓝牙补发在独立线程执行，查询轮询立即开始，不等蓝牙
+                Task { await self.sendRideCommandFrame(btCommand, bikeNo: bikeNo, mac: mac, expectedToken: token) }
+            }
+        } else {
+            bleTip(lock.bluetoothReady
+                ? "本次未下发蓝牙开锁帧，走远程开锁" : "蓝牙未开启，直接远程开锁")
         }
 
         let interval = min(5, max(1, Int(JsonScan.findField(command, "interval")) ?? 2))
@@ -929,9 +1116,9 @@ final class AppModel: ObservableObject {
                 startRideTimer()
                 lastActionAt = Date()
                 markLocalBillsPaidWhileRiding()
-                statusText = "开锁成功"
+                statusText = "开锁订单已确认 · \(String(confirmedOrder.suffix(6)))"
                 Haptics.success()
-                    log("开锁订单已确认：\(bikeNo)")
+                    log("query   订单已建立，等待车锁执行")
                 await refreshFences()
                 return
             }
@@ -982,10 +1169,16 @@ final class AppModel: ObservableObject {
         let btCommand = JsonScan.findField(raw, "btCommand")
         var mac = JsonScan.findField(raw, "macAddress")
         if mac.isEmpty || mac == "null" { mac = JsonScan.findField(raw, "btMacAddress") }
-        if btCommand.count > 10, btCommand != "null" {
+        let frameReady = btCommand.count > 10 && btCommand != "null"
+        let macReady = mac.count >= 17 && mac != "null"
+        if frameReady, macReady {
             await sendRideCommandFrame(btCommand, bikeNo: bike, mac: mac,
                                        action: "恢复骑行", expectedToken: token)
             guard token == meituanToken else { return false }
+        } else {
+            // 与 Android 临时解锁分支一致：帧或车锁 MAC 缺失都只走远程
+            bleTip(lock.bluetoothReady
+                ? "未下发可用的蓝牙开锁帧，走远程开锁" : "蓝牙未开启，直接远程开锁")
         }
         if !mac.isEmpty, mac != "null" { bleMap.put(bikeNo: bike, mac: mac) }
         currentOrderId = order
@@ -997,7 +1190,7 @@ final class AppModel: ObservableObject {
         Settings.set("pinned_bike", bikeNo)
         if rideTimer == nil { startRideTimer() }
         lastActionAt = Date()
-        statusText = code == "627" ? "车辆已在骑行中，已恢复骑行状态" : "已恢复骑行 · 计时继续"
+        statusText = code == "627" ? "骑行中（无需开锁）" : "骑行中 · 等待车锁响应"
         log("开锁校验提示车辆仍在本账号订单中，已自动解除临停")
         markLocalBillsPaidWhileRiding()
         return true
@@ -1016,18 +1209,32 @@ final class AppModel: ObservableObject {
         refreshUnpaid()
     }
 
+    /// 与 Android bleTip 一致：蓝牙通道的提示只写日志，不覆盖主状态文案。
+    private func bleTip(_ message: String) {
+        log("蓝牙：" + message)
+    }
+
     private func sendRideCommandFrame(_ command: String, bikeNo: String, mac: String,
                                       action: String = "开锁", expectedToken: String) async {
         guard expectedToken == meituanToken else { return }
+        // 与 Android 一致：指令长度不足 20 的帧直接放弃，不连接车锁
+        guard command.count >= 20, command != "null" else { return }
         guard lock.bluetoothReady else {
-            statusText = "蓝牙未开启，继续远程确认\(action)"
+            statusText = "蓝牙未开启，直接远程\(action)"
             return
         }
-        statusText = "正在连接车锁蓝牙"
-        let connected = await lock.connect(bikeNo: bikeNo, timeout: 4)
+        // 与 Android macOwnerMismatch 一致：这个 MAC 已归属别的车号时不写，宁可不用蓝牙
+        let owner = bleMap.bikeOfMac(mac)
+        if !mac.isEmpty, !owner.isEmpty, owner != bikeNo { return }
+        statusText = "正在连接车锁蓝牙…"
+        // Android resolveMacByBike 用 1200ms 探测，扫不到就回退远程
+        let connected = await lock.connect(bikeNo: bikeNo, timeout: 1.2)
         guard expectedToken == meituanToken else { return }
         guard connected else {
-            statusText = "未连上车锁，继续远程确认\(action)"
+            // 与 Android 一致：本机没有该车 MAC 记录且扫不到，按「未发现广播」提示
+            statusText = bleMap.macOfBike(bikeNo).isEmpty
+                ? "未发现车锁蓝牙广播，改远程\(action)"
+                : "未连上车锁蓝牙，继续远程\(action)"
             return
         }
         bleMap.putObserved(bikeNo: bikeNo, mac: mac)
@@ -1035,7 +1242,7 @@ final class AppModel: ObservableObject {
         let written = await lock.write(command: command)
         guard expectedToken == meituanToken else { return }
         guard written else {
-            statusText = "蓝牙写入失败，继续远程确认\(action)"
+            statusText = "车锁蓝牙写入失败，改远程\(action)"
             return
         }
         _ = await api.btUpload(token: expectedToken, bikeId: bikeNo, orderId: currentOrderId,
@@ -1051,7 +1258,10 @@ final class AppModel: ObservableObject {
                                    bikeSession: bikeSession, uuid: uuid)
         }
         guard expectedToken == meituanToken else { return }
-        statusText = "蓝牙指令已写入，正在确认订单"
+        // 与 Android bleTip 一致：有回包和没回包用不同提示
+        statusText = frames.isEmpty
+            ? "\(action)指令已写入车锁，暂未收到回包"
+            : "\(action)成功，车锁已回包"
     }
 
     /// 与 Android awaitBleFrames 一致：等到回包在连续 700ms 内不再增长再上报，
@@ -1077,7 +1287,7 @@ final class AppModel: ObservableObject {
         guard MeituanApi.isTokenExpiredResponse(raw), expectedToken == meituanToken else { return false }
         meituanLoginGeneration += 1
         meituanToken = ""
-        Settings.set("meituan_token", "")
+        Settings.set("tok", "")
         return true
     }
 
@@ -1086,14 +1296,18 @@ final class AppModel: ObservableObject {
         if raw.hasPrefix("HTTP401") { return "美团登录已失效，请重新登录" }
         let code = MeituanApi.responseCode(raw)
         let known = [
-            "103008": "车牌号无效，请核对后重新扫码",
+            "103008": "车牌号无效，请核对后重新输入",
             "663": "该车为故障车，请换一辆",
             "679": "扫码已失效，请重新扫码",
-            "250": "美团登录已失效，请重新登录",
+            "500100": "停车点内，可还车",
+            "510530": "已进入还车流程",
+            "250": "登录已失效，请重新获取 Token",
             "500": "有未结束的订单，请先处理上一辆",
-            "102504": "车辆处于临停状态，请先恢复骑行",
+            "102504": "车辆处于临停状态，请用「开锁继续」",
             "505": "车仍在你名下（骑行/临停中）",
-            "627": "车辆骑行中，无需开锁"
+            "627": "车辆骑行中，无需开锁",
+            "200": "请求异常：当前无有效订单",
+            "0": "成功"
         ]
         if let message = known[code] { return message }
         let serverMessage = JsonScan.findField(raw, "message").nilIfEmpty
@@ -1102,15 +1316,34 @@ final class AppModel: ObservableObject {
             return code.isEmpty ? message : "\(message)（code=\(code)）"
         }
         if raw.hasPrefix("ERR") { return "网络请求失败，请稍后重试" }
-        return code.isEmpty ? fallback : "\(fallback)（code=\(code)）"
+        // 与 Android explainCode 一致：响应里完全没有错误码时的回退文案
+        guard !code.isEmpty else { return "未知错误" }
+        // 动作类失败用「动作 + code」，其余按安卓「服务端返回 code=」
+        let actionPrefixes = ["开锁失败", "响铃失败", "临时锁车失败", "还车被拒"]
+        if actionPrefixes.contains(where: { fallback.hasPrefix($0) }) {
+            return "\(fallback) code=\(code)"
+        }
+        return "服务端返回 code=\(code)"
     }
 
     // MARK: - 临停、响铃与编号找车
 
     func tempLock() async {
         guard await validateAccountForAction() else { return }
-        guard !meituanToken.isEmpty, !currentOrderId.isEmpty, !actionBikeId.isEmpty else {
+        guard !meituanToken.isEmpty, !actionBikeId.isEmpty else {
             statusText = "当前没有可临时锁车的订单"
+            return
+        }
+        // 与 Android doTempLock 一致：本地没有订单号时先现场拉一次订单状态
+        if currentOrderId.isEmpty {
+            let state = await api.rideState(token: meituanToken, bikeSession: bikeSession, uuid: uuid)
+            captureBikeSession(state)
+            let oid = MeituanApi.orderId(from: state)
+            if !oid.isEmpty { currentOrderId = oid }
+        }
+        guard !currentOrderId.isEmpty else {
+            statusText = "当前没有进行中的订单"
+            log("临时锁车取消：当前没有进行中的订单")
             return
         }
         let token = meituanToken
@@ -1132,18 +1365,14 @@ final class AppModel: ObservableObject {
             let btCommand = JsonScan.findField(raw, "btCommand")
             var mac = JsonScan.findField(raw, "macAddress")
             if mac.isEmpty { mac = JsonScan.findField(raw, "btMacAddress") }
-            if btCommand.count > 10, btCommand != "null" {
-                await sendRideCommandFrame(btCommand, bikeNo: actionBikeId, mac: mac,
-                                           action: "临时锁车", expectedToken: token)
-                guard token == meituanToken else { return }
-            }
+            // 与 Android doTempLock 一致：只记录服务端下发的帧与 MAC，不额外写蓝牙帧
             tempLocked = true
             Settings.set("temp_lock_oid", currentOrderId)
             if !mac.isEmpty && mac != "null" { bleMap.put(bikeNo: actionBikeId, mac: mac) }
             lastActionAt = Date()
-            statusText = "临时锁车已受理 · 订单与计时保持"
+            statusText = "临时锁车已受理 · 订单保持"
             Haptics.success()
-            log("临时锁车指令已受理")
+            log("临时锁车指令已受理 · 帧长 \(btCommand.count) mac=\(mac)")
         } else {
             statusText = self.actionError(raw, fallback: "临时锁车失败", expectedToken: token)
         }
@@ -1152,7 +1381,7 @@ final class AppModel: ObservableObject {
     func tempUnlock() async {
         guard await validateAccountForAction() else { return }
         guard !meituanToken.isEmpty, !currentOrderId.isEmpty, !actionBikeId.isEmpty else {
-            statusText = "当前没有可继续骑行的订单"
+            statusText = "当前没有进行中的订单"
             tempLocked = false
             Settings.set("temp_lock_oid", "")
             return
@@ -1167,7 +1396,7 @@ final class AppModel: ObservableObject {
         defer { busy = false }
         let lat = String(format: "%.7f", point.lat)
         let lng = String(format: "%.7f", point.lng)
-        statusText = "正在开锁继续骑行"
+        statusText = "开锁继续骑行 \(actionBikeId)"
         let raw = await api.tempUnlock(token: token, bike: actionBikeId, lat: lat, lng: lng,
                                        orderId: currentOrderId, bikeSession: bikeSession, uuid: uuid)
         guard token == meituanToken else { return }
@@ -1176,27 +1405,25 @@ final class AppModel: ObservableObject {
             let btCommand = JsonScan.findField(raw, "btCommand")
             var mac = JsonScan.findField(raw, "macAddress")
             if mac.isEmpty { mac = JsonScan.findField(raw, "btMacAddress") }
-            if btCommand.count > 10, btCommand != "null" {
-                await sendRideCommandFrame(btCommand, bikeNo: actionBikeId, mac: mac,
-                                           action: "继续骑行", expectedToken: token)
-                guard token == meituanToken else { return }
-            }
+            // 与 Android doTempUnlockAfterAccount 一致：只记录帧与 MAC，不额外写蓝牙帧
             if !mac.isEmpty, mac != "null" { bleMap.put(bikeNo: actionBikeId, mac: mac) }
             tempLocked = false
             Settings.set("temp_lock_oid", "")
+            // Android 在 627 分支会确保骑行计时已启动（重启后临停恢复的场景）
+            if rideTimer == nil { startRideTimer() }
             lastActionAt = Date()
-            statusText = code == "627" ? "车辆已在骑行中" : "继续骑行指令已受理 · 等待车锁响应"
+            statusText = code == "627" ? "骑行中（无需开锁）" : "骑行中 · 等待车锁响应"
             Haptics.success()
-            log(code == "627" ? "车辆已在骑行中，临停状态复位" : "继续骑行指令已受理")
+            log(code == "627" ? "车辆已在骑行中，临停状态已复位" : "继续骑行指令已受理 · 帧长 \(btCommand.count)")
         } else {
-            statusText = self.actionError(raw, fallback: "继续骑行失败", expectedToken: token)
+            statusText = self.actionError(raw, fallback: "开锁失败", expectedToken: token)
         }
     }
 
     /// 响铃只发送只读车辆选择对应的找车指令，不依赖当前有骑行订单。
     func ring(bike: BikePin? = nil) async {
         guard !meituanToken.isEmpty else {
-            statusText = "请先登录美团账号"
+            statusText = "未取到 Token"
             return
         }
         let token = meituanToken
@@ -1230,7 +1457,10 @@ final class AppModel: ObservableObject {
         if MeituanApi.responseCode(raw) == "0" {
             statusText = "响铃指令已发送，请留意车辆声音"
             Haptics.success()
-            log("响铃指令已受理：\(number)")
+            log("响铃指令已受理，请留意车辆声音")
+        } else if raw.hasPrefix("ERR") {
+            statusText = "响铃失败：网络异常，请重试"
+            log("响铃失败：网络异常 \(raw)")
         } else {
             statusText = self.actionError(raw, fallback: "响铃失败", expectedToken: token)
         }
@@ -1245,7 +1475,7 @@ final class AppModel: ObservableObject {
             return nil
         }
         guard !meituanToken.isEmpty else {
-            statusText = "请先登录美团账号"
+            statusText = "未获取美团登录态，请先登录"
             return nil
         }
         let token = meituanToken
@@ -1264,10 +1494,13 @@ final class AppModel: ObservableObject {
             } else if MeituanApi.isTokenExpiredResponse(raw) {
                 _ = handleTokenExpiry(raw, expectedToken: token)
                 statusText = "美团登录已失效，请重新登录"
+            } else if raw.hasPrefix("HTTP"), !raw.hasPrefix("HTTP200") {
+                let http = raw.count >= 7 ? String(raw.prefix(7)) : "响应异常"
+                statusText = "找车请求失败（\(http)）"
             } else if code == "601" {
                 statusText = "当前区域未开通，无法查询该车"
             } else {
-                statusText = self.actionError(raw, fallback: "未找到该车辆", expectedToken: token)
+                statusText = self.actionError(raw, fallback: "找车失败，请稍后重试", expectedToken: token)
             }
             return nil
         }
@@ -1275,7 +1508,7 @@ final class AppModel: ObservableObject {
         var target = pins.first(where: { $0.bikeNo == number || DistIdDecoder.decode($0.distId) == number })
         if target == nil, pins.count == 1 { target = pins[0] }
         guard var target else {
-            statusText = "服务端未返回编号 \(number) 的位置"
+            statusText = "未找到编号「\(number)」的车辆"
             return nil
         }
         target.bikeNo = number
@@ -1287,15 +1520,21 @@ final class AppModel: ObservableObject {
         bikes.append(target)
         selectBike(target, moveMap: true)
         lock.refreshBatteries()
+        var distanceHint = "等待本机定位"
         if let point = location.gcj {
             let me = GeoPoint(lat: point.lat, lng: point.lng)
             let bikePoint = GeoPoint(lat: target.lat, lng: target.lng)
             let distance = GeoGeometry.distanceMeters(me, bikePoint)
-            statusText = String(format: "已定位车辆 %@ · 距当前位置 %.0f 米", number, distance)
-        } else {
-            statusText = "已定位车辆 \(number)"
+            let distanceText = distance < 1000
+                ? String(format: "%.0f m", distance)
+                : String(format: "%.1f km", distance / 1000)
+            distanceHint = "距当前位置 \(distanceText)"
         }
-        log("编号直查成功：\(number)")
+        var foundTip = "已定位到车辆 \(number)\n\(distanceHint)"
+        if !compassEnabled { foundTip += "\n点右侧「罗盘」开始找车" }
+        statusText = foundTip
+        log("编号直查 \(number)：已标出服务端位置，\(distanceHint)，"
+            + "电量 " + (target.battery >= 0 ? "\(target.battery)%" : "未知"))
         return target
     }
 
@@ -1306,21 +1545,12 @@ final class AppModel: ObservableObject {
         guard bike.remainMileage < 0, !bike.distId.isEmpty else { return }
         guard !rangeRequested.contains(bike.distId) else { return }
         rangeRequested.insert(bike.distId)
-        let reference = mapCenter ?? location.gcj ?? dropPoint
-        let distance: String
-        if !bike.serverDistance.isEmpty {
-            distance = bike.serverDistance
-        } else if let reference {
-            distance = String(format: "%.0f", GeoGeometry.distanceMeters(
-                reference, GeoPoint(lat: bike.lat, lng: bike.lng)))
-        } else {
-            distance = "0"
-        }
+        // 与 Android loadRange 一致：坐标用车辆自身位置，distance 必须用附近接口原值
         let detail = await api.bikeDetail(
             distId: bike.distId,
             lat: String(format: "%.6f", bike.lat),
             lng: String(format: "%.6f", bike.lng),
-            distance: distance)
+            distance: bike.serverDistance)
         guard detail.remainMileage >= 0 || detail.battery >= 0 else { return }
         if let index = bikes.firstIndex(where: { $0.distId == bike.distId }) {
             if detail.remainMileage >= 0 { bikes[index].remainMileage = detail.remainMileage }
@@ -1333,79 +1563,110 @@ final class AppModel: ObservableObject {
         }
     }
 
-    func refreshBikeListDetails() async {
-        guard !bikeDetailRunning, let point = mapCenter ?? location.gcj else { return }
-        let targets = bikes.filter {
-            !$0.distId.isEmpty && ($0.battery < 0 || $0.remainMileage < 0)
-        }.sorted {
-            GeoGeometry.distanceMeters(point, GeoPoint(lat: $0.lat, lng: $0.lng))
-                < GeoGeometry.distanceMeters(point, GeoPoint(lat: $1.lat, lng: $1.lng))
-        }.prefix(50)
-        guard !targets.isEmpty else { return }
-        bikeDetailRunning = true
-        defer { bikeDetailRunning = false }
-        let lat = String(format: "%.7f", point.lat)
-        let lng = String(format: "%.7f", point.lng)
-        for target in targets {
-            let distance = String(format: "%.0f", GeoGeometry.distanceMeters(
-                point, GeoPoint(lat: target.lat, lng: target.lng)))
-            let detail = await api.bikeDetail(distId: target.distId, lat: lat, lng: lng, distance: distance)
-            if !target.bikeNo.isEmpty, detail.battery >= 0 {
-                bleBatteries[target.bikeNo] = detail.battery
-            }
-            if var cached = bikeInventory[target.distId] {
-                if detail.battery >= 0 { cached.battery = detail.battery }
-                if detail.remainMileage >= 0 { cached.remainMileage = detail.remainMileage }
-                bikeInventory[target.distId] = cached
-            }
-            guard let index = bikes.firstIndex(where: {
-                $0.distId == target.distId && $0.bikeNo == target.bikeNo
-            }) else { continue }
-            if detail.battery >= 0 { bikes[index].battery = detail.battery }
-            if detail.remainMileage >= 0 { bikes[index].remainMileage = detail.remainMileage }
-        }
-        lock.refreshBatteries()
+    /// 与 Android 列表适配器一致：每次打开列表重置续航请求记录
+    func resetRangeRequests() {
+        rangeRequested.removeAll()
     }
 
-    /// 蓝牙面板独立拉取附近车辆，并按广播车号补齐详情电量。
-    func refreshBleDetails() async {
-        guard !bleDetailRunning, let point = location.gcj ?? mapCenter else { return }
-        bleDetailRunning = true
-        defer { bleDetailRunning = false }
+    /// 蓝牙面板附近接口；扫描到新设备但还没有电量时用 2.5 秒节流补拉（Android needNearbyBattery）。
+    func refreshBleNearby(minInterval: TimeInterval = 10) async {
+        guard let point = location.gcj ?? mapCenter else { return }
+        guard Date().timeIntervalSince(lastBleNearbyAt) >= minInterval else { return }
+        lastBleNearbyAt = Date()
         let lat = String(format: "%.7f", point.lat)
         let lng = String(format: "%.7f", point.lng)
         let raw = await api.nearbyBikesRaw(token: meituanToken, lat: lat, lng: lng)
         let pins = MeituanApi.parseBikePins(raw, grid: 0)
+        var byNo: [String: BikePin] = [:]
         for pin in pins where !pin.bikeNo.isEmpty {
+            byNo[pin.bikeNo] = pin
+            // 与 Android 一致：最新响应明确没有电量时，不继续把旧百分比当实时值
             if pin.battery >= 0 { bleBatteries[pin.bikeNo] = pin.battery }
+            else { bleBatteries.removeValue(forKey: pin.bikeNo) }
             if let index = bikes.firstIndex(where: { $0.bikeNo == pin.bikeNo }) {
                 if pin.battery >= 0 { bikes[index].battery = pin.battery }
                 if pin.remainMileage >= 0 { bikes[index].remainMileage = pin.remainMileage }
                 if !pin.mac.isEmpty { bikes[index].mac = pin.mac }
             }
         }
-
-        for device in lock.devices.prefix(12) where bleBatteries[device.bikeNo] == nil {
-            var level = -1
-            if let pin = pins.first(where: { $0.bikeNo == device.bikeNo }), !pin.distId.isEmpty {
-                let distance = String(format: "%.0f", GeoGeometry.distanceMeters(
-                    point, GeoPoint(lat: pin.lat, lng: pin.lng)))
-                let detail = await api.bikeDetail(distId: pin.distId, lat: lat, lng: lng, distance: distance)
-                level = detail.battery
-            } else if !meituanToken.isEmpty {
-                level = await api.bikeBattery(token: meituanToken, bikeNo: device.bikeNo, lat: lat, lng: lng)
-            }
-            if level >= 0 { bleBatteries[device.bikeNo] = level }
-        }
+        bleServerPins = byNo
         lock.refreshBatteries()
+    }
+
+    /// 蓝牙面板电量 worker（对应 Android BleDialog.startBatteryWorker）：
+    /// 附近列表 10 秒刷新一次；详情电量串行单台查询，失败按 5 秒递增退避，成功 60 秒有效。
+    func refreshBleDetails() async {
+        await refreshBleNearby(minInterval: 10)
+        guard !bleDetailRunning, !meituanToken.isEmpty,
+              let point = location.gcj ?? mapCenter else { return }
+        let lat = String(format: "%.7f", point.lat)
+        let lng = String(format: "%.7f", point.lng)
+        let now = Date()
+        // 串行只查一台，避免一次给所有车辆并发请求（Android 同一轮只挑一个 target）。
+        guard let device = lock.devices.first(where: { item in
+            if bleServerPins[item.bikeNo] == nil, bleBatteries[item.bikeNo] != nil { return false }
+            if let retryAt = bleBatteryRetryAt[item.bikeNo], retryAt > now { return false }
+            return true
+        }) else { return }
+        let attempt = (bleBatteryTries[device.bikeNo] ?? 0) + 1
+        bleBatteryTries[device.bikeNo] = attempt
+        bleDetailRunning = true
+        defer { bleDetailRunning = false }
+
+        var level = -1
+        if let pin = bleServerPins[device.bikeNo], !pin.distId.isEmpty {
+            let distance = String(format: "%.0f", GeoGeometry.distanceMeters(
+                point, GeoPoint(lat: pin.lat, lng: pin.lng)))
+            level = await api.bikeDetail(distId: pin.distId, lat: lat, lng: lng, distance: distance).battery
+        } else {
+            level = await api.bikeBattery(token: meituanToken, bikeNo: device.bikeNo, lat: lat, lng: lng)
+        }
+        if level >= 0 {
+            bleBatteries[device.bikeNo] = level
+            bleBatteryTries.removeValue(forKey: device.bikeNo)
+            bleBatteryRetryAt[device.bikeNo] = Date().addingTimeInterval(60)
+            lock.refreshBatteries()
+        } else {
+            // 与 Android 一致：失败按 5 秒递增退避，最多 60 秒后再试
+            bleBatteryRetryAt[device.bikeNo] = Date().addingTimeInterval(min(60, Double(attempt) * 5))
+        }
     }
 
     // MARK: - 还车
 
     func returnBike() async {
         guard await validateAccountForAction() else { return }
-        guard !meituanToken.isEmpty, !actionBikeId.isEmpty, !currentOrderId.isEmpty else {
-            statusText = "当前没有进行中的订单"
+        guard !meituanToken.isEmpty else {
+            statusText = "未取到 token"
+            log("请先用美团 App 扫一次码，token 会自动写入文件")
+            return
+        }
+        // 与 Android requireBike 一致：有订单但车牌未知时，现场拉一次订单状态补齐车牌
+        if actionBikeId.isEmpty {
+            if !currentOrderId.isEmpty {
+                log("车牌未知，正在从订单状态同步…")
+                statusText = "正在获取车牌，请 1 秒后重试"
+                let raw = await api.rideState(token: meituanToken, bikeSession: bikeSession, uuid: uuid)
+                captureBikeSession(raw)
+                if MeituanApi.isRideStateSuccess(raw) {
+                    let state = MeituanApi.parseRideState(raw)
+                    let identity = state.resolvedBikeIdentity(
+                        previousOrder: currentOrderId, previousBikeId: currentBikeId,
+                        previousBikeNo: currentBikeNo)
+                    currentBikeId = identity.bikeId
+                    currentBikeNo = identity.bikeNo
+                    if !identity.bikeNo.isEmpty {
+                        log("已获取当前车牌 \(identity.bikeNo)，请再点一次")
+                        statusText = "已获取车牌 \(identity.bikeNo)"
+                        return
+                    }
+                }
+                log("仍未取到车牌，请在编码栏手动输入后重试")
+                statusText = "请手动输入车牌"
+            } else {
+                log("车牌号无效，请输入 6~12 位数字")
+                statusText = "车牌号无效，请核对"
+            }
             return
         }
         let token = meituanToken
@@ -1418,8 +1679,14 @@ final class AppModel: ObservableObject {
             statusText = "等待定位"
             return
         }
+        if let drop = dropPoint {
+            log(String(format: "还车坐标取红点 %.6f,%.6f", drop.lat, drop.lng))
+        } else {
+            log(String(format: "无红点位置，退回当前坐标 %.7f,%.7f", point.lat, point.lng))
+        }
         if GeoGeometry.isInNoPark(point, fences: fences) {
-            statusText = "还车点位于禁停区，请先骑出禁停区"
+            statusText = "禁停区无法还车，请先骑出禁停区"
+            mapStateText = "⛔ 禁停区2 内，无法还车"
             return
         }
         guard !busy else { return }
@@ -1437,13 +1704,13 @@ final class AppModel: ObservableObject {
             return
         }
         guard MeituanApi.isRideStateSuccess(pre) else {
-            statusText = "订单状态查询失败，请稍后重试还车"
+            statusText = "网络异常，订单状态查询失败，请重试还车"
+            log("还车取消：订单接口未返回有效状态")
             return
         }
         let serverOrder = MeituanApi.orderId(from: pre)
         guard !serverOrder.isEmpty else {
-            await recordSettlement(pre, orderId: currentOrderId, bikeNo: actionBikeId, expectedToken: token)
-            guard token == meituanToken else { return }
+            // 与 Android 一致：服务端已无活跃订单时只做本地复位，不再走结算
             currentOrderId = ""
             currentBikeId = ""
             currentBikeNo = ""
@@ -1452,8 +1719,8 @@ final class AppModel: ObservableObject {
             lastRideSnapshot = ""
             stopRideTimer()
             lastActionAt = Date()
-            statusText = "服务端确认订单已结束"
-            await loadBills(showBusy: false)
+            statusText = "当前没有进行中的订单，无需还车"
+            log("还车取消：服务端无活跃订单")
             return
         }
         let state = MeituanApi.parseRideState(pre)
@@ -1477,8 +1744,21 @@ final class AppModel: ObservableObject {
         await refreshFences(at: point, force: true)
         guard token == meituanToken else { return }
         if GeoGeometry.isInNoPark(point, fences: fences) {
-            statusText = "最新围栏显示该点位于禁停区，还车已停止"
+            log("还车中止：最新围栏显示还车坐标位于禁停区2(103)内")
+            statusText = "禁停区无法还车，请先骑出禁停区"
+            mapStateText = "⛔ 禁停区2 内，无法还车"
             return
+        }
+        // 与 Android 一致：还车前提示距最近停车点的距离，超过 30 米可能收调度费
+        let parkDistance = GeoGeometry.nearestParkingDistance(point, fences: fences)
+        if parkDistance >= 0 {
+            if parkDistance > 30 {
+                log("⚠ 距最近停车点 \(Int(parkDistance.rounded())) 米，还车可能收调度费")
+                mapStateText = "⚠ 距停车点 \(Int(parkDistance.rounded())) 米"
+            } else {
+                log("✓ 在停车点内（距 \(Int(parkDistance.rounded())) 米），不会收调度费")
+                mapStateText = "✓ 停车点内 (\(Int(parkDistance.rounded()))米)"
+            }
         }
         let previousLat = Double(Settings.string("lock_ok_lat"))
         let previousLng = Double(Settings.string("lock_ok_lng"))
@@ -1486,42 +1766,126 @@ final class AppModel: ObservableObject {
             ? GeoPoint(lat: previousLat!, lng: previousLng!) : nil
         let probes = GeoGeometry.parkingProbePoints(from: point, fences: fences,
                                                     lastSuccessful: previous)
-        let api = self.api
-        let bikeSessionId = bikeSession
-        let uuidHeader = uuid
+        let probeLabels: [String] = probes.map { candidate in
+            if let previous, GeoGeometry.distanceMeters(previous, candidate) < 0.5 {
+                return "上次成功点"
+            }
+            if GeoGeometry.distanceMeters(candidate, point) < 0.5 { return "红点原坐标" }
+            return String(format: "P内(%.1f米)", GeoGeometry.distanceMeters(candidate, point))
+        }
         var check = ""
         var accepted = false
+        var lastResponse = ""
+        var pickedLabel = probes.isEmpty ? "红点" : probeLabels[0]
         for start in stride(from: 0, to: probes.count, by: 4) {
+            if accepted { break }
             let end = min(start + 4, probes.count)
-            let responses = await withTaskGroup(of: (Int, String).self,
-                                                returning: [(Int, String)].self) { group in
-                for index in start..<end {
-                    group.addTask {
-                        let candidate = probes[index]
-                        let response = await api.lockCheck(token: token, bike: bike,
-                                                           lat: String(format: "%.7f", candidate.lat),
-                                                           lng: String(format: "%.7f", candidate.lng),
-                                                           orderId: order, bikeSession: bikeSessionId, uuid: uuidHeader)
-                        return (index, response)
-                    }
-                }
-                var values: [(Int, String)] = []
-                for await value in group { values.append(value) }
-                return values
-            }
+            let batch = await lockCheckBatch(token: token, bike: bike, order: order,
+                                             points: Array(probes[start..<end]))
             guard token == meituanToken else { return }
-            for (index, response) in responses.sorted(by: { $0.0 < $1.0 }) {
-                if index == 0 { check = response }
+            for offset in batch.indices {
+                guard let response = batch[offset] else { continue }
+                let index = start + offset
+                lastResponse = response
+                let mpl = JsonScan.findField(response, "mplId")
+                log("探针[\(probeLabels[index])] \(String(format: "%.7f", probes[index].lat)),\(String(format: "%.7f", probes[index].lng)) → code=\(JsonScan.findCode(response))" + (mpl.isEmpty || mpl == "null" ? "" : " mplId=\(mpl)"))
                 if !accepted, MeituanApi.isLockCheckAccepted(response) {
                     accepted = true
                     check = response
+                    pickedLabel = probeLabels[index]
                     lat = String(format: "%.7f", probes[index].lat)
                     lng = String(format: "%.7f", probes[index].lng)
-                    log("采用服务端认可的还车候选点[\(index)]")
+                    log("采用服务端认可的还车候选点[\(probeLabels[index])]")
                 }
             }
-            if accepted { break }
         }
+        // 阶段 B：8 方向按服务端「距最近停车点」寻优，最多 3 轮（与 Android 一致）
+        if !accepted {
+            var currentDistance = MeituanApi.nearestParkingTextDistance(lastResponse.isEmpty ? nil : lastResponse)
+            var round = 0
+            while round < 3, currentDistance > 0.5 {
+                round += 1
+                let step = max(2.0, min(25.0, currentDistance * 1.5))
+                let baseLat = Double(lat) ?? point.lat
+                let baseLng = Double(lng) ?? point.lng
+                let cosLat = cos(baseLat * .pi / 180)
+                var candidates: [GeoPoint] = []
+                for slot in 0..<8 {
+                    let angle = Double.pi * Double(slot) / 4
+                    candidates.append(GeoPoint(lat: baseLat + (step * cos(angle)) / 111320.0,
+                                               lng: baseLng + (step * sin(angle)) / (111320.0 * cosLat)))
+                }
+                var bestDistance = currentDistance
+                var best: GeoPoint?
+                var hit = false
+                for start in stride(from: 0, to: candidates.count, by: 4) {
+                    if hit { break }
+                    let end = min(start + 4, candidates.count)
+                    let batch = await lockCheckBatch(token: token, bike: bike, order: order,
+                                                     points: Array(candidates[start..<end]))
+                    guard token == meituanToken else { return }
+                    for offset in batch.indices {
+                        guard let response = batch[offset] else { continue }
+                        let slot = start + offset
+                        let distance = MeituanApi.nearestParkingTextDistance(response)
+                        let distanceText = distance < 0 ? "?" : (distance >= 9999 ? "未知" : "\(Int(distance.rounded()))米")
+                        log("寻优\(round)[\(slot * 45)°] \(String(format: "%.7f", candidates[slot].lat)),\(String(format: "%.7f", candidates[slot].lng)) → code=\(JsonScan.findCode(response)) 距停车点=\(distanceText)")
+                        if MeituanApi.isLockCheckAccepted(response) {
+                            accepted = true
+                            hit = true
+                            check = response
+                            pickedLabel = "寻优\(round)_\(slot * 45)°"
+                            lat = String(format: "%.7f", candidates[slot].lat)
+                            lng = String(format: "%.7f", candidates[slot].lng)
+                            log("寻优\(round) 命中可还车坐标 code=\(JsonScan.findCode(response))")
+                            break
+                        }
+                        if distance >= 0, distance < bestDistance {
+                            bestDistance = distance
+                            best = candidates[slot]
+                        }
+                    }
+                }
+                if hit { break }
+                guard let best else {
+                    log("寻优停止：8 个方向都不比当前更接近停车点")
+                    break
+                }
+                lat = String(format: "%.7f", best.lat)
+                lng = String(format: "%.7f", best.lng)
+                currentDistance = bestDistance
+                pickedLabel = "寻优(距\(Int(bestDistance.rounded()))米)"
+                log("寻优第 \(round) 轮收敛到距停车点 \(Int(bestDistance.rounded()))米")
+            }
+        }
+        // 阶段 C：小半径细扫，兜住「恰好差半米」的普通场景（与 Android 一致）
+        if !accepted {
+            let baseLat = Double(lat) ?? point.lat
+            let baseLng = Double(lng) ?? point.lng
+            let cosLat = cos(baseLat * .pi / 180)
+            var ring: [GeoPoint] = []
+            for slot in 0..<8 {
+                let angle = Double.pi * 2 * Double(slot) / 8
+                ring.append(GeoPoint(lat: baseLat + (0.4 * cos(angle)) / 111320.0,
+                                     lng: baseLng + (0.4 * sin(angle)) / (111320.0 * cosLat)))
+            }
+            let batch = await lockCheckBatch(token: token, bike: bike, order: order, points: ring)
+            guard token == meituanToken else { return }
+            for slot in 0..<batch.count {
+                guard let response = batch[slot] else { continue }
+                if MeituanApi.isLockCheckAccepted(response) {
+                    accepted = true
+                    check = response
+                    lat = String(format: "%.7f", ring[slot].lat)
+                    lng = String(format: "%.7f", ring[slot].lng)
+                    pickedLabel = "细扫0.4米/\(slot * 45)°"
+                    log("细扫命中可还车坐标 code=\(JsonScan.findCode(response))")
+                    break
+                }
+            }
+        }
+        let submit = GeoPoint(lat: Double(lat) ?? point.lat, lng: Double(lng) ?? point.lng)
+        log("实际提交还车坐标 [\(pickedLabel)] \(lat),\(lng)（挪动 \(String(format: "%.1f", GeoGeometry.distanceMeters(point, submit))) 米\(accepted ? "，服务器认可" : "，无认可候选")）")
         let mplId = accepted ? JsonScan.findField(check, "mplId") : ""
         let warnCodes = accepted ? JsonScan.findField(check, "warnCodes") : ""
         var btLinkStatus = "0"
@@ -1536,6 +1900,8 @@ final class AppModel: ObservableObject {
         }
 
         var command = ""
+        var commandCode = ""
+        var frameSource = ""
         var commandAccepted = false
         if btLinkStatus != "1" {
             statusText = "正在下发还车指令"
@@ -1544,38 +1910,109 @@ final class AppModel: ObservableObject {
                                             bikeSession: bikeSession, uuid: uuid,
                                             btLinkStatus: btLinkStatus, mac: btMac, mplId: mplId)
             guard token == meituanToken else { return }
+            commandCode = JsonScan.findCode(command)
             commandAccepted = MeituanApi.isLockCommandAccepted(command)
-            if !commandAccepted, accepted {
-                let prepared = await sendPreparedLockFrames(bike: bike, bleBike: bleBike, order: order,
-                                                            lat: lat, lng: lng,
-                                                            expectedToken: token)
+            frameSource = command
+            log("command \(command)")
+            if !commandAccepted, !btMac.isEmpty {
+                // 与 Android 一致：带 btLinkStatus=1 + mac 再发一次，让服务端按「已连车锁」判
+                log("禁停区拦截，改用蓝牙链路重试（mac=\(btMac)）")
+                let btCommand = await api.lockCommand(token: token, bike: bike, lat: lat, lng: lng,
+                                                      orderId: order, warnCodes: warnCodes,
+                                                      bikeSession: bikeSession, uuid: uuid,
+                                                      btLinkStatus: "1", mac: btMac, mplId: mplId)
                 guard token == meituanToken else { return }
-                if prepared.used { btLinkStatus = "1"; btMac = prepared.mac }
-            }
-            if !commandAccepted, btLinkStatus != "1" {
-                statusText = self.actionError(command, fallback: "还车被服务端拒绝", expectedToken: token)
-                log("还车指令未被受理")
-                return
-            }
-        }
-
-        if commandAccepted {
-            let bt = JsonScan.findField(command, "btCommand")
-            var mac = JsonScan.findField(command, "macAddress")
-            if mac.isEmpty || mac == "null" { mac = JsonScan.findField(command, "btMacAddress") }
-            if bt.count > 10 && bt != "null" {
-                let written = await sendLockFrame(bt, bike: bike, bleBike: bleBike, order: order,
-                                                  mac: mac, expectedToken: token)
-                guard token == meituanToken else { return }
-                if written {
-                    btLinkStatus = "1"
-                    btMac = mac == "null" ? "" : mac
+                log("command(蓝牙) \(btCommand)")
+                if MeituanApi.isLockCommandAccepted(btCommand) {
+                    commandAccepted = true
+                    commandCode = "0"
+                    command = btCommand
+                    frameSource = btCommand
+                } else {
+                    // 还是被拒：换 lock/query 试一次，部分场景它照样会把帧带回来
+                    let query = await api.lockQuery(token: token, bike: bike, lat: lat, lng: lng,
+                                                    orderId: order, bikeSession: bikeSession,
+                                                    uuid: uuid, btLinkStatus: "1", mac: btMac)
+                    guard token == meituanToken else { return }
+                    let frame = JsonScan.findField(query, "btCommand")
+                    if frame.count > 20, frame != "null" {
+                        commandAccepted = true
+                        commandCode = "0"
+                        command = query
+                        frameSource = query
+                        log("query 拿到关锁帧，改为蓝牙写入")
+                    }
                 }
             }
         }
+        if !commandAccepted, accepted {
+            let prepared = await sendPreparedLockFrames(bike: bike, bleBike: bleBike, order: order,
+                                                        lat: lat, lng: lng,
+                                                        expectedToken: token)
+            guard token == meituanToken else { return }
+            if prepared.used { btLinkStatus = "1"; btMac = prepared.mac }
+        }
+        if !commandAccepted, commandCode == "692" || commandCode == "500400" {
+            // 服务端「是否在禁停区」会随车锁上报位置刷新，12 秒后再只读复检两次（与 Android 一致）
+            for round in 1...2 {
+                statusText = "禁停区拦截，复检位置 \(round)/2…"
+                log("位置校验被拒，12 秒后进行第 \(round) 次复检")
+                try? await Task.sleep(nanoseconds: 12_000_000_000)
+                guard token == meituanToken else { return }
+                let re = await api.lockCheck(token: token, bike: bike, lat: lat, lng: lng,
+                                             orderId: order, bikeSession: bikeSession, uuid: uuid)
+                guard token == meituanToken else { return }
+                guard MeituanApi.isLockCheckAccepted(re) else { continue }
+                var reMpl = JsonScan.findField(re, "mplId")
+                if reMpl == "0" || reMpl == "null" { reMpl = "" }
+                let reCommand = await api.lockCommand(token: token, bike: bike, lat: lat, lng: lng,
+                                                      orderId: order, warnCodes: warnCodes,
+                                                      bikeSession: bikeSession, uuid: uuid,
+                                                      btLinkStatus: "0", mac: "", mplId: reMpl)
+                guard token == meituanToken else { return }
+                if MeituanApi.isLockCommandAccepted(reCommand) {
+                    commandAccepted = true
+                    commandCode = "0"
+                    command = reCommand
+                    frameSource = reCommand
+                    log("复检通过（check=\(JsonScan.findCode(re))），已提交还车命令")
+                    break
+                }
+            }
+        }
+        if !commandAccepted {
+            // 与 Android 一致：失败弹「还车未完成」，可直接重试整个还车流程
+            let why = actionError(frameSource, fallback: "还车被服务端拒绝", expectedToken: token)
+            let failCode = JsonScan.findCode(frameSource)
+            statusText = "还车被拒 code=\(failCode)"
+            let zone = failCode == "692" || failCode == "500400"
+            var message = why + "\n\n"
+            message += zone
+                ? "禁停区内无法还车，请把车骑出禁停区后再还车；若已经在停车点仍被拒，可点「重试还车」重新校验位置。"
+                : "请按提示处理后点「重试还车」。"
+            if zone { message += "\n（已自动复检位置两次，服务端仍未放行）" }
+            log("还车被服务端拒绝 code=\(failCode)：\(why)")
+            returnFailure = ReturnFailure(message: message)
+            return
+        }
 
-        let interval = min(5, max(1, Int(JsonScan.findField(command, "interval")) ?? 2))
-        let timeout = min(90, max(15, Int(JsonScan.findField(command, "timeout")) ?? 30))
+        let bt = JsonScan.findField(frameSource, "btCommand")
+        var mac = JsonScan.findField(frameSource, "macAddress")
+        if mac.isEmpty || mac == "null" { mac = JsonScan.findField(frameSource, "btMacAddress") }
+        if bt.count > 10 && bt != "null" {
+            // 与 Android 一致：蓝牙补发在独立线程执行，轮询立即开始
+            if mac != "null" && !mac.isEmpty {
+                btLinkStatus = "1"
+                btMac = mac
+            }
+            Task { await self.sendLockFrame(bt, bike: bike, bleBike: bleBike, order: order,
+                                            mac: mac, expectedToken: token) }
+        } else {
+            log("蓝牙：本次未下发蓝牙关锁帧，走远程关锁")
+        }
+
+        let interval = min(5, max(1, Int(JsonScan.findField(frameSource, "interval")) ?? 2))
+        let timeout = min(90, max(15, Int(JsonScan.findField(frameSource, "timeout")) ?? 30))
         let deadline = Date().addingTimeInterval(TimeInterval(timeout))
         var attempt = 0
         while Date() < deadline {
@@ -1606,9 +2043,40 @@ final class AppModel: ObservableObject {
             statusText = "关锁指令已受理，正在等待车锁确认"
             attempt += 1
         }
-        statusText = "关锁结果待确认，请勿重复提交；App 会继续同步订单"
-        log("还车等待确认超时，保留当前订单")
+        statusText = "关锁指令已受理，订单待确认"
+        log("车锁可能尚未唤醒，请勿重复提交，App 会继续同步订单状态")
         lastActionAt = Date()
+    }
+
+    /// 并发 4 路只读 lock/check 探测（与 Android lockCheckAll 一致），结果与入参同序。
+    private func lockCheckBatch(token: String, bike: String, order: String,
+                                points: [GeoPoint]) async -> [String?] {
+        var output = [String?](repeating: nil, count: points.count)
+        let api = self.api
+        let bikeSessionId = bikeSession
+        let uuidHeader = uuid
+        for start in stride(from: 0, to: points.count, by: 4) {
+            let end = min(start + 4, points.count)
+            let responses = await withTaskGroup(of: (Int, String).self,
+                                                returning: [(Int, String)].self) { group in
+                for index in start..<end {
+                    group.addTask {
+                        let candidate = points[index]
+                        let response = await api.lockCheck(
+                            token: token, bike: bike,
+                            lat: String(format: "%.7f", candidate.lat),
+                            lng: String(format: "%.7f", candidate.lng),
+                            orderId: order, bikeSession: bikeSessionId, uuid: uuidHeader)
+                        return (index, response)
+                    }
+                }
+                var values: [(Int, String)] = []
+                for await value in group { values.append(value) }
+                return values
+            }
+            for (index, response) in responses { output[index] = response }
+        }
+        return output
     }
 
     /// 官方蓝牙还车：先连接，再以 1002 获取 mplId，并带 mplId 再取关锁帧。
@@ -1617,12 +2085,22 @@ final class AppModel: ObservableObject {
                                         lat: String, lng: String,
                                         expectedToken: String) async -> (used: Bool, mac: String) {
         guard expectedToken == meituanToken, lock.bluetoothReady else { return (false, "") }
+        let storedMac = bleMap.macOfBike(bleBike)
+        // 与 Android bleLockFlow 一致：本机没记录过该车 MAC 时蓝牙还车不可用
+        guard storedMac.count >= 17 else {
+            bleTip("未记录车锁蓝牙地址，走远程关锁")
+            return (false, "")
+        }
         if lock.connectedBikeNo != bleBike {
+            // 与 Android 一致：蓝牙未开启时直接走远程关锁
+            if !lock.bluetoothReady {
+                log("蓝牙未开启，直接远程关锁")
+                return (false, "")
+            }
             guard await lock.connect(bikeNo: bleBike, timeout: 4) else { return (false, "") }
             guard expectedToken == meituanToken else { return (false, "") }
         }
         try? await Task.sleep(nanoseconds: 120_000_000)
-        let storedMac = bleMap.macOfBike(bleBike)
         let headers = [
             "bikeUuid": MeituanApi.deviceId,
             "uuid": MeituanApi.sessionUUID,
@@ -1662,6 +2140,7 @@ final class AppModel: ObservableObject {
             }
             try? await Task.sleep(nanoseconds: 150_000_000)
         }
+        log("蓝牙：未取到关锁帧，改远程关锁")
         return (false, "")
     }
 
@@ -1669,33 +2148,44 @@ final class AppModel: ObservableObject {
     private func sendLockFrame(_ command: String, bike: String, bleBike: String, order: String,
                                mac: String, expectedToken: String) async -> Bool {
         guard expectedToken == meituanToken, lock.bluetoothReady else { return false }
+        // 与 Android 一致：不足 20 字符的帧直接放弃
+        guard command.count >= 20, command != "null" else { return false }
+        // 与 Android macOwnerMismatch 一致：MAC 已归属其他车号时不写
+        let owner = bleMap.bikeOfMac(mac)
+        if !mac.isEmpty, mac != "null", !owner.isEmpty, owner != bleBike { return false }
         if lock.connectedBikeNo != bleBike {
             guard await lock.connect(bikeNo: bleBike, timeout: 4) else {
-                log("未连上车锁，继续使用远程还车")
+                log(bleMap.macOfBike(bleBike).isEmpty
+                    ? "未发现车锁蓝牙广播，改远程关锁" : "未连上车锁蓝牙，改远程关锁")
                 return false
             }
             guard expectedToken == meituanToken else { return false }
         }
         if !mac.isEmpty && mac != "null" { bleMap.put(bikeNo: bleBike, mac: mac) }
         lock.clearFrames()
+        log("已取到关锁帧，正在写入车锁")
         let written = await lock.write(command: command)
         guard expectedToken == meituanToken else { return false }
         guard written else {
-            _ = await api.btUpload(token: expectedToken, bikeId: bike, orderId: order,
-                                   type: "2", success: false, responseInfo: "write_failed",
-                                   btData: command, bikeSession: bikeSession, uuid: uuid)
+            // 与 Android 一致：写失败只提示并回退远程，不上报失败 btupload
+            statusText = "车锁蓝牙写入失败，改远程关锁"
             return false
         }
         _ = await api.btUpload(token: expectedToken, bikeId: bike, orderId: order,
                                type: "2", success: true, responseInfo: "0", btData: command,
                                bikeSession: bikeSession, uuid: uuid)
         guard expectedToken == meituanToken else { return false }
+        log("蓝牙帧已写入，订单待确认")
         let frames = await awaitLockFrames()
         if !frames.isEmpty {
             guard expectedToken == meituanToken else { return false }
             _ = await api.btUpload(token: expectedToken, bikeId: bike, orderId: order,
                                    type: "1", success: true, responseInfo: "0", btData: frames,
                                    bikeSession: bikeSession, uuid: uuid)
+            log("关锁成功，车锁已回包")
+        } else {
+            // 与 Android 一致：没回包只提示，不改订单状态
+            log("关锁指令已写入车锁，暂未收到回包")
         }
         return expectedToken == meituanToken
     }
@@ -1714,7 +2204,7 @@ final class AppModel: ObservableObject {
         lastRideSnapshot = ""
         stopRideTimer()
         lastActionAt = Date()
-        statusText = "还车成功"
+        statusText = "还车完成"
         Haptics.success()
         log("物理关锁或服务端订单结束已确认")
         await refreshNearby(force: true)
@@ -1726,6 +2216,7 @@ final class AppModel: ObservableObject {
     /// 计时按服务端订单开始时间对齐，外部开锁时也能显示真实骑行时长。
     func startRideTimer(at start: Date = Date()) {
         rideTimer?.invalidate()
+        settlementSubtitle = ""
         rideStartedAt = start
         ridingSeconds = max(0, Int(Date().timeIntervalSince(start)))
         // 用 common mode，拖动地图或滚动列表时计时不能停。
@@ -1752,9 +2243,11 @@ final class AppModel: ObservableObject {
 
     // MARK: - 账单与支付
 
-    func loadBills(showBusy: Bool = true) async {
+    func loadBills(showBusy: Bool = true, pageSize: Int = 20, force: Bool = false,
+                   manual: Bool = false) async {
         guard !meituanToken.isEmpty, !billsLoading else { return }
-        if !showBusy && Date().timeIntervalSince(lastBillsAt) < 5 { return }
+        // 与 Android syncBillsOnce 一致：后台同步 8 秒内只拉一次；账单弹窗自己刷新不过节流
+        if !force, Date().timeIntervalSince(lastBillsAt) < 8 { return }
         billsLoading = true
         billsRefreshing = true
         lastBillsAt = Date()
@@ -1764,7 +2257,7 @@ final class AppModel: ObservableObject {
         }
         let token = meituanToken
         let contentVersion = billsContentVersion
-        let raw = await api.ridingHistory(token: token, pageNo: 1, pageSize: 50)
+        let raw = await api.ridingHistory(token: token, pageNo: 1, pageSize: pageSize)
         guard token == meituanToken else { return }
         if handleTokenExpiry(raw, expectedToken: token) {
             if showBusy { statusText = "美团登录已失效，请重新登录" }
@@ -1792,7 +2285,10 @@ final class AppModel: ObservableObject {
         bills = parsed
         saveBills()
         refreshUnpaid()
-        log("查账单：解析 \(parsed.count) 笔，未支付 \(parsed.filter { !$0.paid }.count) 笔")
+        log("查账单：解析 \(parsed.count) 笔，未支付 \(parsed.filter { !$0.paid && $0.settling && $0.due > 0.005 }.count) 笔")
+        if manual, !parsed.isEmpty {
+            statusText = "已同步服务端账单 \(parsed.count) 笔"
+        }
         await refreshSettlePage()
     }
 
@@ -1815,7 +2311,15 @@ final class AppModel: ObservableObject {
     private func refreshUnpaid() {
         // 与 Android 一致：只有「已结算待支付」的账单才拦截开锁；
         // 仍在结算中的单子金额未定，先等确认，避免把用户锁在无法支付的入口。
+        let wasBlocked = !unpaidOrderId.isEmpty
         unpaidOrderId = bills.first(where: { !$0.paid && $0.settling && $0.due > 0.005 })?.orderId ?? ""
+        // 与 Android checkUnpaid 一致：刚出现待支付时提示去美团结清
+        guard !wasBlocked, !unpaidOrderId.isEmpty, !hasActiveOrder else { return }
+        let total = unpaidTotal
+        guard total > 0.005 else { return }
+        let tip = String(format: "有 %.1f 元待支付，请打开美团 App 结清", total)
+        statusText = tip
+        log("⚠ " + tip)
     }
 
     /// 服务端没直接给结算字段时，用官方结束页补拉；仍无金额就不编造本地账单。
@@ -1843,13 +2347,16 @@ final class AppModel: ObservableObject {
             bill.payUrl = bills.first(where: { $0.orderId == orderId })?.payUrl ?? ""
         }
         lastSettlement = bill
+        // 与 Android 结算页一致：结算完成后副标题显示「骑行结束」
+        settlementSubtitle = "骑行结束"
         upsertBill(bill)
-        log("已记录服务端结算：\(bill.orderId)")
+        log("已记录服务端结算：\(bill.orderId)" + (bill.paid ? "（已付清）" : "（待支付）"))
     }
 
     private func refreshSettlePage() async {
         guard !unpaidOrderId.isEmpty, Date().timeIntervalSince(lastSettleAt) >= 8 else { return }
-        let point = dropPoint ?? location.gcj
+        // 与 Android syncSettlePage 一致：用 GPS 坐标，uuid 固定传空串
+        let point = location.gcj
         guard let point else { return }
         lastSettleAt = Date()
         let orderId = unpaidOrderId
@@ -1858,7 +2365,7 @@ final class AppModel: ObservableObject {
         let raw = await api.settlePage(token: token, orderId: orderId,
                                        lat: String(format: "%.7f", point.lat),
                                        lng: String(format: "%.7f", point.lng),
-                                       bikeSession: bikeSession, uuid: uuid)
+                                       bikeSession: bikeSession, uuid: "")
         guard token == meituanToken, orderId == unpaidOrderId,
               contentVersion == billsContentVersion else { return }
         if handleTokenExpiry(raw, expectedToken: token) { return }
@@ -1869,12 +2376,14 @@ final class AppModel: ObservableObject {
     }
 
     func openPayment(for bill: Bill? = nil) {
+        statusText = "正在打开美团支付…"
         let orderId = bill?.orderId ?? unpaidOrderId
         let saved = bill ?? bills.first(where: { $0.orderId == orderId })
         var candidates: [URL] = []
         if let text = saved?.payUrl, let url = URL(string: text),
            ["https", "http", "imeituan", "meituan", "alipays", "weixin"].contains(url.scheme?.lowercased() ?? "") {
             candidates.append(url)
+            log("支付页已取到")
         }
         let encoded = orderId.addingPercentEncoding(withAllowedCharacters: .urlQueryAllowed) ?? ""
         let route = encoded.isEmpty ? "imeituan://www.meituan.com/bike/order_page"
@@ -1886,14 +2395,14 @@ final class AppModel: ObservableObject {
     private func openPaymentCandidates(_ candidates: [URL], index: Int) {
         guard index < candidates.count else {
             meituanInstallPrompt = true
-            statusText = "未能打开美团，请确认已安装美团 App"
+            statusText = "未能打开美团，请手动打开美团支付"
             return
         }
         UIApplication.shared.open(candidates[index], options: [:]) { [weak self] success in
             Task { @MainActor in
                 guard let self else { return }
                 if success {
-                    self.statusText = "已打开美团支付入口"
+                    self.statusText = "已打开美团骑行订单，未支付的就是这笔"
                 } else {
                     self.openPaymentCandidates(candidates, index: index + 1)
                 }
@@ -1910,10 +2419,10 @@ final class AppModel: ObservableObject {
 
     func refreshBleVehicles() async {
         guard account.hasLocalAccount else {
-            statusText = "请先登录骑行侠账号"
+            statusText = "请先登录后再更新"
             return
         }
-        statusText = "正在从云端更新蓝牙车辆数据"
+        statusText = "正在从云端更新蓝牙车辆数据…"
         if !account.hasValidSession {
             let result = await account.validate()
             guard result.ok else {
@@ -1922,12 +2431,18 @@ final class AppModel: ObservableObject {
             }
         }
         guard let lines = await account.fetchBleVehicles() else {
-            statusText = "蓝牙车辆数据更新失败，请检查网络后重试"
+            // 与 Android 一致：登录态正常却拿不到响应，按网络异常提示
+            if account.hasValidSession {
+                statusText = "更新失败：网络异常"
+                log("蓝牙车辆数据更新失败：网络异常")
+            } else {
+                statusText = "更新失败，请稍后重试"
+            }
             return
         }
         let added = bleMap.mergeCloud(lines)
         statusText = lines.isEmpty ? "云端暂无蓝牙车辆数据" : "云端共 \(lines.count) 条，本次新增 \(added) 条"
-        log("蓝牙车辆数据更新：云端 \(lines.count) 条，新增 \(added) 条")
+        log("蓝牙车辆数据更新完成：云端 \(lines.count) 条，新增 \(added) 条")
     }
 
     func uploadBleSeen(manual: Bool = true) async {
@@ -1946,22 +2461,37 @@ final class AppModel: ObservableObject {
         }
         let pairs = bleMap.seenPairs()
         if pairs.isEmpty {
-            if manual { statusText = "本机暂无蓝牙扫描记录" }
+            if manual {
+                statusText = "本机暂无蓝牙扫描记录"
+            } else {
+                // 与 Android maybeUploadBleSeen 一致：当天没有记录也记下日期，避免每次回前台重试。
+                Settings.set("ble_seen_day", today)
+            }
             return
         }
         bleUploadRunning = true
         defer { bleUploadRunning = false }
+        if manual { statusText = "开始上传 \(pairs.count) 条蓝牙记录…" }
         if !account.hasValidSession {
             let result = await account.validate()
             guard result.ok else {
-                if manual { statusText = AccountSession.message(for: result.error) }
+                // 与 Android 手动上传一致：失败时带上具体原因
+                let reason = result.error == "NETWORK" ? "网络不可用" : AccountSession.message(for: result.error)
+                if manual { statusText = "上传失败：" + reason }
+                log((manual ? "手动上传失败：" : "蓝牙记录上传失败：") + reason)
                 return
             }
         }
-        for start in stride(from: 0, to: pairs.count, by: 100) {
-            let part = Array(pairs[start..<min(start + 100, pairs.count)])
+        for start in stride(from: 0, to: pairs.count, by: 400) {
+            let part = Array(pairs[start..<min(start + 400, pairs.count)])
             guard await account.uploadBleSeen(part) else {
-                if manual { statusText = "上传失败，请稍后重试" }
+                // 登录态还在却上传失败算异常，否则只是服务端没确认
+                let reason = account.hasValidSession ? "" : "上传异常"
+                if manual {
+                    statusText = reason.isEmpty ? "上传失败，请稍后重试" : "上传失败：" + reason
+                }
+                log((manual ? "手动上传失败：" : "蓝牙记录上传失败：")
+                    + (reason.isEmpty ? "服务端未确认" : reason))
                 return
             }
         }
@@ -1994,13 +2524,17 @@ final class AppModel: ObservableObject {
         log("已获取 \(plausible.count) 个候选 Token，开始验证")
         Task {
             for (index, token) in plausible.enumerated() {
-                let response = await api.probeToken(token: token, bikeSession: bikeSession)
+                guard generation == meituanLoginGeneration else { return }
+                // 与 Android 一致：网页登录监测用空 bikeSession 探测
+                if rejectedProbeTokens.contains(token) { continue }
+                let response = await api.probeToken(token: token, bikeSession: "")
                 guard generation == meituanLoginGeneration else { return }
                 if MeituanApi.isTokenAccepted(response) {
                     // 网页内直接换账号时，不能让旧账号订单和账单进入新账号的恢复流程。
                     if meituanToken != token { clearMeituanLogin() }
                     meituanToken = token
-                    Settings.set("meituan_token", token)
+                    Settings.set("tok", TokenVault.encrypt(token))
+                    rejectedProbeTokens.removeAll()
                     statusText = "美团账号已登录"
                     log("美团登录成功（候选 \(index + 1) 通过校验）")
                     await refreshNearby(force: true)
@@ -2008,6 +2542,8 @@ final class AppModel: ObservableObject {
                     await loadBills(showBusy: false)
                     return
                 }
+                // 明确的业务失败不再重试；网络错误（ERR）保留候选，下次再试
+                if !response.hasPrefix("ERR") { rejectedProbeTokens.insert(token) }
                 log("候选 \(index + 1) 校验未通过：\(String(response.prefix(80)))")
             }
             guard generation == meituanLoginGeneration else { return }
@@ -2017,8 +2553,9 @@ final class AppModel: ObservableObject {
 
     func clearMeituanLogin() {
         meituanLoginGeneration += 1
+        rejectedProbeTokens.removeAll()
         meituanToken = ""
-        Settings.set("meituan_token", "")
+        Settings.set("tok", "")
         bikes = []
         bikeInventory.removeAll()
         bleBatteries.removeAll()

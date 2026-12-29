@@ -10,6 +10,8 @@ final class LocationProvider: NSObject, ObservableObject {
     @Published private(set) var accuracy: Double = -1
     @Published private(set) var heading: Double?
     @Published private(set) var denied = false
+    /// 与 Android 罗盘提示一致：不可用/启动失败时由 AppModel 消费后写进状态行
+    @Published var compassNotice: String = ""
 
     private let manager = CLLocationManager()
     private var compassActive = false
@@ -52,6 +54,8 @@ final class LocationProvider: NSObject, ObservableObject {
         }
         if CLLocationManager.headingAvailable() {
             manager.startUpdatingHeading()
+        } else {
+            compassNotice = "当前设备不支持罗盘"
         }
     }
 
@@ -117,9 +121,15 @@ extension LocationProvider: CLLocationManagerDelegate {
 
     nonisolated func locationManager(_ manager: CLLocationManager, didFailWithError error: Error) {
         // 权限被关掉时系统不再回调授权变化，只能从这里拿到 denied，否则界面会一直显示“等待定位”。
-        let isDenied = (error as? CLError)?.code == .denied
+        let code = (error as? CLError)?.code
+        let isDenied = code == .denied
+        let headingFailed = code == .headingFailure
         Task { @MainActor in
-            if isDenied { self.markDenied() }
+            if isDenied {
+                self.markDenied()
+            } else if headingFailed, self.compassActive {
+                self.compassNotice = "罗盘启动失败"
+            }
         }
     }
 }

@@ -179,6 +179,9 @@ struct BikeMapView: UIViewRepresentable {
             if focusVersion != lastFocusVersion {
                 lastFocusVersion = focusVersion
                 if let focusPoint {
+                    // 与 Android backToMyLocation 一致：主动定位后恢复 GPS 跟随
+                    userMovedMap = false
+                    didAutoCenter = true
                     mapView.setCenter(CLLocationCoordinate2D(latitude: focusPoint.lat, longitude: focusPoint.lng),
                                       animated: true)
                 }
@@ -187,7 +190,7 @@ struct BikeMapView: UIViewRepresentable {
             if crosshairVersion != lastCrosshairVersion {
                 lastCrosshairVersion = crosshairVersion
                 if crosshairVersion > 0 {
-                    pickCrosshair(mapView, userPicked: true, notifyEmpty: true)
+                    pickCrosshair(mapView, userPicked: true, notifyEmpty: true, pad: 18)
                 }
             }
         }
@@ -214,14 +217,18 @@ struct BikeMapView: UIViewRepresentable {
                 meAnnotation = annotation
                 mapView.addAnnotation(annotation)
             }
-            guard !didAutoCenter, !userMovedMap else { return }
-            didAutoCenter = true
-            // 首次定位才自动居中；此后用户拖动地图不会被拉回。
-            regionReady = true
-            mapView.setRegion(MKCoordinateRegion(
-                center: coordinate,
-                span: MKCoordinateSpan(latitudeDelta: 0.012, longitudeDelta: 0.012)
-            ), animated: false)
+            guard !userMovedMap else { return }
+            if !didAutoCenter {
+                didAutoCenter = true
+                regionReady = true
+                // 首次定位才设置一次缩放，之后只平移，保持用户当前缩放
+                mapView.setRegion(MKCoordinateRegion(
+                    center: coordinate,
+                    span: MKCoordinateSpan(latitudeDelta: 0.012, longitudeDelta: 0.012)
+                ), animated: false)
+            } else {
+                mapView.setCenter(coordinate, animated: false)
+            }
         }
 
         // MARK: 车辆
@@ -387,7 +394,8 @@ struct BikeMapView: UIViewRepresentable {
 
         // MARK: 准星选车
 
-        private func pickCrosshair(_ mapView: MKMapView, userPicked: Bool, notifyEmpty: Bool) {
+        private func pickCrosshair(_ mapView: MKMapView, userPicked: Bool, notifyEmpty: Bool,
+                                   pad: CGFloat = 12) {
             guard mapView.bounds.width > 0, mapView.bounds.height > 0 else { return }
             let center = CGPoint(x: mapView.bounds.midX, y: mapView.bounds.midY)
             var best: BikeAnnotation?
@@ -396,7 +404,6 @@ struct BikeMapView: UIViewRepresentable {
                 let point = mapView.convert(annotation.coordinate, toPointTo: mapView)
                 let halfWidth: CGFloat = 16
                 let height: CGFloat = 43
-                let pad: CGFloat = 18
                 if center.x < point.x - halfWidth - pad || center.x > point.x + halfWidth + pad { continue }
                 if center.y < point.y - height - pad || center.y > point.y + pad { continue }
                 let visualCenter = CGPoint(x: point.x, y: point.y - height / 2)
@@ -480,7 +487,7 @@ struct BikeMapView: UIViewRepresentable {
             case 102:
                 renderer.strokeColor = UIColor(red: 0x0A / 255, green: 0x84 / 255, blue: 1, alpha: 1)
                 renderer.fillColor = UIColor(red: 0x0A / 255, green: 0x84 / 255, blue: 1, alpha: 0.14)
-                renderer.lineWidth = 2.5
+                renderer.lineWidth = 3
             case 103:
                 renderer.strokeColor = UIColor(red: 0xE5 / 255, green: 0x48 / 255, blue: 0x4D / 255, alpha: 1)
                 renderer.fillColor = UIColor(red: 0xE5 / 255, green: 0x48 / 255, blue: 0x4D / 255, alpha: 0.33)
@@ -525,7 +532,7 @@ struct BikeMapView: UIViewRepresentable {
                 : 16
             onMapMetrics(zoom, Double(size.width), Double(size.height))
 
-            pickCrosshair(mapView, userPicked: false, notifyEmpty: false)
+            pickCrosshair(mapView, userPicked: false, notifyEmpty: false, pad: 12)
         }
 
         // MARK: 手势与工具
@@ -642,7 +649,9 @@ enum MapArt {
                 UIBezierPath(roundedRect: CGRect(x: barX, y: barY, width: barW, height: barH),
                              cornerRadius: 2).fill()
                 let level = CGFloat(max(0, min(100, pin.battery))) / 100
-                let color = pin.battery < 30
+                let color = pin.batteryFlag == 1
+                    ? UIColor(red: 0xE5 / 255, green: 0x48 / 255, blue: 0x4D / 255, alpha: 1)
+                    : pin.battery < 30
                     ? UIColor(red: 0xE5 / 255, green: 0x48 / 255, blue: 0x4D / 255, alpha: 1)
                     : pin.battery < 60
                         ? UIColor(red: 0xF2 / 255, green: 0x71 / 255, blue: 0x1C / 255, alpha: 1)

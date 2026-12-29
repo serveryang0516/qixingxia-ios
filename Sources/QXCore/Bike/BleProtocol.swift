@@ -28,7 +28,8 @@ public enum BleProtocol {
 
     /// 构造关锁/开锁帧；命令过长（超过 118 字节）时返回 nil，与 Android 端一致。
     public static func buildFrame(command: String) -> [UInt8]? {
-        var frame = Array(("60" + command).utf8)
+        // Android 用 StandardCharsets.US_ASCII 编码，非 ASCII 字符变成 0x3F
+        var frame = ("60" + command).unicodeScalars.map { $0.value < 128 ? UInt8($0.value) : 0x3F }
         if frame.count > frameLength { return nil }
         frame.append(contentsOf: [UInt8](repeating: padding, count: frameLength - frame.count))
         return frame

@@ -92,13 +92,22 @@ final class ScanController: NSObject, ObservableObject {
     /// 相册图片识别，复用与实时扫码相同的 Vision 引擎。
     func recognize(_ image: UIImage) async -> String? {
         guard let cgImage = image.cgImage else { return nil }
-        let orientation = CGImagePropertyOrientation(image.imageOrientation)
+        let base = CGImagePropertyOrientation(image.imageOrientation)
+        // 与 Android 相册识别一致：按 0/90/180/270 四个方向各试一次，
+        // 截图方向与相机 EXIF 不一致时也能读到码。
+        let attempts: [CGImagePropertyOrientation] = [base, .right, .down, .left]
         return await Task.detached(priority: .userInitiated) {
-            let request = VNDetectBarcodesRequest()
-            request.symbologies = [.qr]
-            let handler = VNImageRequestHandler(cgImage: cgImage, orientation: orientation, options: [:])
-            guard let _ = try? handler.perform([request]) else { return nil }
-            return request.results?.first(where: { $0.symbology == .qr })?.payloadStringValue
+            for orientation in attempts {
+                let request = VNDetectBarcodesRequest()
+                request.symbologies = [.qr]
+                let handler = VNImageRequestHandler(cgImage: cgImage, orientation: orientation, options: [:])
+                guard let _ = try? handler.perform([request]) else { continue }
+                if let code = request.results?.first(where: { $0.symbology == .qr })?.payloadStringValue,
+                   !code.isEmpty {
+                    return code
+                }
+            }
+            return nil
         }.value
     }
 
@@ -134,13 +143,32 @@ final class ScanController: NSObject, ObservableObject {
     }
 
     private func handle(codes: [VNBarcodeObservation]) {
-        guard running, analysisEnabled,
-              let code = codes.first(where: { $0.symbology == .qr })?.payloadStringValue,
-              !code.isEmpty else { return }
-        // 同一码不重复回调；有效码由界面停止，不支持的码仍可继续扫描下一辆。
-        guard code != lastCode else { return }
-        lastCode = code
-        onCode?(code)
+        guard running, analysisEnabled else { return }
+        var sawOutsideFrame = false
+        for item in codes where item.symbology == .qr {
+            guard let code = item.payloadStringValue, !code.isEmpty else { continue }
+            // 与 Android 一致：只认美团单车车身二维码直链
+            guard BikePayloadParser.isMobikeLink(code) else { continue }
+            // 与 Android isInScanFrame 一致：二维码中心必须落在中央取景框内
+            guard Self.isInScanFrame(item.boundingBox) else {
+                sawOutsideFrame = true
+                continue
+            }
+            // 同一码不重复回调；有效码由界面停止，不支持的码仍可继续扫描下一辆。
+            guard code != lastCode else { return }
+            lastCode = code
+            onCode?(code)
+            return
+        }
+        if sawOutsideFrame {
+            hint = "请将车辆二维码放入中央扫描框"
+        }
+    }
+
+    /// Vision 的 boundingBox 是归一化坐标（原点左下），中央取景框按中间 70% 估算。
+    private static func isInScanFrame(_ box: CGRect) -> Bool {
+        let centerX = box.midX, centerY = box.midY
+        return centerX >= 0.15 && centerX <= 0.85 && centerY >= 0.15 && centerY <= 0.85
     }
 }
 

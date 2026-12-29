@@ -150,29 +150,37 @@ public final class BleMapStore {
         return changed
     }
 
-    /// 合并云端下发的地址映射，返回新增的完整映射条数。
-    /// 云端记录不是本机扫描证据，不写 seen 文件，也不能再次作为本机记录上传。
+    /// 合并云端下发的地址映射，返回新增的完整记录条数。
+    /// 与 Android BleMap.mergeCloud 一致：云端记录同时写入 ble_map 与 ble_seen，
+    /// 本次进程内选车、连接和蓝牙图标立即生效；本机已有地址时保留本机记录。
     @discardableResult
     public func mergeCloud(_ lines: [String]) -> Int {
         lock.lock(); defer { lock.unlock() }
         load()
         if lines.isEmpty { return 0 }
         var forMap: [String] = []
-        var pending: Set<String> = []
+        var forSeen: [String] = []
         for raw in lines {
             guard let index = raw.firstIndex(of: "|") else { continue }
             let bike = BleMapStore.normBike(String(raw[raw.startIndex..<index]))
             let mac = BleMapStore.normMac(String(raw[raw.index(after: index)...]))
             guard !bike.isEmpty, !mac.isEmpty else { continue }
-            // 本机已有不同地址时保留本机记录；相同地址但未落盘时允许重试。
+            // 本机已有不同地址时保留本机记录：本机看到的一定不比云端旧，
+            // 云端数据主要用于补齐没见过或还没解出 MAC 的车辆。
             let localMac = byBike[bike] ?? ""
-            guard localMac.isEmpty || localMac == mac else { continue }
-            if localMac.isEmpty { merge(bike: bike, mac: mac) }
+            let mapChanged = localMac.isEmpty
+            if mapChanged { merge(bike: bike, mac: mac) }
+            seenBikes.insert(bike)
+            seenMacs.insert(mac)
             let line = "\(bike)|\(mac)"
-            if !written.contains(line), pending.insert(line).inserted { forMap.append(line) }
+            if !seenWritten.contains(line) { forSeen.append(line) }
+            if mapChanged, !written.contains(line) { forMap.append(line) }
         }
-        if append(forMap, fileName: BleMapStore.mapFileName) { written.formUnion(pending) }
-        return forMap.count
+        _ = append(forMap, fileName: BleMapStore.mapFileName)
+        written.formUnion(forMap)
+        _ = append(forSeen, fileName: BleMapStore.seenFileName)
+        seenWritten.formUnion(forSeen)
+        return forSeen.count
     }
 
     // MARK: - 内部

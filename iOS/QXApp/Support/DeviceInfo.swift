@@ -26,6 +26,15 @@ enum DeviceInfo {
         return 271
     }
 
+    /// 展示用版本名，与 Android appVersionName 一致；读不到安装包信息时回落 6.60
+    static var versionName: String {
+        if let text = Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String,
+           !text.isEmpty {
+            return text
+        }
+        return "6.60"
+    }
+
     /// 设备指纹：只上报摘要，不上报原始标识。
     /// Android 用 ANDROID_ID；iOS 用 identifierForVendor，并落 Keychain 保证重装后不变。
     static var deviceId: String {
@@ -50,9 +59,6 @@ enum DeviceInfo {
         return String(name.prefix(60))
     }
 
-    /// 服务端应用的证书摘要，可在设置里覆盖
-    static var certSha256: String {
-        let saved = Settings.string("app_cert", "")
-        return saved.isEmpty ? certSha256Default : saved
-    }
+    /// 服务端应用的证书摘要：与 Android Guard.EXPECT_CERT 一致，固定不可覆盖。
+    static var certSha256: String { certSha256Default }
 }

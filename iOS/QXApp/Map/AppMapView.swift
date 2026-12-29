@@ -227,6 +227,9 @@ struct AMapBikeMapView: UIViewRepresentable {
             if focusVersion != lastFocusVersion {
                 lastFocusVersion = focusVersion
                 if let focusPoint {
+                    // 与 Android backToMyLocation 一致：主动定位后恢复 GPS 跟随
+                    userMovedMap = false
+                    didAutoCenter = true
                     mapView.setCenter(
                         CLLocationCoordinate2D(latitude: focusPoint.lat, longitude: focusPoint.lng),
                         animated: true)
@@ -236,7 +239,7 @@ struct AMapBikeMapView: UIViewRepresentable {
             if crosshairVersion != lastCrosshairVersion {
                 lastCrosshairVersion = crosshairVersion
                 if crosshairVersion > 0 {
-                    pickCrosshair(mapView, userPicked: true, notifyEmpty: true)
+                    pickCrosshair(mapView, userPicked: true, notifyEmpty: true, pad: 18)
                 }
             }
         }
@@ -259,13 +262,12 @@ struct AMapBikeMapView: UIViewRepresentable {
                 meAnnotation = annotation
                 mapView.addAnnotation(annotation)
             }
-            guard !didAutoCenter, !userMovedMap else { return }
+            // 与 Android applyLocation 一致：用户手动移动过视角就不再自动回中，
+            // 只有点「回到我的位置」（focusOnUser）才恢复跟随。
+            guard !userMovedMap else { return }
             didAutoCenter = true
             regionReady = true
-            mapView.setRegion(MACoordinateRegion(
-                center: coordinate,
-                span: MACoordinateSpan(latitudeDelta: 0.012, longitudeDelta: 0.012)
-            ), animated: false)
+            mapView.setCenter(coordinate, animated: false)
         }
 
         private func updateBikes(_ bikes: [BikePin], selectedDistId: String?, ble: Set<String>) {
@@ -294,7 +296,8 @@ struct AMapBikeMapView: UIViewRepresentable {
                     guard clusterKeys.insert(key).inserted else { continue }
                     wanted["c:" + key] = bike
                 } else {
-                    wanted["b:" + (bike.distId.isEmpty ? Self.coordinateKey(lat: bike.lat, lng: bike.lng) : bike.distId)] = bike
+                    // 与 Android 一致：distId 每轮会变，Marker key 必须用坐标，避免整批删建
+                    wanted["b:" + Self.coordinateKey(lat: bike.lat, lng: bike.lng)] = bike
                 }
             }
 
@@ -335,6 +338,8 @@ struct AMapBikeMapView: UIViewRepresentable {
 
         private func updateFences(_ fences: [Fence]) {
             guard let mapView else { return }
+            // 与 Android MapHelper 一致：空围栏结果不清空已有 P 点
+            guard !fences.isEmpty else { return }
             var hasher = Hasher()
             for fence in fences {
                 hasher.combine(fence.id)
@@ -412,7 +417,8 @@ struct AMapBikeMapView: UIViewRepresentable {
             lastDropKey = key
         }
 
-        private func pickCrosshair(_ mapView: MAMapView, userPicked: Bool, notifyEmpty: Bool) {
+        private func pickCrosshair(_ mapView: MAMapView, userPicked: Bool, notifyEmpty: Bool,
+                                   pad: CGFloat = 12) {
             guard mapView.bounds.width > 0, mapView.bounds.height > 0 else { return }
             let center = CGPoint(x: mapView.bounds.midX, y: mapView.bounds.midY)
             var best: (key: String, pin: BikePin)?
@@ -422,7 +428,6 @@ struct AMapBikeMapView: UIViewRepresentable {
                 let point = mapView.convert(annotation.coordinate, toPointTo: mapView)
                 let halfWidth: CGFloat = 16
                 let height: CGFloat = 43
-                let pad: CGFloat = 18
                 if center.x < point.x - halfWidth - pad || center.x > point.x + halfWidth + pad { continue }
                 if center.y < point.y - height - pad || center.y > point.y + pad { continue }
                 let visualCenter = CGPoint(x: point.x, y: point.y - height / 2)
@@ -492,7 +497,7 @@ struct AMapBikeMapView: UIViewRepresentable {
             case 102:
                 renderer.strokeColor = UIColor(red: 0x0A / 255, green: 0x84 / 255, blue: 1, alpha: 1)
                 renderer.fillColor = UIColor(red: 0x0A / 255, green: 0x84 / 255, blue: 1, alpha: 0.14)
-                renderer.lineWidth = 2.5
+                renderer.lineWidth = 3
             case 103:
                 renderer.strokeColor = UIColor(red: 0xE5 / 255, green: 0x48 / 255, blue: 0x4D / 255, alpha: 1)
                 renderer.fillColor = UIColor(red: 0xE5 / 255, green: 0x48 / 255, blue: 0x4D / 255, alpha: 0.33)
@@ -541,7 +546,7 @@ struct AMapBikeMapView: UIViewRepresentable {
                 : 16
             onMapMetrics(zoom, Double(size.width), Double(size.height))
 
-            pickCrosshair(mapView, userPicked: false, notifyEmpty: false)
+            pickCrosshair(mapView, userPicked: false, notifyEmpty: false, pad: 12)
         }
 
         // MARK: 手势与工具

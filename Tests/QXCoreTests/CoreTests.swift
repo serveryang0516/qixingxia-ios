@@ -194,7 +194,7 @@ final class CoreTests: XCTestCase {
         try? FileManager.default.removeItem(at: dir)
     }
 
-    func testBleMapCloudMappingIsNotLocalObservationEvidence() {
+    func testBleMapCloudMergeWritesSeenEvidenceLikeAndroid() {
         let dir = FileManager.default.temporaryDirectory
             .appendingPathComponent("blemap-cloud-\(UUID().uuidString)")
         defer { try? FileManager.default.removeItem(at: dir) }
@@ -202,14 +202,17 @@ final class CoreTests: XCTestCase {
         let line = "8123456789|a0:b1:c2:d3:e4:f5"
         XCTAssertEqual(store.mergeCloud([line]), 1)
         XCTAssertEqual(store.macOfBike("8123456789"), "A0:B1:C2:D3:E4:F5")
-        XCTAssertFalse(store.supports(bikeNo: "8123456789", mac: ""))
-        XCTAssertFalse(store.supports(bikeNo: "", mac: "A0:B1:C2:D3:E4:F5"))
-        XCTAssertTrue(store.seenPairs().isEmpty)
+        // 与 Android 一致：云端合并也写 seen，本次进程立即显示蓝牙证据。
+        XCTAssertTrue(store.supports(bikeNo: "8123456789", mac: ""))
+        XCTAssertTrue(store.supports(bikeNo: "", mac: "A0:B1:C2:D3:E4:F5"))
+        XCTAssertEqual(store.seenPairs(), ["8123456789|A0:B1:C2:D3:E4:F5"])
 
         let reloaded = BleMapStore(directory: dir)
         XCTAssertEqual(reloaded.macOfBike("8123456789"), "A0:B1:C2:D3:E4:F5")
-        XCTAssertFalse(reloaded.supports(bikeNo: "8123456789", mac: ""))
-        XCTAssertTrue(reloaded.seenPairs().isEmpty)
+        XCTAssertTrue(reloaded.supports(bikeNo: "8123456789", mac: ""))
+        XCTAssertEqual(reloaded.seenPairs(), ["8123456789|A0:B1:C2:D3:E4:F5"])
+        // 同一条记录再合并不重复计数。
+        XCTAssertEqual(reloaded.mergeCloud([line]), 0)
     }
 
     func testBleMapChangedMacRemovesStaleReverseMapping() {
@@ -333,12 +336,13 @@ final class CoreTests: XCTestCase {
             #"{"distId":"81234567890","distX":121.6147,"distY":38.914}"#
         ].joined(separator: ",") + "]}"
         let pins = MeituanApi.parseBikePins(raw, grid: 0)
-        XCTAssertEqual(pins.count, 1)
-        XCTAssertEqual(pins.first?.distId, "81234567890")
+        // 与 Android parseBikePins 一致：只跳过 distId 为空或坐标为 0 的项，不做经纬度范围校验
+        XCTAssertEqual(pins.count, 3)
+        XCTAssertEqual(pins.first?.distId, "bad-infinite")
 
         // 极小网格也不能让坐标除法溢出后在 Int 转换时崩溃。
         let safe = MeituanApi.parseBikePins(raw, grid: Double.leastNonzeroMagnitude)
-        XCTAssertEqual(safe.count, 1)
+        XCTAssertEqual(safe.count, 3)
     }
 
     func testBikePinsAndFencesAllowPrettyPrintedJSON() {
@@ -437,8 +441,9 @@ final class CoreTests: XCTestCase {
         XCTAssertEqual(
             MeituanApi.parseBatteryPct(#"{"batteryPowerPercentage":1e999,"batteryPower":73}"#), 73
         )
-        XCTAssertEqual(MeituanApi.parseBatteryPct(#"{"batteryPower":1e20}"#), -1)
-        XCTAssertEqual(MeituanApi.parseBatteryPct(#"{"batteryPower":101}"#), -1)
+        // 与 Android parseBatteryPct 一致：不做 0…100 钳制，超出范围按 Java (int) 规则饱和截断
+        XCTAssertEqual(MeituanApi.parseBatteryPct(#"{"batteryPower":1e20}"#), Int(Int32.max))
+        XCTAssertEqual(MeituanApi.parseBatteryPct(#"{"batteryPower":101}"#), 101)
         XCTAssertEqual(MeituanApi.parseBatteryPct(#"{"batteryPower":-1}"#), -1)
     }
 
@@ -601,6 +606,17 @@ final class CoreTests: XCTestCase {
         XCTAssertEqual(MeituanApi.bikeNo(from: "HTTP200 {\"bikeNo\":\"81234567890\"}"), decoded)
         // 不能解码的 11 位数字仍按原样展示（与 Android normalizeBike 一致）。
         XCTAssertEqual(MeituanApi.bikeNo(from: "HTTP200 {\"bikeId\":\"12345678901\"}"), "12345678901")
+    }
+
+    func testBikeNoRegexFallbacksMatchAndroid() {
+        // Android bikeFromState 第二级：key 名里带 bike/dist/plate 的数字。
+        XCTAssertEqual(MeituanApi.bikeNo(from: "HTTP200 {\"plateCodeX\":\"812345\"}"), "812345")
+        // 13 位先被 key 级正则捞到但不合法，继续兜底找 81 开头的 10 位车号。
+        XCTAssertEqual(
+            MeituanApi.bikeNo(from: "HTTP200 {\"lockBikeSn\":\"1234567890123\",\"msg\":\"车号 8123456789\"}"),
+            "8123456789")
+        XCTAssertEqual(MeituanApi.bikeNo(from: "HTTP200 {\"lockSn\":\"8123456789\"}"), "8123456789")
+        XCTAssertEqual(MeituanApi.bikeNo(from: "HTTP200 {\"note\":\"无车牌\"}"), "")
     }
 
     func testBikeInventoryPrunesOnlyCompleteSampleBounds() {
@@ -961,12 +977,14 @@ final class CoreTests: XCTestCase {
         let probes = GeoGeometry.parkingProbePoints(
             from: origin, fences: fences, lastSuccessful: lastSuccessful, max: 3
         )
-        XCTAssertEqual(probes.first, origin)
-        XCTAssertLessThanOrEqual(probes.count, 3)
+        // 与 Android 一致：上次成功点在最前，红点原坐标兜底在最后
+        XCTAssertEqual(probes.first, lastSuccessful)
+        XCTAssertEqual(probes.last, origin)
         XCTAssertEqual(probes.filter { $0 == lastSuccessful }.count, 1)
 
-        let representatives = probes.dropFirst().filter { $0 != lastSuccessful }
+        let representatives = probes.filter { $0 != lastSuccessful && $0 != origin }
         XCTAssertFalse(representatives.isEmpty)
+        XCTAssertLessThanOrEqual(representatives.count, 3)
         for representative in representatives {
             XCTAssertTrue([parking, otherParking].contains {
                 GeoGeometry.contains(representative, in: $0)
@@ -978,7 +996,7 @@ final class CoreTests: XCTestCase {
             from: origin, fences: fences, lastSuccessful: origin, max: 3
         )
         XCTAssertEqual(deduplicated.filter { $0 == origin }.count, 1)
-        XCTAssertLessThanOrEqual(deduplicated.count, 3)
+        XCTAssertLessThanOrEqual(deduplicated.count, 4)
     }
 
     func testNon200ResponsesNeverConfirmRideLockOrSettlement() {
@@ -1000,7 +1018,8 @@ final class CoreTests: XCTestCase {
         XCTAssertEqual(MeituanApi.applySettlePage(
             #"HTTP500 {"code":0,"unpaidFee":0,"deductionFee":200}"#, orderId: "O1", to: [bill]
         ), [bill])
-        XCTAssertFalse(MeituanApi.isTokenExpiredResponse(#"HTTP500 {"code":250}"#))
+        // 与 Android 一致：失效判定不看状态码，只要响应体带 code:250 就判 EXPIRED
+        XCTAssertTrue(MeituanApi.isTokenExpiredResponse(#"HTTP500 {"code":250}"#))
         XCTAssertTrue(MeituanApi.isTokenExpiredResponse(#"HTTP200 {"code":250}"#))
         XCTAssertTrue(MeituanApi.isTokenExpiredResponse("HTTP401 {}"))
     }
@@ -1074,12 +1093,18 @@ final class CoreTests: XCTestCase {
         ), 0)
     }
 
-    func testLongOvernightRideKeepsItsStartTime() {
+    func testStartTimeWindowMatchesAndroid() {
         let now: Int64 = 1_700_000_000_000
+        // 与 Android plausibleStart 一致：6 小时内的开始时间保留
+        let fiveHoursAgo = now - 5 * 3_600_000
+        XCTAssertEqual(MeituanApi.rideStartMillis(
+            "HTTP200 {\"code\":0,\"orderId\":\"O1\",\"startTime\":\"\(fiveHoursAgo)\"}", now: now
+        ), fiveHoursAgo)
+        // 超过 6 小时不再当作本次骑行开始时间
         let eightHoursAgo = now - 8 * 3_600_000
         XCTAssertEqual(MeituanApi.rideStartMillis(
             "HTTP200 {\"code\":0,\"orderId\":\"O1\",\"startTime\":\"\(eightHoursAgo)\"}", now: now
-        ), eightHoursAgo)
+        ), 0)
         // 明显不是本次骑行开始时间（超过 24 小时）仍要丢弃。
         let twoDaysAgo = now - 48 * 3_600_000
         XCTAssertEqual(MeituanApi.rideStartMillis(

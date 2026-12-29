@@ -51,6 +51,18 @@ struct MainView: View {
                 focusVersion: model.focusVersion,
                 crosshairVersion: crosshairVersion,
                 onSelectBike: { bike, userPicked in
+                    // 与 Android OnBikeClick 一致：罗盘开启时点地图车辆走服务端编号直查，
+                    // 只认 10 位车号，不再单纯切换选中。
+                    if userPicked, model.compassEnabled {
+                        let number = bike.bikeNo.count == 10 ? bike.bikeNo : bike.distId
+                        guard number.count == 10, number.isASCIIDigits else {
+                            model.statusText = "该车没有可用于直查的 10 位编号"
+                            return
+                        }
+                        model.log("罗盘地图点选 \(number)，查询当前位置")
+                        Task { _ = await model.locateBike(number: number) }
+                        return
+                    }
                     if userPicked {
                         model.selectBike(bike)
                     } else {
@@ -147,21 +159,42 @@ struct MainView: View {
             if let bill = model.lastSettlement {
                 MeituanConfirmDialog(title: "骑行结算", message: settlementText(bill),
                                      primary: bill.due > 0.005 ? "打开美团支付" : "知道了",
-                                     secondary: bill.due > 0.005 ? "知道了" : nil,
+                                     secondary: bill.due > 0.005 ? "稍后支付" : nil,
                                      onPrimary: {
                     if bill.due > 0.005 { model.openPayment(for: bill) }
                     model.lastSettlement = nil
                 }, onSecondary: { model.lastSettlement = nil })
             }
 
+            if let failure = model.returnFailure {
+                MeituanConfirmDialog(title: "还车未完成", message: failure.message,
+                                     primary: "重试还车", secondary: "知道了",
+                                     onPrimary: {
+                    model.returnFailure = nil
+                    Task { await model.returnBike() }
+                }, onSecondary: { model.returnFailure = nil })
+            }
+
             if model.meituanInstallPrompt {
                 MeituanConfirmDialog(title: "未安装美团",
-                                     message: "订单支付需要在美团 App 中完成。安装或打开美团后，再回到账单点「去支付」。",
-                                     primary: "打开美团", secondary: "取消",
+                                     message: "支付必须在美团 App 内完成。当前手机没有安装美团，浏览器里的订单页没有支付入口。\n\n装好美团后回到骑行侠，点「支付上笔订单后，继续骑行」即可。",
+                                     primary: "去应用商店", secondary: "知道了",
                                      onPrimary: {
                     model.meituanInstallPrompt = false
                     model.openMeituanInstall()
                 }, onSecondary: { model.meituanInstallPrompt = false })
+            }
+
+            if let prompt = model.updatePrompt {
+                UpdatePromptDialog(
+                    title: "发现新版本 \(prompt.name)（\(prompt.latest)）",
+                    message: (prompt.notes.isEmpty ? "" : prompt.notes + "\n\n")
+                        + (prompt.manual
+                           ? "使用系统安装器下载安装，安装时仍需你确认，不需要退出账号。"
+                           : "点「稍后」下次启动再提醒；点「忽略此版本」不再自动提示。"),
+                    onInstall: { model.openUpdateDownload() },
+                    onLater: { model.dismissUpdatePrompt(ignore: false) },
+                    onIgnore: { model.dismissUpdatePrompt(ignore: true) })
             }
         }
         .task { model.bootstrap() }
@@ -217,7 +250,7 @@ struct MainView: View {
             .frame(maxWidth: .infinity, alignment: .leading)
 
             Button { model.resume() } label: {
-                Text("● \(model.statusText.isEmpty ? (model.meituanToken.isEmpty ? "未登录" : "Token 有效") : model.statusText)")
+                Text("● \(model.statusText.isEmpty ? (model.meituanToken.isEmpty ? "未登录" : "已就绪 · token \(model.meituanToken.count) 位") : model.statusText)")
                     .font(.system(size: 11))
                     .foregroundColor(Color(red: 0x6B / 255, green: 0x53 / 255, blue: 0))
                     .lineLimit(1)
@@ -228,6 +261,7 @@ struct MainView: View {
             .padding(.trailing, 8)
 
             Button {
+                model.accountLoginPassive = false
                 sheet = account.hasLocalAccount ? .accountInfo : .accountLogin
             } label: {
                 Text(account.hasLocalAccount && !account.username.isEmpty ? account.username : "账号登录")
@@ -402,6 +436,7 @@ struct MainView: View {
                     Text("✕").font(.system(size: 13)).foregroundColor(QXColor.sub)
                         .frame(width: 26, height: 26)
                 }
+                .accessibilityLabel("关闭罗盘")
             }
             CompassDial(angle: model.findTargetAngle,
                         heading: model.location.heading ?? 0)
@@ -499,19 +534,26 @@ struct MainView: View {
         VStack(spacing: 0) {
             if !account.hasLocalAccount { accountBar }
 
-            if model.hasActiveOrder {
-                HStack {
-                    VStack(alignment: .leading, spacing: 0) {
-                        Text(formattedRidingTime)
+            // 与 Android bigRow 一致：大数字 + 副标题常驻，按状态切换文案
+            HStack {
+                VStack(alignment: .leading, spacing: 0) {
+                    if model.payBlocked {
+                        Text(unpaidBlockedText)
+                            .font(.system(size: 15, weight: .bold))
+                            .foregroundColor(QXColor.red)
+                            .lineLimit(2)
+                            .minimumScaleFactor(0.8)
+                    } else {
+                        Text(model.hasActiveOrder ? formattedRidingTime : "00:00")
                             .font(.system(size: 36, weight: .bold))
-                        Text(model.tempLocked ? "临时锁车指令已受理 · 计时继续" : String(format: "预估 %.1f 元", model.estimatedFee))
-                            .font(.system(size: 12))
-                            .foregroundColor(QXColor.sub)
                     }
-                    Spacer()
+                    Text(rideSubtitle)
+                        .font(.system(size: 12))
+                        .foregroundColor(QXColor.sub)
                 }
-                .padding(.top, 12)
+                Spacer()
             }
+            .padding(.top, 12)
 
             HStack(spacing: 0) {
                 BatteryBadge(level: displayedBattery)
@@ -609,7 +651,10 @@ struct MainView: View {
                     .foregroundColor(Color(red: 0x6B / 255, green: 0x53 / 255, blue: 0))
                     .lineLimit(1)
                 Spacer()
-                Button { sheet = .accountLogin } label: {
+                Button {
+                    model.accountLoginPassive = false
+                    sheet = .accountLogin
+                } label: {
                     Text("立即登录")
                         .font(.system(size: 12, weight: .bold))
                         .padding(.horizontal, 12)
@@ -692,7 +737,7 @@ struct MainView: View {
             return
         }
         if let point = model.dropPoint, GeoGeometry.isInNoPark(point, fences: model.fences) {
-            notice = QXNotice(title: "禁停区无法还车", message: "当前红点位于禁停区，请先骑出禁停区，再选择合规 P 点还车。")
+            notice = QXNotice(title: "禁停区无法还车", message: "当前还车位置位于禁停区2，请将车辆骑出禁停区后再还车。")
             return
         }
         if let point = model.dropPoint, !GeoGeometry.isInParking(point, fences: model.fences) {
@@ -705,13 +750,40 @@ struct MainView: View {
     private var returnOutsideMessage: String {
         guard let point = model.dropPoint else { return "不在停车点内还车，可能被收调度费或被服务器拒绝。" }
         let distance = GeoGeometry.nearestParkingDistance(point, fences: model.fences)
-        let nearest = distance >= 0 ? String(format: "距最近 P 点约 %.0f 米", distance) : "附近暂无 P 点数据"
+        let nearest: String
+        if model.fences.isEmpty {
+            nearest = "（暂无 P 点数据）"
+        } else if distance < 0 {
+            nearest = "（附近无 P 点）"
+        } else {
+            nearest = String(format: "距最近 P 点约 %.0f 米", distance)
+        }
         return String(format: "当前红点：%.6f,%.6f\n%@\n\n不在停车点内还车，可能被收调度费或被服务器拒绝。\n建议先解锁红点，把红点拖进 P 点再锁定。", point.lat, point.lng, nearest)
     }
 
     private var formattedRidingTime: String {
         let seconds = max(0, model.ridingSeconds)
         return String(format: "%02d:%02d", seconds / 60, seconds % 60)
+    }
+
+    /// Android 4815：未支付拦截时用欠费提示替代骑行大数字
+    private var unpaidBlockedText: String {
+        String(format: "有 %.1f 元待支付，请打开美团 App 结清", model.unpaidTotal)
+    }
+
+    /// Android tvSubtitle 多状态文案：
+    /// 已开锁（221）→ 预估（300）→ 临停（5311）→ 骑行结束（5022）→ 还车完成（5119）→ 兜底（2579）
+    private var rideSubtitle: String {
+        if model.hasActiveOrder {
+            if model.tempLocked { return "临时锁车指令已受理 · 计时继续" }
+            if model.ridingSeconds > 0 { return String(format: "预估 %.1f 元", model.estimatedFee) }
+            return "已开锁 \(displayedBikeNo)"
+        }
+        // 终态优先沿用 AppModel 状态文案，状态被后续刷新覆盖时才回落到结算标记
+        let state = model.statusText
+        if state.contains("还车成功") || state.contains("还车完成") { return "还车完成" }
+        if state.contains("订单已结束") || model.lastSettlement != nil { return "骑行结束" }
+        return "扫码开锁，开始骑行"
     }
 
     private var compassInfo: String {
@@ -725,18 +797,18 @@ struct MainView: View {
     }
 
     private func settlementText(_ bill: Bill) -> String {
-        var lines = [String(format: "本次骑行应付 %.2f 元", bill.due > 0 ? bill.due : bill.fee)]
-        if bill.actualPay > 0 { lines.append(String(format: "实付及抵扣 %.2f 元", bill.actualPay)) }
+        var lines = [String(format: "本次骑行应付 ¥%.2f", bill.due > 0 ? bill.due : bill.fee)]
+        if bill.actualPay > 0 { lines.append(String(format: "实付 ¥%.2f", bill.actualPay)) }
         if !bill.desc.isEmpty { lines.append(bill.desc) }
         if !bill.orderId.isEmpty { lines.append("订单号 \(bill.orderId)") }
-        if bill.due > 0 { lines.append("请在美团 App 内完成支付，未支付可能影响下次用车。") }
+        if bill.due > 0 { lines.append("请在美团 App 内完成支付，未支付可能影响下次用车。\n付完可在「设置 → 历史账单」里查看。") }
         return lines.joined(separator: "\n")
     }
 
     @ViewBuilder
     private func sheetContent(_ item: AppSheet) -> some View {
         switch item {
-        case .accountLogin: AccountLoginSheet()
+        case .accountLogin: AccountLoginSheet(passive: model.accountLoginPassive)
         case .accountInfo: AccountInfoSheet()
         case .login: LoginSheet()
         case .ble: BleSheet()
@@ -791,6 +863,61 @@ struct MeituanConfirmDialog: View {
                             .font(.system(size: 16)).foregroundColor(Color(red: 0x5B / 255, green: 0x5F / 255, blue: 0x69 / 255))
                             .frame(maxWidth: .infinity).frame(height: 46)
                             .background(Color(red: 0xF2 / 255, green: 0xF3 / 255, blue: 0xF5 / 255), in: RoundedRectangle(cornerRadius: 24))
+                    }
+                }.padding(.top, 18)
+            }
+            .padding(.horizontal, 22).padding(.top, 22).padding(.bottom, 18)
+            .background(Color.white, in: RoundedRectangle(cornerRadius: 20))
+            .frame(width: UIScreen.main.bounds.width * 0.86)
+        }
+    }
+}
+
+/// 与 Android showUpdateDialog 一致：下载并安装 / 稍后 / 忽略此版本 三按钮白卡弹窗
+struct UpdatePromptDialog: View {
+    let title: String
+    let message: String
+    let onInstall: () -> Void
+    let onLater: () -> Void
+    let onIgnore: () -> Void
+
+    var body: some View {
+        ZStack {
+            Color.black.opacity(0.45).ignoresSafeArea().onTapGesture { onLater() }
+            VStack(spacing: 0) {
+                Text(title).font(.system(size: 19, weight: .bold)).foregroundColor(QXColor.text)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                Text(message).font(.system(size: 14))
+                    .foregroundColor(Color(red: 0x5B / 255, green: 0x5F / 255, blue: 0x69 / 255))
+                    .lineSpacing(4).frame(maxWidth: .infinity, alignment: .leading).padding(.top, 12)
+                VStack(spacing: 10) {
+                    Button {
+                        Haptics.strong()
+                        onInstall()
+                    } label: {
+                        Text("下载并安装").font(.system(size: 16, weight: .bold)).foregroundColor(QXColor.text)
+                            .frame(maxWidth: .infinity).frame(height: 46)
+                            .background(QXColor.yellow, in: RoundedRectangle(cornerRadius: 24))
+                    }
+                    HStack(spacing: 10) {
+                        Button {
+                            Haptics.tap()
+                            onLater()
+                        } label: {
+                            Text("稍后").font(.system(size: 16))
+                                .foregroundColor(Color(red: 0x5B / 255, green: 0x5F / 255, blue: 0x69 / 255))
+                                .frame(maxWidth: .infinity).frame(height: 44)
+                                .background(Color(red: 0xF2 / 255, green: 0xF3 / 255, blue: 0xF5 / 255), in: RoundedRectangle(cornerRadius: 22))
+                        }
+                        Button {
+                            Haptics.tap()
+                            onIgnore()
+                        } label: {
+                            Text("忽略此版本").font(.system(size: 16))
+                                .foregroundColor(Color(red: 0x5B / 255, green: 0x5F / 255, blue: 0x69 / 255))
+                                .frame(maxWidth: .infinity).frame(height: 44)
+                                .background(Color(red: 0xF2 / 255, green: 0xF3 / 255, blue: 0xF5 / 255), in: RoundedRectangle(cornerRadius: 22))
+                        }
                     }
                 }.padding(.top, 18)
             }

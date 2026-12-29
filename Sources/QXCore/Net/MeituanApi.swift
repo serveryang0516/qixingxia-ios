@@ -463,7 +463,9 @@ public final class MeituanApi {
         let request = HttpRequest(method: "POST", url: url, headers: headers,
                                   body: Data(), timeout: 8)
         guard let response = try? await transport.send(request) else { return 0 }
-        guard let dateText = response.headers["Date"] else { return 0 }
+        // Android 的 getHeaderField("Date") 大小写不敏感；HTTP/2 下键名是小写 date
+        guard let dateText = response.headers.first(where: { $0.key.lowercased() == "date" })?.value
+        else { return 0 }
         let formatter = DateFormatter()
         formatter.locale = Locale(identifier: "en_US_POSIX")
         formatter.timeZone = TimeZone(secondsFromGMT: 0)
@@ -739,8 +741,8 @@ public final class MeituanApi {
     public static func isTokenExpiredResponse(_ raw: String?) -> Bool {
         guard let text = raw else { return false }
         if text.hasPrefix("HTTP401 ") { return true }
-        guard text.hasPrefix("HTTP200 ") else { return false }
-        return responseCode(text) == "250" || text.contains("Need to login")
+        // 与 Android 一致：不限制状态码，只要响应体里出现失效标记就判 EXPIRED
+        return text.contains("\"code\":250") || text.contains("Need to login")
             || text.contains("token is invalid")
     }
 
@@ -763,6 +765,22 @@ public final class MeituanApi {
                     "plateNumber", "bikeCode", "bikeSn", "sn", "distId", "bikeId", "bikeUuid"]
         for key in keys {
             if let value = normalizedBikeNo(JsonScan.findField(raw, key)) { return value }
+        }
+        guard let text = raw, !text.isEmpty else { return "" }
+        // 与 Android bikeFromState 一致的两级兜底：
+        // 1) key 名里带 bike/dist/plate 的 6～14 位数字；
+        if let regex = try? NSRegularExpression(
+            pattern: "\"[a-zA-Z_]*(?:bike|dist|plate)[a-zA-Z_]*\"\\s*:\\s*\"?([0-9]{6,14})") {
+            for match in regex.matches(in: text, range: NSRange(text.startIndex..., in: text)) {
+                guard let range = Range(match.range(at: 1), in: text) else { continue }
+                if let value = normalizedBikeNo(String(text[range])) { return value }
+            }
+        }
+        // 2) 任意位置 81 开头的 10 位车号。
+        if let regex = try? NSRegularExpression(pattern: "\\b(81[0-9]{8})\\b"),
+           let match = regex.firstMatch(in: text, range: NSRange(text.startIndex..., in: text)),
+           let range = Range(match.range(at: 1), in: text) {
+            return String(text[range])
         }
         return ""
     }
@@ -820,7 +838,8 @@ public final class MeituanApi {
     /// 只接受不晚于当前时间、且 24 小时以内的值，避免把服务器时间当成开始时间；
     /// 过夜/忘记关锁的长订单也要能恢复正确的计时起点。
     private static func plausibleStart(_ millis: Int64, now: Int64) -> Bool {
-        millis > 0 && millis <= now + 60_000 && millis >= now - 24 * 3_600 * 1_000
+        // 与 Android 一致：只接受最近 6 小时内的开始时间
+        millis > 0 && millis <= now + 60_000 && millis >= now - 6 * 3_600 * 1_000
     }
 
     static func parseTimeMillis(_ value: String, now: Int64) -> Int64 {
@@ -937,8 +956,7 @@ public final class MeituanApi {
             let id = JsonScan.pickStr(segment, "distId")
             let x = JsonScan.pickNum(segment, "distX")
             let y = JsonScan.pickNum(segment, "distY")
-            guard !id.isEmpty, x != 0, y != 0,
-                  (-180.0...180.0).contains(x), (-90.0...90.0).contains(y) else { continue }
+            guard !id.isEmpty, x != 0, y != 0 else { continue }
 
             let battery = parseBatteryValue(segment)
             let flag = Int(JsonScan.findField(segment, "batteryDisplayFlag")) ?? -1
@@ -1009,9 +1027,12 @@ public final class MeituanApi {
     }
 
     private static func parseBatteryValue(_ text: String) -> Int {
+        // 与 Android parseBatteryPct 一致：取到数字后按 Java (int) 规则饱和截断，不做 0…100 钳制
         for key in ["batteryPowerPercentage", "batteryPower"] {
             guard let number = Double(JsonScan.findField(text, key)),
-                  number.isFinite, number >= 0, number <= 100 else { continue }
+                  number.isFinite else { continue }
+            if number >= Double(Int32.max) { return Int(Int32.max) }
+            if number <= Double(Int32.min) { return Int(Int32.min) }
             return Int(number)
         }
         return -1
@@ -1365,6 +1386,23 @@ public final class MeituanApi {
         return !code.isEmpty && code != "500400" && code != "250" && code != "103008"
     }
 
+    /// 从 lock/check 响应解析服务器自己算的「前往最近停车点 N 米」（唯一可信的距离来源）。
+    /// 返回 -1 表示响应里没有该按钮；返回 9999 表示按钮存在但没有具体距离。
+    public static func nearestParkingTextDistance(_ raw: String?) -> Double {
+        guard let raw else { return -1 }
+        guard let range = raw.range(of: "前往最近停车点") else { return -1 }
+        var digits = ""
+        for character in raw[range.upperBound...] {
+            if character.isNumber || character == "." {
+                digits.append(character)
+            } else {
+                break
+            }
+        }
+        guard !digits.isEmpty, let value = Double(digits) else { return 9999 }
+        return value
+    }
+
     /// command 只表示指令受理，不能代替物理关锁确认。
     public static func isLockCommandAccepted(_ raw: String?) -> Bool {
         guard let raw, hasSuccessfulTransportStatus(raw) else { return false }
@@ -1595,8 +1633,10 @@ public final class MeituanApi {
 
     private static func businessCode(_ raw: String) -> String {
         if let root = jsonObject(from: raw) {
-            return textValue(firstJSONValue(root, keys: ["code"]))
+            let rootCode = textValue(firstJSONValue(root, keys: ["code"]))
+            if !rootCode.isEmpty { return rootCode }
         }
+        // Android findCode 是全文扫描第一个 code（含嵌套字段），根级取不到时保持同样行为
         return JsonScan.findCode(raw)
     }
 

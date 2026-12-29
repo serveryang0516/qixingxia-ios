@@ -112,22 +112,16 @@ public enum GeoGeometry {
         fences.contains { $0.type == 103 && contains(point, in: $0) }
     }
 
-    /// 还车只读探测候选：原点、上次成功点，以及最近 6 个 P 点内的安全代表点。
+    /// 还车只读探测候选，顺序与 Android 一致：
+    /// 上次成功点 → P 内最近的合规代表点（最多 max 个）→ 红点原坐标兜底。
     public static func parkingProbePoints(from point: GeoPoint, fences: [Fence],
                                           lastSuccessful: GeoPoint? = nil,
                                           max: Int = 12) -> [GeoPoint] {
-        var result = [point]
         let noParks = fences.filter { $0.type == 103 && $0.points.count >= 3 }
-        func appendUnique(_ candidate: GeoPoint) {
-            guard result.count < max, !result.contains(where: { distanceMeters($0, candidate) < 2 }) else { return }
-            result.append(candidate)
-        }
-        if let lastSuccessful, !noParks.contains(where: { contains(lastSuccessful, in: $0) }) {
-            appendUnique(lastSuccessful)
-        }
         let parks = fences.filter { $0.type == 102 && $0.points.count >= 3 }.sorted {
             distanceMeters(centerOf($0), point) < distanceMeters(centerOf($1), point)
         }
+        var raw: [GeoPoint] = []
         for park in parks.prefix(6) {
             let latitudes = park.points.map(\.lat), longitudes = park.points.map(\.lng)
             guard let minLat = latitudes.min(), let maxLat = latitudes.max(),
@@ -145,8 +139,24 @@ public enum GeoGeometry {
                     if distance < bestDistance { bestDistance = distance; best = candidate }
                 }
             }
-            if let best { appendUnique(best) }
-            if result.count >= max { break }
+            if let best { raw.append(best) }
+        }
+        raw.sort { distanceMeters($0, point) < distanceMeters($1, point) }
+        var spots: [GeoPoint] = []
+        for candidate in raw {
+            guard spots.count < max else { break }
+            if spots.contains(where: { distanceMeters($0, candidate) < 2 }) { continue }
+            spots.append(candidate)
+        }
+        var result: [GeoPoint] = []
+        if let lastSuccessful, !noParks.contains(where: { contains(lastSuccessful, in: $0) }) {
+            result.append(lastSuccessful)
+        }
+        for spot in spots where !result.contains(where: { distanceMeters($0, spot) < 2 }) {
+            result.append(spot)
+        }
+        if !result.contains(where: { distanceMeters($0, point) < 2 }) {
+            result.append(point)
         }
         return result
     }

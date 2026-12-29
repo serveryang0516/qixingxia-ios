@@ -2,6 +2,7 @@ import UIKit
 import SwiftUI
 import WebKit
 import Photos
+import CoreBluetooth
 import CoreImage.CIFilterBuiltins
 
 // MARK: - 安卓风格弹窗容器
@@ -117,14 +118,18 @@ struct QXClearBackground: UIViewControllerRepresentable {
 // MARK: - 骑行侠账号
 
 struct AccountLoginSheet: View {
+    /// 与 Android AccountLoginDialog 的 passive 一致：被动打开时先提示账号已失效
+    var passive: Bool = false
     @EnvironmentObject private var account: AccountSession
     @Environment(\.dismiss) private var dismiss
     @State private var username = ""
     @State private var password = ""
-    @State private var message = "登录后使用全部功能；注册后需等待管理员开通"
+    @State private var message = "请登录账号，或注册后等待管理员开通"
     @State private var normalMessage = true
     @State private var busy = false
     @State private var registered = false
+    @State private var updateURL = ""
+    @State private var showUpdate = false
     private enum Field { case user, password }
     @FocusState private var focus: Field?
 
@@ -136,9 +141,13 @@ struct AccountLoginSheet: View {
                     Spacer()
                     Button("关闭") { dismiss() }.font(.system(size: 13)).foregroundColor(QXColor.sub)
                 }
-                accountInput("用户名（3-32 位字母、数字或下划线）", text: $username, secure: false, maxLength: 32, field: .user)
+                // 与 Android AuthActivity 副标题一致
+                Text("账号开通后使用，全部功能需要联网验证")
+                    .font(.system(size: 12)).foregroundColor(Color(red: 0x8A / 255, green: 0x8F / 255, blue: 0x99 / 255))
+                    .multilineTextAlignment(.center).frame(maxWidth: .infinity).padding(.top, 6)
+                accountInput("用户名（3-32 位英文字母）", text: $username, secure: false, maxLength: 32, field: .user)
                     .padding(.top, 16)
-                accountInput("密码（8-128 位）", text: $password, secure: true, maxLength: 128, field: .password)
+                accountInput("密码（8-12 位）", text: $password, secure: true, maxLength: 12, field: .password)
                     .padding(.top, 10)
                 Button { submit(register: false) } label: {
                     Text(busy ? "登录中…" : "登录")
@@ -170,10 +179,37 @@ struct AccountLoginSheet: View {
                             .frame(maxWidth: .infinity).padding(.top, 8)
                     }
                 }
+                // 与 Android AuthActivity 脚注一致
+                Text("注册成功后不会自动登录，请等待管理员开通。断网、账号到期或停用时无法使用。")
+                    .font(.system(size: 11)).foregroundColor(Color(red: 0x97 / 255, green: 0x9A / 255, blue: 0xA3 / 255))
+                    .multilineTextAlignment(.center).frame(maxWidth: .infinity).padding(.top, 14)
             }
             .padding(.horizontal, 22).padding(.top, 20).padding(.bottom, 16)
         }
-        .onAppear { username = account.username }
+        // 与 Android AccountLoginDialog:258-260 一致：服务端停止旧版请求时的更新弹窗
+        .overlay {
+            if showUpdate {
+                MeituanConfirmDialog(
+                    title: "需要更新骑行侠",
+                    message: "请安装 v6.60（versionCode \(account.latestVersion)）或更高版本。服务端已停止接受旧版请求，更新后才能登录。",
+                    primary: "下载并安装",
+                    secondary: nil,
+                    onPrimary: {
+                        if let url = URL(string: updateURL) { UIApplication.shared.open(url) }
+                    }, onSecondary: {})
+            }
+        }
+        .onAppear {
+            username = account.username
+            if passive {
+                message = "账号未通过在线校验，请重新登录"
+                normalMessage = false
+            } else if account.hasStoredSession {
+                // 与 Android AccountLoginDialog:70 一致：有会话时主动打开账号弹窗
+                message = "登录后使用全部功能；注册后需等待管理员开通"
+                normalMessage = true
+            }
+        }
         // 键盘右上角常驻「收起键盘」，避免提示文字被输入法挡住后只能盲点
         .toolbar {
             ToolbarItemGroup(placement: .keyboard) {
@@ -213,8 +249,14 @@ struct AccountLoginSheet: View {
 
     private func submit(register: Bool) {
         focus = nil
-        guard AccountLogic.inputError(user: username, password: password) == nil else {
-            message = "用户名须为 3-32 位字母、数字或下划线，密码须为 8-128 位"
+        // 与 Android AccountLoginDialog.submit 一致的界面层校验（服务端校验另有一套）
+        guard username.range(of: "^[A-Za-z]{3,32}$", options: .regularExpression) != nil else {
+            message = "用户名须为 3-32 位英文字母"
+            normalMessage = false
+            return
+        }
+        guard password.count >= 8, password.count <= 12 else {
+            message = "密码长度须为 8-12 位"
             normalMessage = false
             return
         }
@@ -233,9 +275,14 @@ struct AccountLoginSheet: View {
                 } else {
                     dismiss()
                 }
+            } else if result.updateRequired {
+                // 与 Android AuthActivity 一致：服务端要求更新时给出下载入口
+                updateURL = result.updateURL
+                message = "当前版本已停止服务，必须更新后使用"
+                normalMessage = false
+                showUpdate = true
             } else {
-                // 带上服务端原始错误码，方便定位是网络、设备证明还是账号状态问题
-                message = "\(AccountSession.message(for: result.error))（\(result.error)）"
+                message = AccountSession.message(for: result.error)
                 normalMessage = false
             }
         }
@@ -280,52 +327,341 @@ struct AccountInfoSheet: View {
 
 // MARK: - 美团登录
 
+/// 登录页 JS 注入：与 Android LoginDialog 的 HELPERS 完全一致。
+enum LoginScript {
+
+    static let helpers = """
+    function _set(el,val){try{el.focus();var d=Object.getOwnPropertyDescriptor(window.HTMLInputElement.prototype,'value');\
+    if(d&&d.set){d.set.call(el,val)}else{el.value=val}\
+    el.dispatchEvent(new Event('input',{bubbles:true}));\
+    el.dispatchEvent(new Event('change',{bubbles:true}));\
+    el.dispatchEvent(new Event('keyup',{bubbles:true}));\
+    el.blur();return true}catch(e){return false}}
+    function _tick(id){var el=document.getElementById(id);if(!el)return 'no_box';\
+    if(el.checked)return 'already';try{el.click();return el.checked?'ticked':'clicked_but_unchecked'}catch(e){return 'click_failed'}}
+    function _btn(txt){txt=(txt||'').replace(/\\s+/g,'');var all=document.querySelectorAll('*');var hit=null;\
+    for(var i=0;i<all.length;i++){var t=(all[i].innerText||'').replace(/\\s+/g,'');\
+    if(t===txt){if(!hit||hit.contains(all[i])){hit=all[i]}}}return hit}
+
+    """
+
+    /// 与 Android jsStr 相同的转义，避免引号或换行截断脚本。
+    static func escape(_ text: String) -> String {
+        var out = ""
+        for ch in text {
+            switch ch {
+            case "\\": out += "\\\\"
+            case "'": out += "\\'"
+            case "\"": out += "\\\""
+            case "\n": out += "\\n"
+            case "\r": out += "\\r"
+            case "\t": out += "\\t"
+            case "<": out += "\\x3c"
+            case "\u{2028}": out += "\\u2028"
+            case "\u{2029}": out += "\\u2029"
+            default: out.append(ch)
+            }
+        }
+        return out
+    }
+}
+
+/// 持有登录页 WKWebView 的引用，供面板按钮执行 DOM 脚本。
+@MainActor
+final class LoginWebController: ObservableObject {
+    weak var webView: WKWebView?
+
+    func run(_ js: String) async -> String {
+        guard let webView else { return "" }
+        return await withCheckedContinuation { continuation in
+            webView.evaluateJavaScript(js) { result, _ in
+                if let text = result as? String {
+                    continuation.resume(returning: text)
+                } else if let number = result as? NSNumber {
+                    continuation.resume(returning: number.stringValue)
+                } else {
+                    continuation.resume(returning: "")
+                }
+            }
+        }
+    }
+}
+
 struct LoginSheet: View {
     @EnvironmentObject private var model: AppModel
     @Environment(\.dismiss) private var dismiss
-    @State private var showWeb = false
+    @StateObject private var web = LoginWebController()
+    @State private var mode = 0                 // 0=验证码登录 1=密码登录
+    @State private var phone = ""
+    @State private var code = ""
+    @State private var password = ""
+    @State private var tip = "正在加载登录页…"
+    @State private var countdown = 0
+    @State private var busy = false
+    @State private var webVisible = true
+    @State private var showReset = false
+    @State private var countdownTask: Task<Void, Never>?
 
     var body: some View {
         AndroidDialog(widthRatio: 0.92, heightRatio: 0.88, dim: 0.45, cornerRadius: 22) {
-            VStack(spacing: 0) {
-                DialogHeader(title: "登录美团账户", subtitle: "登录后可查询订单、开锁与还车", titleSize: 19)
-                    .padding(.bottom, 12)
-                if showWeb || model.meituanToken.isEmpty {
-                    MeituanLoginView(onCookie: { cookie in model.applyMeituanCookie(cookie) },
-                                      onLog: { model.log($0) })
-                        .clipShape(RoundedRectangle(cornerRadius: 12))
-                    Text(model.statusText.isEmpty ? "登录成功后会自动获取并验证 Token" : model.statusText)
-                        .font(.system(size: 11)).foregroundColor(QXColor.sub)
-                        .frame(maxWidth: .infinity).padding(.top, 8)
-                } else {
-                    VStack(spacing: 10) {
-                        Text("已登录美团").font(.system(size: 17, weight: .bold)).foregroundColor(QXColor.green)
-                        Text("可以查询附近车辆、订单和账单，或展开网页切换账号。")
-                            .font(.system(size: 12)).foregroundColor(QXColor.sub).multilineTextAlignment(.center)
+            ScrollView(showsIndicators: false) {
+                VStack(spacing: 0) {
+                    DialogHeader(title: "登录美团账户", subtitle: "登录后可查询订单、开锁与还车", titleSize: 19)
+                        .padding(.bottom, 10)
+                    HStack(spacing: 0) {
+                        modeTab("验证码登录", 0)
+                        modeTab("密码登录", 1)
                     }
-                    .frame(maxWidth: .infinity, maxHeight: .infinity)
-                }
-                HStack(spacing: 18) {
-                    if !model.meituanToken.isEmpty {
-                        Button(showWeb ? "收起美团登录页" : "展开美团登录页") { showWeb.toggle() }
-                            .font(.system(size: 11)).foregroundColor(Color(red: 0x8A / 255, green: 0x6D / 255, blue: 0))
-                        Button("退出登录") {
-                            model.clearMeituanLogin()
-                            MeituanLoginView.clearMeituanCookies { dismiss() }
+                    .padding(3)
+                    .background(QXColor.row, in: RoundedRectangle(cornerRadius: 11))
+                    .padding(.bottom, 10)
+
+                    inputField(placeholder: "请输入美团账号手机号", text: $phone, keyboard: .numberPad)
+                        .padding(.bottom, 8)
+                    if mode == 0 {
+                        HStack(spacing: 8) {
+                            inputField(placeholder: "短信验证码", text: $code, keyboard: .numberPad)
+                            Button {
+                                Task { await sendCode() }
+                            } label: {
+                                Text(countdown > 0 ? "\(countdown)s" : "发送验证码")
+                                    .font(.system(size: 12, weight: .bold)).foregroundColor(QXColor.text)
+                                    .frame(width: 104, height: 46)
+                                    .background(QXColor.yellow, in: RoundedRectangle(cornerRadius: 23))
+                                    .opacity(busy || countdown > 0 ? 0.5 : 1)
+                            }
+                            .disabled(busy || countdown > 0)
                         }
-                        .font(.system(size: 13)).foregroundColor(QXColor.sub)
+                    } else {
+                        inputField(placeholder: "登录密码", text: $password, keyboard: .default, secure: true)
                     }
+
+                    Button {
+                        Task { await submit() }
+                    } label: {
+                        Text("登录").font(.system(size: 16, weight: .bold)).foregroundColor(QXColor.text)
+                            .frame(maxWidth: .infinity).frame(height: 50)
+                            .background(QXColor.yellow, in: RoundedRectangle(cornerRadius: 25))
+                    }
+                    .disabled(busy)
+                    .padding(.top, 10)
+
+                    HStack(spacing: 16) {
+                        Button(webVisible ? "收起美团登录页" : "显示美团登录页（风控时手动操作）") {
+                            webVisible.toggle()
+                            // 与 Android LoginDialog:678 一致：展开网页后提示手动完成验证
+                            if webVisible { tip = "请在网页里手动完成验证" }
+                        }
+                        .font(.system(size: 11))
+                        .foregroundColor(Color(red: 0x8A / 255, green: 0x6D / 255, blue: 0))
+                        Button("忘记密码？") { showReset = true }
+                            .font(.system(size: 12))
+                            .foregroundColor(Color(red: 0x8A / 255, green: 0x6D / 255, blue: 0))
+                        if !model.meituanToken.isEmpty {
+                            Button("退出登录") {
+                                model.clearMeituanLogin()
+                                model.statusText = "已退出登录，Token 已清除"
+                                MeituanLoginView.clearMeituanCookies { dismiss() }
+                            }
+                            .font(.system(size: 13)).foregroundColor(QXColor.sub)
+                        }
+                    }
+                    .padding(.top, 8)
+
+                    if webVisible {
+                        MeituanLoginView(controller: web,
+                                         onCookie: { cookie in model.applyMeituanCookie(cookie) },
+                                         onLog: { model.log($0) })
+                            .frame(height: 340)
+                            .clipShape(RoundedRectangle(cornerRadius: 12))
+                            .padding(.top, 8)
+                    }
+                    Text(tip).font(.system(size: 11)).foregroundColor(QXColor.sub)
+                        .multilineTextAlignment(.center)
+                        .frame(maxWidth: .infinity).padding(.top, 8)
                 }
-                .frame(maxWidth: .infinity).padding(.top, 10)
+                .padding(.horizontal, 18).padding(.vertical, 14)
             }
-            .padding(.horizontal, 20).padding(.vertical, 16)
         }
-        .onAppear { showWeb = model.meituanToken.isEmpty }
-        .onChange(of: model.meituanToken) { value in if !value.isEmpty { dismiss() } }
+        .overlay {
+            if showReset {
+                MeituanConfirmDialog(
+                    title: "重置登录密码",
+                    message: "将用手机号验证后重置密码。\n\n点「去重置」会打开美团重置页，在页面里操作完成后返回这里继续登录。",
+                    primary: "去重置", secondary: "取消",
+                    onPrimary: {
+                        showReset = false
+                        openResetPage()
+                    }, onSecondary: { showReset = false })
+            }
+        }
+        .onChange(of: model.meituanToken) { value in
+            if !value.isEmpty {
+                // 与 Android LoginDialog:785 一致：候选 Token 通过校验后收尾
+                tip = "Token 已验证，正在完成登录…"
+                dismiss()
+            }
+        }
+        .onDisappear { countdownTask?.cancel() }
+    }
+
+    private func modeTab(_ title: String, _ value: Int) -> some View {
+        Button {
+            mode = value
+        } label: {
+            Text(title).font(.system(size: 14, weight: value == mode ? .bold : .regular))
+                .foregroundColor(value == mode ? QXColor.text : QXColor.sub)
+                .frame(maxWidth: .infinity).frame(height: 42)
+                .background(value == mode ? Color.white : Color.clear,
+                            in: RoundedRectangle(cornerRadius: 9))
+        }
+        .buttonStyle(.plain)
+    }
+
+    private func inputField(placeholder: String, text: Binding<String>,
+                            keyboard: UIKeyboardType, secure: Bool = false) -> some View {
+        Group {
+            if secure {
+                SecureField(placeholder, text: text)
+            } else {
+                TextField(placeholder, text: text)
+                    .keyboardType(keyboard)
+            }
+        }
+        .font(.system(size: 15))
+        .padding(.horizontal, 14).padding(.vertical, 10)
+        .frame(height: 46)
+        .background(Color.white, in: RoundedRectangle(cornerRadius: 12))
+        .overlay(RoundedRectangle(cornerRadius: 12)
+            .stroke(Color(red: 0xE1 / 255, green: 0xE3 / 255, blue: 0xE8 / 255), lineWidth: 1))
+    }
+
+    /// 与 Android 一致：等待手机号输入框出现，1 秒一次，最多 30 次。
+    private func waitForPhoneInput() async -> Bool {
+        var attempt = 0
+        while true {
+            let probe = await web.run("document.getElementById('phoneNumInput')?'R':'N'")
+            if probe.contains("R") { return true }
+            attempt += 1
+            if attempt > 30 {
+                tip = "页面加载超时，请关闭重开"
+                model.log("等待 DOM 超时(30s)")
+                return false
+            }
+            if attempt % 5 == 0 { model.log("等待页面元素… \(attempt)s") }
+            tip = "等待页面就绪… \(attempt)s"
+            try? await Task.sleep(nanoseconds: 1_000_000_000)
+        }
+    }
+
+    private func sendCode() async {
+        let number = phone.trimmingCharacters(in: .whitespaces)
+        guard number.count >= 11 else { tip = "手机号不完整"; return }
+        guard !busy else { return }
+        busy = true
+        defer { busy = false }
+        if !webVisible { webVisible = true }
+        tip = "等待页面就绪…"
+        guard await waitForPhoneInput() else { return }
+        tip = "发送中…"
+        let script = LoginScript.helpers + """
+        var p=document.getElementById('phoneNumInput');
+        var r=_set(p,'\(LoginScript.escape(number))');
+        var t=_tick('inputChecked');
+        var b=_btn('获取验证码');
+        if(b){b.click()}
+        'phone='+r+',tick='+t+',btn='+(b?'Y':'N')
+        """
+        let result = await web.run(script)
+        model.log("发送验证码 → \(String(result.prefix(80)))")
+        if result.contains("phone=true") {
+            tip = "验证码已发送，请查收短信"
+            startCountdown()
+        } else {
+            tip = "发送失败，可点“显示美团登录页”手动操作"
+        }
+    }
+
+    private func submit() async {
+        guard !busy else { return }
+        let number = phone.trimmingCharacters(in: .whitespaces)
+        guard number.count >= 11 else { tip = "手机号不完整"; return }
+        if mode == 0 {
+            guard code.count >= 4 else { tip = "验证码不完整"; return }
+        } else {
+            guard password.count >= 4 else { tip = "密码太短"; return }
+        }
+        busy = true
+        defer { busy = false }
+        if !webVisible { webVisible = true }
+        tip = "登录中…若出现本人验证，请在下方网页手动完成"
+
+        var script = LoginScript.helpers
+        if mode == 0 {
+            script += """
+            var p=document.getElementById('phoneNumInput');var c=document.getElementById('codeInput');
+            _set(p,'\(LoginScript.escape(number))');
+            _set(c,'\(LoginScript.escape(code))');
+            _tick('inputChecked');
+            var b=document.getElementById('accountLogin')||_btn('登录');
+            var hit=false;if(b){b.click();hit=true}
+            'btn='+(hit?'SUBMIT':'N')
+            """
+        } else {
+            script += """
+            var u=document.getElementById('accountInput');var pw=document.getElementById('accountPwInput');
+            _set(u,'\(LoginScript.escape(number))');
+            _set(pw,'\(LoginScript.escape(password))');
+            _tick('pwInputChecked');
+            var b=document.getElementById('accountLogin')||_btn('登录');
+            var hit=false;if(b){b.click();hit=true}
+            'btn='+(hit?'SUBMIT':'N')
+            """
+        }
+        let result = await web.run(script)
+        model.log("提交登录 → \(String(result.prefix(50)))")
+        // 与 Android 一致：命中风控关键词时展开网页，等待人工完成本人验证
+        let risk = ["环境异常", "确认这是不是您本人", "本人验证"].contains { result.contains($0) }
+        if risk {
+            webVisible = true
+            tip = "美团要求本人验证，请在下方网页手动完成；验证成功后会自动获取 Token"
+            model.log("美团登录需要本人验证，已展开网页，请手动完成")
+            return
+        }
+        tip = "登录成功后会自动获取 Token"
+    }
+
+    private func startCountdown() {
+        countdownTask?.cancel()
+        countdown = 60
+        countdownTask = Task {
+            while countdown > 0 {
+                try? await Task.sleep(nanoseconds: 1_000_000_000)
+                if Task.isCancelled { return }
+                countdown -= 1
+            }
+        }
+    }
+
+    private func openResetPage() {
+        guard let url = URL(string: "https://passport.meituan.com/useraccount/retrievepassword?from=1&risk_partner=0") else { return }
+        // 与 Android LoginDialog:498/501 一致：按打开结果回写提示
+        UIApplication.shared.open(url, options: [:]) { ok in
+            DispatchQueue.main.async {
+                if ok {
+                    tip = "已用浏览器打开重置页"
+                    model.log("忘记密码：已跳转系统浏览器")
+                } else {
+                    tip = "打开浏览器失败: 无法打开该链接"
+                    model.log("忘记密码跳转失败")
+                }
+            }
+        }
     }
 }
 
 struct MeituanLoginView: UIViewRepresentable {
+    var controller: LoginWebController?
     var onCookie: (String) -> Void
     var onLog: (String) -> Void = { _ in }
 
@@ -342,6 +678,8 @@ struct MeituanLoginView: UIViewRepresentable {
         let webView = WKWebView(frame: .zero, configuration: config)
         webView.customUserAgent = MeituanLoginView.loginUserAgent
         webView.navigationDelegate = context.coordinator
+        // 交给面板执行业务脚本（发送验证码 / 提交登录）
+        controller?.webView = webView
         if let url = URL(string: "https://i.meituan.com/mttouch/page/login") {
             webView.load(URLRequest(url: url))
         }
@@ -445,7 +783,7 @@ struct BleSheet: View {
         AndroidDialog(widthRatio: 0.94, placement: .bottom, dim: 0.25) {
             VStack(spacing: 0) {
                 DialogHeader(title: "蓝牙", subtitle: "车锁编码 · 信号 · 电量（点击填入卡片）", titleSize: 17)
-                Text(model.lock.bluetoothReady ? (model.lock.devices.isEmpty ? "正在扫描附近车锁…" : "扫描中 · 已发现 \(model.lock.devices.count) 台车锁") : "蓝牙未开启，请先打开蓝牙")
+                Text(scanStatusText)
                     .font(.system(size: 12)).foregroundColor(QXColor.sub)
                     .frame(maxWidth: .infinity, alignment: .leading)
                     .padding(.top, 6).padding(.bottom, 8)
@@ -481,12 +819,25 @@ struct BleSheet: View {
         }
         .onAppear { model.lock.refreshBatteries(); model.lock.startScan() }
         .task {
+            // 与 Android BleDialog.startBatteryWorker 一致：1.5 秒一轮，串行查一台详情电量
             while !Task.isCancelled {
                 await model.refreshBleDetails()
-                try? await Task.sleep(nanoseconds: 10_000_000_000)
+                try? await Task.sleep(nanoseconds: 1_500_000_000)
             }
         }
         .onDisappear { model.lock.stopScan() }
+    }
+
+    /// 与 Android BleDialog:311 一致：权限未授予时提示关闭并重开面板
+    private var scanStatusText: String {
+        switch CBManager.authorization {
+        case .denied, .restricted:
+            return "请授予蓝牙/定位权限后，关闭并重开本面板"
+        default:
+            return model.lock.bluetoothReady
+                ? (model.lock.devices.isEmpty ? "正在扫描附近车锁…" : "扫描中 · 已发现 \(model.lock.devices.count) 台车锁")
+                : "蓝牙未开启，请先打开蓝牙"
+        }
     }
 
     private func bleRow(_ device: BikeLock.LockDevice) -> some View {
@@ -500,7 +851,10 @@ struct BleSheet: View {
                         .padding(.horizontal, 5).padding(.vertical, 1)
                         .background(device.brand == "哈啰" ? Color(red: 0xE6 / 255, green: 0xF3 / 255, blue: 1) : Color(red: 1, green: 0xF3 / 255, blue: 0xD6 / 255), in: RoundedRectangle(cornerRadius: 4))
                 }
-                Text(device.id.uuidString).font(.system(size: 10.5)).foregroundColor(QXColor.sub).lineLimit(1)
+                // 与 Android 一致：副标题显示车锁 MAC；系统读不到真实 MAC 时用 ble_map 映射值
+                Text(model.bleMap.macOfBike(device.bikeNo).isEmpty
+                     ? device.id.uuidString : model.bleMap.macOfBike(device.bikeNo))
+                    .font(.system(size: 10.5)).foregroundColor(QXColor.sub).lineLimit(1)
             }
             Spacer(minLength: 4)
             LockBatteryView(level: device.battery).frame(width: 46, height: 22).padding(.trailing, 8)
@@ -651,9 +1005,8 @@ struct BikeListSheet: View {
         }
     }
     private var filteredBikes: [BikePin] {
-        query.isEmpty ? sortedBikes : sortedBikes.filter {
-            $0.bikeNo.hasSuffix(query) || $0.distId.hasSuffix(query)
-        }
+        // 与 Android BikeListAdapter.setFilter 一致：只按车号后缀过滤。
+        query.isEmpty ? sortedBikes : sortedBikes.filter { $0.bikeNo.hasSuffix(query) }
     }
 
     var body: some View {
@@ -700,7 +1053,7 @@ struct BikeListSheet: View {
                 QrCodeSheet(initialCode: qrBikeNo, onClose: { showQR = false })
             }
         }
-        .task { await model.refreshBikeListDetails() }
+        .task { model.resetRangeRequests() }
     }
 
     private var historyRow: some View {
@@ -762,7 +1115,13 @@ struct BikeListSheet: View {
                     .padding(.trailing, 4)
             }
             Button {
-                qrBikeNo = bike.bikeNo.isEmpty ? bike.distId : bike.bikeNo
+                let number = bike.bikeNo.isEmpty ? bike.distId : bike.bikeNo
+                // 与 Android 一致：非 10 位编号不打开二维码弹窗
+                guard number.count == 10, number.isASCIIDigits else {
+                    model.statusText = "该车辆编号无效，无法生成二维码"
+                    return
+                }
+                qrBikeNo = number
                 showQR = true
             } label: {
                 QrGlyph().frame(width: 17, height: 17)
@@ -770,7 +1129,16 @@ struct BikeListSheet: View {
                     .background(Color(red: 0xE9 / 255, green: 0xEB / 255, blue: 0xEF / 255),
                                 in: RoundedRectangle(cornerRadius: 14))
             }
-            Button { model.selectBike(bike); Task { await model.ring(bike: bike) } } label: {
+            Button {
+                model.selectBike(bike)
+                // 与 Android 一致：未登录不发送响铃指令
+                guard !model.meituanToken.isEmpty else {
+                    model.statusText = "未登录，无法响铃"
+                    model.log("响铃失败：未获取 Token")
+                    return
+                }
+                Task { await model.ring(bike: bike) }
+            } label: {
                 Text("响铃").font(.system(size: 12, weight: .bold)).foregroundColor(QXColor.text)
                     .frame(width: 52, height: 28).background(QXColor.yellow, in: RoundedRectangle(cornerRadius: 14))
             }
@@ -800,9 +1168,7 @@ struct BikeListSheet: View {
                 locating = false
                 if result != nil { dismiss() }
             }
-        } else if let target = sortedBikes.first(where: {
-            $0.bikeNo.hasSuffix(value) || $0.distId.hasSuffix(value)
-        }) {
+        } else if let target = sortedBikes.first(where: { $0.bikeNo.hasSuffix(value) }) {
             model.addSearchHistory(value)
             model.selectBike(target, moveMap: true); dismiss()
         } else {
@@ -839,7 +1205,7 @@ struct BillsSheet: View {
                     }
                 }
                 .frame(height: min(360, max(150, UIScreen.main.bounds.height - 190))).padding(.top, 10)
-                Button { Task { await model.loadBills() } } label: {
+                Button { Task { await model.loadBills(showBusy: false, pageSize: 50, force: true, manual: true) } } label: {
                     Text(model.billsRefreshing ? "刷新中…" : "刷新账单")
                         .font(.system(size: 14, weight: .bold)).foregroundColor(QXColor.text)
                         .frame(maxWidth: .infinity).frame(height: 42)
@@ -850,11 +1216,12 @@ struct BillsSheet: View {
             .padding(.horizontal, 18).padding(.top, 16).padding(.bottom, 14)
         }
         .task {
-            await model.loadBills()
+            // 与 Android BillsDialog 一致：打开时按 50 条同步一次，之后每 5 秒自动同步
+            await model.loadBills(showBusy: false, pageSize: 50, force: true)
             while !Task.isCancelled {
                 try? await Task.sleep(nanoseconds: 5_000_000_000)
                 guard !Task.isCancelled else { break }
-                await model.loadBills(showBusy: false)
+                await model.loadBills(showBusy: false, pageSize: 50, force: true)
             }
         }
     }
@@ -863,7 +1230,7 @@ struct BillsSheet: View {
         let owed = !bill.paid && bill.due > 0.005
         return HStack(spacing: 0) {
             VStack(alignment: .leading, spacing: 3) {
-                Text("\(displayTime(bill.startTime, milliseconds: bill.startMs))  ·  \(durationText(bill))")
+                Text("\(displayTime(bill.endMs > 0 ? bill.endMs : bill.startMs, milliseconds: bill.endMs > 0 ? bill.endMs : bill.startMs))  ·  \(durationText(bill))")
                     .font(.system(size: 14, weight: .bold)).foregroundColor(QXColor.text).lineLimit(1).minimumScaleFactor(0.8)
                 Text((bill.bikeNo.isEmpty ? "车号未知" : bill.bikeNo) + (bill.desc.isEmpty ? "" : "  ·  \(bill.desc)"))
                     .font(.system(size: 11)).foregroundColor(Color(red: 0x8A / 255, green: 0x8F / 255, blue: 0x99 / 255)).lineLimit(1)
@@ -881,9 +1248,6 @@ struct BillsSheet: View {
                     Text("去支付").font(.system(size: 13, weight: .bold)).foregroundColor(QXColor.text)
                         .frame(width: 58, height: 30).background(QXColor.yellow, in: RoundedRectangle(cornerRadius: 14))
                 }.padding(.leading, 8)
-            } else if !bill.paid {
-                Text("金额待确认").font(.system(size: 11)).foregroundColor(QXColor.orange)
-                    .frame(width: 64, height: 26).background(Color(red: 1, green: 0xF3 / 255, blue: 0xDB / 255), in: RoundedRectangle(cornerRadius: 13)).padding(.leading, 8)
             } else {
                 Text("已支付").font(.system(size: 11)).foregroundColor(QXColor.green)
                     .frame(width: 56, height: 26).background(Color(red: 0xEA / 255, green: 0xF9 / 255, blue: 0xF0 / 255), in: RoundedRectangle(cornerRadius: 13)).padding(.leading, 8)
@@ -894,20 +1258,21 @@ struct BillsSheet: View {
     }
 
     private func durationText(_ bill: Bill) -> String {
-        let value = bill.durationSeconds
-        let seconds: Int
-        if !value.isFinite || value <= 0 {
-            seconds = 0
-        } else if value >= Double(Int.max) {
-            seconds = Int.max
+        // 与 Android Bills.Item.durationText 一致：用结束/开始时间算，未知显示「时长未知」
+        let sec: Int
+        if bill.endMs > bill.startMs {
+            let value = (bill.endMs - bill.startMs) / 1000
+            if !value.isFinite || value >= Double(Int.max) { return "时长未知" }
+            sec = Int(value)
         } else {
-            seconds = Int(value)
+            sec = 0
         }
-        return seconds >= 3600 ? "\(seconds / 3600)小时\((seconds / 60) % 60)分" : "\(seconds / 60)分\(seconds % 60)秒"
+        if sec <= 0 { return "时长未知" }
+        if sec < 60 { return "\(sec) 秒" }
+        return "\(sec / 60) 分 \(sec % 60) 秒"
     }
 
     private func displayTime(_ value: String, milliseconds: Double) -> String {
-        if !value.isEmpty, Double(value) == nil { return value }
         guard milliseconds > 0 else { return value.isEmpty ? "时间未知" : value }
         let formatter = DateFormatter(); formatter.dateFormat = "MM-dd HH:mm"
         return formatter.string(from: Date(timeIntervalSince1970: milliseconds / 1000))
@@ -925,18 +1290,21 @@ struct SettingsSheet: View {
 
     var body: some View {
         AndroidDialog(widthRatio: 0.86) {
-            VStack(spacing: 0) {
-                DialogHeader(title: "设置")
-                settingsRow("生成二维码", "10 位数字，生成美团样式二维码") { open(.qr) }
-                lockRow
-                settingsRow("运行日志", "查看 / 复制运行时日志") { open(.log) }
-                settingsRow("更新蓝牙车辆数据", "从云端下发并合并蓝牙车辆记录，立即生效") {
-                    dismiss(); Task { await model.refreshBleVehicles() }
+            // 与 Android SettingsDialog 一致：内容包在 ScrollView 里，横屏也不会被窗口裁掉
+            ScrollView(showsIndicators: false) {
+                VStack(spacing: 0) {
+                    DialogHeader(title: "设置")
+                    settingsRow("生成二维码", "10 位数字，生成美团样式二维码") { open(.qr) }
+                    lockRow
+                    settingsRow("运行日志", "查看 / 复制运行时日志") { open(.log) }
+                    settingsRow("更新蓝牙车辆数据", "从云端下发并合并蓝牙车辆记录，立即生效") {
+                        dismiss(); Task { await model.refreshBleVehicles() }
+                    }
+                    bleUploadRow
+                    settingsRow("关于", "骑行侠 6.60 · 功能与说明") { open(.about) }
                 }
-                bleUploadRow
-                settingsRow("关于", "骑行侠 6.60 · 功能与说明") { open(.about) }
+                .padding(.horizontal, 18).padding(.top, 16).padding(.bottom, 14)
             }
-            .padding(.horizontal, 18).padding(.top, 16).padding(.bottom, 14)
         }
     }
 
@@ -967,8 +1335,20 @@ struct SettingsSheet: View {
                     .font(.system(size: 11)).foregroundColor(Color(red: 0x8A / 255, green: 0x8F / 255, blue: 0x99 / 255))
             }
             Spacer(minLength: 4)
-            pill("解锁", active: !model.dropLocked, color: QXColor.red, width: 52) { model.setDropLocked(false) }
-            pill("锁定", active: model.dropLocked, color: Color(red: 0x2F / 255, green: 0x6B / 255, blue: 1), width: 52) { model.setDropLocked(true) }
+            pill("解锁", active: !model.dropLocked, color: QXColor.red, width: 52) {
+                if !model.dropLocked {
+                    model.statusText = "红点已是解锁状态"
+                } else {
+                    model.setDropLocked(false)
+                }
+            }
+            pill("锁定", active: model.dropLocked, color: Color(red: 0x2F / 255, green: 0x6B / 255, blue: 1), width: 52) {
+                if model.dropLocked {
+                    model.statusText = "红点已锁定"
+                } else {
+                    model.setDropLocked(true)
+                }
+            }
                 .padding(.leading, 6)
         }
         .padding(.horizontal, 14).padding(.vertical, 12)
@@ -981,7 +1361,8 @@ struct SettingsSheet: View {
                 .lineLimit(1).minimumScaleFactor(0.85)
             Spacer(minLength: 3)
             pill("立即上传", active: true, color: Color(red: 0x2E / 255, green: 0x6B / 255, blue: 0xE6 / 255), width: 64) {
-                Task { await model.uploadBleSeen() }
+                // 与 Android uploadBleSeenNow 一致：手动上传，不受「今天是否已上传」限制
+                Task { await model.uploadBleSeen(manual: true) }
             }
             pill("开", active: model.bleUploadEnabled, color: QXColor.green, width: 52) { model.bleUploadEnabled = true }.padding(.leading, 6)
             pill("关", active: !model.bleUploadEnabled, color: Color(red: 0x8A / 255, green: 0x8F / 255, blue: 0x99 / 255), width: 52) { model.bleUploadEnabled = false }.padding(.leading, 6)
@@ -1005,24 +1386,37 @@ struct SettingsSheet: View {
 
 struct LogSheet: View {
     @EnvironmentObject private var model: AppModel
-    @State private var copied = false
 
     var body: some View {
         AndroidDialog(widthRatio: 0.9) {
             VStack(spacing: 0) {
                 DialogHeader(title: "运行日志", titleSize: 17)
-                ScrollView {
-                    Text(model.logs.isEmpty
-                         ? "暂无日志。启动、定位、附近车辆采样、开锁与还车等操作会自动记录。"
-                         : model.logs.joined(separator: "\n"))
-                        .font(.system(size: 10, design: .monospaced)).foregroundColor(Color(red: 0x5B / 255, green: 0x5F / 255, blue: 0x69 / 255))
-                        .textSelection(.enabled).frame(maxWidth: .infinity, alignment: .leading).padding(10)
+                ScrollViewReader { proxy in
+                    ScrollView {
+                        Text(model.logs.isEmpty ? "暂无日志" : model.logs.joined(separator: "\n"))
+                            .font(.system(size: 10, design: .monospaced)).foregroundColor(Color(red: 0x5B / 255, green: 0x5F / 255, blue: 0x69 / 255))
+                            .textSelection(.enabled).frame(maxWidth: .infinity, alignment: .leading).padding(10)
+                            .id("log-end")
+                    }
+                    // 与 Android 一致：新日志追加在末尾，并自动滚到底部
+                    .onChange(of: model.logs.count) { _ in
+                        proxy.scrollTo("log-end", anchor: .bottom)
+                    }
+                    .onAppear { proxy.scrollTo("log-end", anchor: .bottom) }
                 }
                 .frame(height: 320).background(QXColor.row, in: RoundedRectangle(cornerRadius: 12)).padding(.top, 10)
                 Button {
-                    UIPasteboard.general.string = model.logs.joined(separator: "\n"); copied = true
+                    // UIPasteboard 不抛错：没有日志可复制时按 Android 的复制失败分支提示
+                    let text = model.logs.joined(separator: "\n")
+                    guard !text.isEmpty else {
+                        model.statusText = "复制失败"
+                        return
+                    }
+                    UIPasteboard.general.string = text
+                    // 与 Android 一致：按钮文案不变，结果用 toast 提示
+                    model.statusText = UIPasteboard.general.string == nil ? "剪贴板不可用" : "日志已复制"
                 } label: {
-                    Text(copied ? "日志已复制" : "复制全部日志")
+                    Text("复制全部日志")
                         .font(.system(size: 15, weight: .bold)).foregroundColor(QXColor.text)
                         .frame(maxWidth: .infinity).frame(height: 46)
                         .background(QXColor.yellow, in: RoundedRectangle(cornerRadius: 24))
@@ -1038,7 +1432,7 @@ struct LogSheet: View {
 struct AboutSheet: View {
     @Environment(\.dismiss) private var dismiss
     @EnvironmentObject private var account: AccountSession
-    @State private var updateInfo = ""
+    @EnvironmentObject private var model: AppModel
     @State private var saveMessage = ""
 
     var body: some View {
@@ -1082,23 +1476,21 @@ struct AboutSheet: View {
                 .font(.system(size: 13)).foregroundColor(Color(red: 0x5B / 255, green: 0x5F / 255, blue: 0x69 / 255)).padding(.top, 8)
             VStack(spacing: 0) {
                 metaRow("应用包名", DeviceInfo.bundleId, false)
-                metaRow("版本", "6.60（versionCode 271）", true)
+                // 与 Android installedVersion 一致：读真实安装包版本，不写死
+                metaRow("版本", Self.installedVersion(), true)
                 metaRow("架构", "arm64", true)
                 metaRow("系统", "iOS 15.0+", true)
                 metaRow("版本类型", "稳定版", true)
                 metaRow("制作者", "Mr.zhang", true)
             }.padding(.top, 16)
             Button {
-                Task {
-                    if let info = await account.checkLatestVersion() {
-                        updateInfo = "最新版本 \(info.latestVersion) \(info.versionName)\n\(info.notes)"
-                    } else { updateInfo = "检查更新失败，请检查网络后重试" }
-                }
+                // 与 Android checkUpdatesManually 一致：关闭关于页，回到主界面提示检查结果
+                dismiss()
+                Task { await model.checkForUpdate(manual: true) }
             } label: {
                 Text("检查更新").font(.system(size: 15, weight: .bold)).foregroundColor(QXColor.text)
                     .frame(maxWidth: .infinity).frame(height: 44).background(QXColor.yellow, in: RoundedRectangle(cornerRadius: 22))
             }.padding(.top, 14)
-            if !updateInfo.isEmpty { Text(updateInfo).font(.system(size: 12)).foregroundColor(QXColor.sub).padding(.top, 8) }
 
             section("扫码用车")
             bullet("扫美团电单车二维码自动识别车牌号")
@@ -1127,9 +1519,13 @@ struct AboutSheet: View {
                 Image(uiImage: image).resizable().scaledToFit().frame(width: 220).padding(6)
                     .background(Color(red: 1, green: 0xFD / 255, blue: 0xF6 / 255), in: RoundedRectangle(cornerRadius: 16))
                     .frame(maxWidth: .infinity).padding(.top, 12)
-                    .onLongPressGesture { PhotoSaver.save(image) { saveMessage = $0 } }
+                    .onLongPressGesture { PhotoSaver.save(image, savedText: "赞赏码已保存到相册", deniedText: "请先允许存储权限，再长按保存") { saveMessage = $0 } }
                 Text("长按赞赏码保存到相册").font(.system(size: 11)).foregroundColor(QXColor.sub)
                     .frame(maxWidth: .infinity).padding(.top, 8)
+            } else {
+                // 与 Android AboutDialog 一致：赞赏码资源缺失时提示
+                Text("赞赏码读取失败").font(.system(size: 11)).foregroundColor(QXColor.red)
+                    .frame(maxWidth: .infinity).padding(.top, 12)
             }
             if !saveMessage.isEmpty { Text(saveMessage).font(.system(size: 11)).foregroundColor(QXColor.sub).padding(.top, 6) }
             Text("骑行侠 · 美团电单车工具").font(.system(size: 11)).foregroundColor(QXColor.sub)
@@ -1137,6 +1533,14 @@ struct AboutSheet: View {
         }
         .padding(.horizontal, 20).padding(.top, 18).padding(.bottom, 22)
         .background(Color.white, in: RoundedRectangle(cornerRadius: 24))
+    }
+
+    /// 与 Android installedVersion 一致：读真实安装包版本，避免写死版本号
+    private static func installedVersion() -> String {
+        let info = Bundle.main.infoDictionary
+        let name = info?["CFBundleShortVersionString"] as? String ?? "6.60"
+        let build = info?["CFBundleVersion"] as? String ?? ""
+        return build.isEmpty ? name : "\(name)（versionCode \(build)）"
     }
 
     private func metaRow(_ name: String, _ value: String, _ divider: Bool) -> some View {
@@ -1248,7 +1652,9 @@ struct QrCodeSheet: View {
         .onAppear {
             if direct {
                 generatedNo = bikeNo
-                rendered = makeExportImage(bikeNo)
+                // Android 直连模式同样走生成按钮的失败分支
+                if let image = makeExportImage(bikeNo) { rendered = image }
+                else { saveMessage = "生成失败：图像编码失败" }
             }
         }
     }
@@ -1258,8 +1664,14 @@ struct QrCodeSheet: View {
             saveMessage = "请输入 10 位数字编号"; return
         }
         generatedNo = bikeNo; saveMessage = ""
+        // 与 Android QrGenDialog 一致：渲染异常时用「生成失败：」前缀提示
+        guard let image = makeExportImage(bikeNo) else {
+            rendered = nil
+            saveMessage = "生成失败：图像编码失败"
+            return
+        }
         // 二维码只在生成时渲染一次，避免每次界面刷新都在主线程重算。
-        rendered = makeExportImage(bikeNo)
+        rendered = image
     }
 
     private func qrImage(_ code: String) -> UIImage? {
@@ -1289,16 +1701,21 @@ struct QrCodeSheet: View {
 }
 
 enum PhotoSaver {
-    static func save(_ image: UIImage, completion: @escaping (String) -> Void) {
+    static func save(_ image: UIImage, savedText: String = "已保存到相册",
+                     deniedText: String = "请先在系统设置中允许添加照片",
+                     completion: @escaping (String) -> Void) {
         let status = PHPhotoLibrary.authorizationStatus(for: .addOnly)
         if status == .notDetermined {
-            PHPhotoLibrary.requestAuthorization(for: .addOnly) { _ in save(image, completion: completion) }; return
+            PHPhotoLibrary.requestAuthorization(for: .addOnly) { _ in
+                save(image, savedText: savedText, deniedText: deniedText, completion: completion)
+            }
+            return
         }
         guard status == .authorized || status == .limited else {
-            DispatchQueue.main.async { completion("请先在系统设置中允许添加照片") }; return
+            DispatchQueue.main.async { completion(deniedText) }; return
         }
         PHPhotoLibrary.shared().performChanges({ PHAssetChangeRequest.creationRequestForAsset(from: image) }) { success, _ in
-            DispatchQueue.main.async { completion(success ? "已保存到系统相册" : "保存失败，请检查相册权限后重试") }
+            DispatchQueue.main.async { completion(success ? savedText : "保存失败：无法写入相册") }
         }
     }
 }
@@ -1312,7 +1729,7 @@ struct ScanSheet: View {
     @State private var showAlbum = false
     @State private var albumBusy = false
     @State private var lineProgress: CGFloat = 0
-    @State private var tipSub = "也可以点「相册」，识别相册里的二维码截图"
+    @State private var tipSub = "也可以点「相册」识别已有二维码图片"
     @State private var pendingBikeNo = ""
     @State private var resultCollapsed = false
 
@@ -1350,7 +1767,7 @@ struct ScanSheet: View {
                     HStack(spacing: 20) {
                         scanTool(scanner.torchOn ? "关闭手电" : "手电筒",
                                  icon: { ScanTorchIcon(on: scanner.torchOn) }) { scanner.toggleTorch() }
-                        scanTool("相册", icon: { ScanAlbumIcon() }) { scanner.pauseAnalysis(); showAlbum = true }
+                        scanTool("相册", icon: { ScanAlbumIcon() }) { openAlbum() }
                     }.padding(.bottom, 48)
                 }
 
@@ -1402,7 +1819,11 @@ struct ScanSheet: View {
                 showAlbum = false
                 guard let image else {
                     // 取消选图后恢复实时识别，避免相机停在暂停状态。
-                    if pendingBikeNo.isEmpty { scanner.resumeAnalysis() }
+                    if pendingBikeNo.isEmpty {
+                        scanner.resumeAnalysis()
+                        scanner.setHint("将二维码放入框内，即可自动识别")
+                        tipSub = "也可以点「相册」识别已有二维码图片"
+                    }
                     return
                 }
                 albumBusy = true
@@ -1410,6 +1831,11 @@ struct ScanSheet: View {
                     let payload = await scanner.recognize(image); albumBusy = false
                     if let payload {
                         handlePayload(payload)
+                    } else if image.cgImage == nil {
+                        // 与 Android ScanActivity 一致：图片本身读不出来时单独提示
+                        scanner.setHint("图片读取失败")
+                        tipSub = "换一张图片或重新截取二维码"
+                        if pendingBikeNo.isEmpty { scanner.resumeAnalysis() }
                     } else {
                         scanner.setHint("没识别到二维码")
                         tipSub = "把二维码截大一点、不要模糊，再试一次"
@@ -1418,6 +1844,22 @@ struct ScanSheet: View {
                 }
             }
         }
+    }
+
+    /// 与 Android ScanActivity 一致：相册为空时给出明确提示，而不是弹一个空面板
+    private func openAlbum() {
+        let status = PHPhotoLibrary.authorizationStatus(for: .readWrite)
+        if status == .authorized || status == .limited,
+           PHAsset.fetchAssets(with: .image, options: nil).count == 0 {
+            scanner.setHint("相册里没有图片")
+            tipSub = "请在系统相册保存二维码截图后重试"
+            return
+        }
+        scanner.pauseAnalysis()
+        // 与 Android ScanActivity:1210/1211 一致：相册入口的引导文案
+        scanner.setHint("选一张图片")
+        tipSub = "只识别美团单车的二维码"
+        showAlbum = true
     }
 
     private func scanTool<Icon: View>(_ title: String, @ViewBuilder icon: () -> Icon,
@@ -1432,6 +1874,13 @@ struct ScanSheet: View {
     }
 
     private func handlePayload(_ payload: String) {
+        // 与 Android 一致：只接受美团单车车身二维码直链，其它一律按未识别处理
+        guard BikePayloadParser.isMobikeLink(payload) else {
+            scanner.setHint("未识别二维码")
+            tipSub = "只支持美团单车车身上的二维码"
+            scanner.resumeAnalysis()
+            return
+        }
         let bikeNo = BikePayloadParser.bikeNo(from: payload)
         guard !bikeNo.isEmpty else {
             scanner.setHint("未识别二维码")
@@ -1455,6 +1904,7 @@ struct ScanSheet: View {
         Settings.set("pinned_bike", bikeNo)
         scanner.stop()
         dismiss()
+        model.statusText = "扫码成功，正在查询车辆位置"
         if bikeNo.count == 10 {
             Task { await model.locateBike(number: bikeNo) }
         } else {
