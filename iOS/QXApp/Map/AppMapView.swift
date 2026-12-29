@@ -1,8 +1,9 @@
 import SwiftUI
 import UIKit
 
-/// 地图入口：安装高德 iOS SDK（CocoaPods `AMap3DMap`）时使用高德原生地图，
-/// 未安装 SDK 时回退到系统 MapKit（中国大陆底图同样由高德提供）。
+/// 地图入口：默认走系统 MapKit（中国大陆底图由高德提供，业务坐标仍为 GCJ-02）。
+/// 高德 MAMapKit 需要绑定 Bundle ID 的 iOS key，安卓 key 在真机上会卡住主线程且不加载瓦片，
+/// 因此默认停用；确需启用时在 Build Settings 里加 QX_USE_AMAP 并配置 iOS key。
 struct AppMapView: View {
 
     var userPoint: GeoPoint?
@@ -23,7 +24,7 @@ struct AppMapView: View {
     var onNoBikeAtCrosshair: () -> Void
 
     var body: some View {
-        #if canImport(MAMapKit)
+        #if QX_USE_AMAP && canImport(MAMapKit)
         AMapBikeMapView(
             userPoint: userPoint,
             bikes: bikes,
@@ -65,7 +66,7 @@ struct AppMapView: View {
     }
 }
 
-#if canImport(MAMapKit)
+#if QX_USE_AMAP && canImport(MAMapKit)
 import MAMapKit
 import AMapFoundationKit
 

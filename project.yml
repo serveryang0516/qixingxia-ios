@@ -26,14 +26,8 @@ targets:
       - path: iOS/Resources/map
         type: folder
       - path: iOS/Resources/appfp.txt
-      # 高德地图资源包（MAMapKit 依赖）
-      - path: iOS/Vendor/AMap/AMap.bundle
-        buildPhase: resources
     dependencies:
-      - framework: iOS/Vendor/AMap/MAMapKit.framework
-        embed: false
-      - framework: iOS/Vendor/AMap/AMapFoundationKit.framework
-        embed: false
+      - sdk: MapKit.framework
       - sdk: OpenGLES.framework
       - sdk: GLKit.framework
       - sdk: CoreTelephony.framework
@@ -51,10 +45,9 @@ targets:
         TARGETED_DEVICE_FAMILY: "1"
         GENERATE_INFOPLIST_FILE: NO
         ENABLE_BITCODE: NO
-        OTHER_LDFLAGS: "$(inherited) -ObjC -lz -lc++"
-        FRAMEWORK_SEARCH_PATHS: "$(inherited) $(SRCROOT)/iOS/Vendor/AMap"
-        # 高德 10.x 的静态库没有 arm64 模拟器切片，模拟器走 x86_64
-        "EXCLUDED_ARCHS[sdk=iphonesimulator*]": arm64
+        OTHER_LDFLAGS: "$(inherited) -lz -lc++"
+        # 已停用高德 MAMapKit：iOS key 必须绑定 Bundle ID，安卓 key 在真机上会卡住
+        # 主线程且不加载瓦片，底图改由系统 MapKit 提供（国内底图同为高德数据）。
         # 手写 Info.plist 里的本地化与权限文案需要随包，禁止自动合并生成的键
         SWIFT_EMIT_LOC_STRINGS: NO
 
