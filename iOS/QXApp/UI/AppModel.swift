@@ -101,11 +101,12 @@ final class AppModel: ObservableObject {
     private var gridSampling = false
     /// 采样期间又收到的新中心点：本轮结束后立刻补跑，避免丢弃导致车辆停在旧位置。
     private var pendingNearbyPoint: GeoPoint?
-    private var lastNearbyShownCount = -1
     private var lastNearbyFailedAt = Date.distantPast
     private var loggedFirstFix = false
     /// 靠近车辆只提醒一次，离开 150 米后复位（与 Android nearbyNotified 一致）
     private var nearbyNotified = false
+    /// 列表续航已经请求过的 distId，避免滚动时重复打详情接口
+    private var rangeRequested = Set<String>()
     private var bleBatteries: [String: Int] = [:]
     private var lastRideSnapshot = ""
     private var selectionGuardUntil = Date.distantPast
@@ -185,6 +186,7 @@ final class AppModel: ObservableObject {
         if let lat = Double(Settings.string("drop_lat")),
            let lng = Double(Settings.string("drop_lng")) {
             dropPoint = GeoPoint(lat: lat, lng: lng)
+            log("还车点保持原位置，不随定位移动")
         }
         // 一次性迁移：旧版本在没有历史时会把红点吸附到当前城市，
         // 导致默认红点跑到几百公里外。首次升级只纠正一次，之后尊重用户手动拖动的位置。
@@ -226,7 +228,8 @@ final class AppModel: ObservableObject {
             self.objectWillChange.send()
             if !self.loggedFirstFix, self.location.gcj != nil {
                 self.loggedFirstFix = true
-                self.log("已获取定位 \(self.location.latText),\(self.location.lngText)")
+                let accuracy = self.location.accuracy > 0 ? " (±\(Int(self.location.accuracy))m)" : ""
+                self.log("首次定位 \(self.location.latText),\(self.location.lngText)\(accuracy) [系统]")
             }
             self.checkNearbyBike()
         }
@@ -467,7 +470,7 @@ final class AppModel: ObservableObject {
         await worker.value
     }
 
-    private func performNearbySample(at point: GeoPoint) async {
+    private func performNearbySample(at point: GeoPoint, retry: Bool = true) async {
         mapStateText = "地图：网格采样中…"
         let loginGeneration = meituanLoginGeneration
         if let lastGridCenter, GeoGeometry.distanceMeters(lastGridCenter, point) > 2500 {
@@ -500,7 +503,7 @@ final class AppModel: ObservableObject {
         // 之前一次性提交全部 324 个请求，会挤满 URLSession 的 HTTP/2 流与连接池，
         // 排在后面的请求还没发出去 8 秒超时就已开始计时，表现是
         // “324 个采样点无有效响应”，地图上只剩几辆车。
-        let maxConcurrent = 32
+        let maxConcurrent = 8
         var values = [String](repeating: "", count: points.count)
         var nextIndex = 0
         await withTaskGroup(of: (Int, String).self) { group in
@@ -543,12 +546,17 @@ final class AppModel: ObservableObject {
         var observedIds = Set<String>()
         var firstRaw = ""
         var firstError = ""
+        var firstUnexpected = ""
         for (raw, pins) in parsed {
             if raw.hasPrefix("ERR") {
                 if firstError.isEmpty { firstError = raw }
                 continue
             }
-            guard raw.contains("\"bike\"") else { continue }
+            guard raw.contains("\"bike\"") else {
+                // 200 但不含 bike：记录服务端原始响应，便于定位是风控、限流还是参数问题。
+                if firstUnexpected.isEmpty, !raw.isEmpty { firstUnexpected = raw }
+                continue
+            }
             successCount += 1
             if firstRaw.isEmpty { firstRaw = raw }
             for pin in pins {
@@ -577,8 +585,8 @@ final class AppModel: ObservableObject {
             let keep = bikeInventory.values.sorted { byDistance($0) < byDistance($1) }.prefix(2000)
             bikeInventory = Dictionary(uniqueKeysWithValues: keep.map { ($0.distId, $0) })
         }
-        // 地图上最多保留 600 辆：annotation 太多会明显卡顿，Android 端也只画可视范围。
-        let sorted = bikeInventory.values.sorted { byDistance($0) < byDistance($1) }.prefix(600).map { $0 }
+        // 与 Android 一致：地图最多显示最近 2000 辆（累计超出时再裁剪）。
+        let sorted = bikeInventory.values.sorted { byDistance($0) < byDistance($1) }.prefix(2000).map { $0 }
         // 部分点位失败时 sorted 可能为空，这时不能把地图清空，否则会看到车辆忽有忽无。
         if successCount > 0, !sorted.isEmpty || bikes.isEmpty { bikes = sorted }
         // 逐辆写盘会在主线程反复 open/write/close，几千次必然卡顿；改成批量并放到后台。
@@ -592,23 +600,30 @@ final class AppModel: ObservableObject {
             pricing = MeituanApi.parsePricing(firstRaw)
         }
         if successCount == 0, sorted.isEmpty {
+            // 整轮失败常见于瞬时风控/网络抖动：先退避 1.2 秒用小并发重试一次，
+            // 仍失败才写运行日志（Android 同样不弹提示打断用户）。
+            if retry {
+                try? await Task.sleep(nanoseconds: 1_200_000_000)
+                guard loginGeneration == meituanLoginGeneration else { return }
+                await performNearbySample(at: point, retry: false)
+                return
+            }
             mapStateText = "地图：采样失败"
-            statusText = "附近车辆加载失败，请稍后重试"
-            // 网络抖动会连续失败，只在首次失败时记日志，避免刷屏冲掉有用信息。
             if lastNearbyFailedAt == .distantPast
                 || Date().timeIntervalSince(lastNearbyFailedAt) > 30 {
                 lastNearbyFailedAt = Date()
-                log("附近车辆加载失败：\(points.count) 个采样点无有效响应"
-                    + (firstError.isEmpty ? "" : "，首个错误：\(String(firstError.prefix(60)))"))
+                var detail = ""
+                if !firstError.isEmpty {
+                    detail = "，首个错误：" + String(firstError.prefix(80))
+                } else if !firstUnexpected.isEmpty {
+                    detail = "，首个响应：" + String(firstUnexpected.prefix(120))
+                }
+                log("附近车辆加载失败：\(points.count) 个采样点无有效响应\(detail)")
             }
         } else {
             mapStateText = "地图：显示 \(bikes.count) / 累计 \(bikeInventory.count) 辆"
-            // 车辆数每轮都在小范围变动，逐轮记录会把日志刷满，只在数量明显变化时记。
-            let shown = bikes.count
-            if abs(shown - lastNearbyShownCount) >= 20 {
-                lastNearbyShownCount = shown
-                log("附近车辆：采样 \(successCount)/\(points.count) 成功，显示 \(shown) 辆")
-            }
+            // Android 每轮采样完成都会记一条，便于对照“显示/累计”的增长。
+            log("采样完成：显示 \(bikes.count) 辆，累计 \(bikeInventory.count) 辆")
         }
         lock.refreshBatteries()
         Task { [weak self] in await self?.refreshBikeListDetails() }
@@ -712,12 +727,16 @@ final class AppModel: ObservableObject {
 
     func selectBike(_ bike: BikePin, moveMap: Bool = false) {
         selectionGuardUntil = Date().addingTimeInterval(10)
+        let number = bike.bikeNo.isEmpty ? bike.distId : bike.bikeNo
+        let battery = bike.battery >= 0 ? "\(bike.battery)%" : "未知"
+        log("点选车辆 \(number)  电量 \(battery)  distId=\(bike.distId)")
         applyBikeSelection(bike, moveMap: moveMap)
     }
 
     /// 准星自动选车不能覆盖用户刚刚点选或搜索的目标。
     func autoSelectBike(_ bike: BikePin) {
         guard Date() >= selectionGuardUntil else { return }
+        log("准星选中车辆 \(bike.bikeNo.isEmpty ? bike.distId : bike.bikeNo)")
         applyBikeSelection(bike, moveMap: false)
     }
 
@@ -736,6 +755,16 @@ final class AppModel: ObservableObject {
     }
 
     func toggleCompass() {
+        if findTarget == nil {
+            // 已经通过输入框或历史选中车号时，用地图上同号车辆补上找车目标，
+            // 不再要求用户必须先点一次车（Android 也是按当前车号找车）。
+            let number = inputBikeNo.trimmingCharacters(in: .whitespacesAndNewlines)
+            if let selectedBike {
+                findTarget = selectedBike
+            } else if !number.isEmpty, let matched = bikes.first(where: { $0.bikeNo == number }) {
+                applyBikeSelection(matched, moveMap: false)
+            }
+        }
         guard findTarget != nil else {
             statusText = "请先在地图或车辆列表中选择找车目标"
             return
@@ -1312,6 +1341,39 @@ final class AppModel: ObservableObject {
     }
 
     /// 补齐附近列表里缺失的电量和续航；详情接口内部串行节流。
+    /// 与 Android loadRange 一致：列表行出现时补一次详情，拿续航/电量。
+    /// 每辆车每个 distId 只请求一次，接口内部已有 0.25s 串行节流。
+    func loadRange(for bike: BikePin) async {
+        guard bike.remainMileage < 0, !bike.distId.isEmpty else { return }
+        guard !rangeRequested.contains(bike.distId) else { return }
+        rangeRequested.insert(bike.distId)
+        let reference = mapCenter ?? location.gcj ?? dropPoint
+        let distance: String
+        if !bike.serverDistance.isEmpty {
+            distance = bike.serverDistance
+        } else if let reference {
+            distance = String(format: "%.0f", GeoGeometry.distanceMeters(
+                reference, GeoPoint(lat: bike.lat, lng: bike.lng)))
+        } else {
+            distance = "0"
+        }
+        let detail = await api.bikeDetail(
+            distId: bike.distId,
+            lat: String(format: "%.6f", bike.lat),
+            lng: String(format: "%.6f", bike.lng),
+            distance: distance)
+        guard detail.remainMileage >= 0 || detail.battery >= 0 else { return }
+        if let index = bikes.firstIndex(where: { $0.distId == bike.distId }) {
+            if detail.remainMileage >= 0 { bikes[index].remainMileage = detail.remainMileage }
+            if detail.battery >= 0 { bikes[index].battery = detail.battery }
+        }
+        if var stored = bikeInventory[bike.distId] {
+            if detail.remainMileage >= 0 { stored.remainMileage = detail.remainMileage }
+            if detail.battery >= 0 { stored.battery = detail.battery }
+            bikeInventory[bike.distId] = stored
+        }
+    }
+
     func refreshBikeListDetails() async {
         guard !bikeDetailRunning, let point = mapCenter ?? location.gcj else { return }
         let targets = bikes.filter {
@@ -1771,7 +1833,7 @@ final class AppModel: ObservableObject {
         bills = parsed
         saveBills()
         refreshUnpaid()
-        log("账单已同步 \(parsed.count) 笔")
+        log("查账单：解析 \(parsed.count) 笔，未支付 \(parsed.filter { !$0.paid }.count) 笔")
         await refreshSettlePage()
     }
 

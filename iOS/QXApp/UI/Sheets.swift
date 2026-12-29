@@ -16,12 +16,14 @@ struct AndroidDialog<Content: View>: View {
     let dim: Double
     let cornerRadius: CGFloat
     let landscapeRatio: CGFloat
+    let dismissOnDim: Bool
     let background: AnyView
     let content: Content
 
     init(widthRatio: CGFloat = 0.9, heightRatio: CGFloat? = nil,
          placement: QXDialogPlacement = .center, dim: Double = 0.5,
          cornerRadius: CGFloat = 20, landscapeRatio: CGFloat = 0.72,
+         dismissOnDim: Bool = true,
          background: AnyView = AnyView(Color.white),
          @ViewBuilder content: () -> Content) {
         self.widthRatio = widthRatio
@@ -30,6 +32,7 @@ struct AndroidDialog<Content: View>: View {
         self.dim = dim
         self.cornerRadius = cornerRadius
         self.landscapeRatio = landscapeRatio
+        self.dismissOnDim = dismissOnDim
         self.background = background
         self.content = content()
     }
@@ -41,7 +44,9 @@ struct AndroidDialog<Content: View>: View {
                 ? min(geo.size.width * landscapeRatio, 560)
                 : geo.size.width * widthRatio
             ZStack(alignment: placement == .bottom ? .bottom : .center) {
-                Color.black.opacity(dim).ignoresSafeArea().onTapGesture { dismiss() }
+                Color.black.opacity(dim).ignoresSafeArea().onTapGesture {
+                    if dismissOnDim { dismiss() }
+                }
                 Group {
                     if let heightRatio {
                         content.frame(width: width, height: geo.size.height * heightRatio)
@@ -67,6 +72,8 @@ struct DialogHeader: View {
     let title: String
     var subtitle: String = ""
     var titleSize: CGFloat = 18
+    /// 作为覆盖层展示时用自定义关闭动作，避免 dismiss 关掉父级页面。
+    var onClose: (() -> Void)? = nil
 
     var body: some View {
         HStack(alignment: .center) {
@@ -77,7 +84,9 @@ struct DialogHeader: View {
                 }
             }
             Spacer(minLength: 8)
-            Button { dismiss() } label: {
+            Button {
+                if let onClose { onClose() } else { dismiss() }
+            } label: {
                 Text("✕").font(.system(size: 15)).foregroundColor(Color(red: 0x5B / 255, green: 0x5F / 255, blue: 0x69 / 255))
                     .frame(width: 30, height: 30)
                     .background(Color(red: 0xF5 / 255, green: 0xF6 / 255, blue: 0xF8 / 255), in: Circle())
@@ -648,43 +657,49 @@ struct BikeListSheet: View {
     }
 
     var body: some View {
-        AndroidDialog(widthRatio: 0.94, placement: .bottom, dim: 0.25, landscapeRatio: 0.94) {
-            VStack(spacing: 0) {
-                DialogHeader(title: "附近车辆 · \(sortedBikes.count) 辆", subtitle: "以橘色准星为中心，从近到远排列", titleSize: 17)
-                HStack(spacing: 8) {
-                    TextField("10位编号直查，或后四位筛选", text: $query)
-                        .keyboardType(.numberPad).font(.system(size: 14)).foregroundColor(QXColor.text)
-                        .padding(.horizontal, 12).frame(height: 42)
-                        .background(QXColor.row, in: RoundedRectangle(cornerRadius: 12))
-                        .onChange(of: query) { value in
-                            let digits = String(value.filter { $0.isASCII && $0.isNumber }.prefix(10))
-                            if digits != value { query = digits }
+        ZStack {
+            AndroidDialog(widthRatio: 0.94, placement: .bottom, dim: 0.25, landscapeRatio: 0.94) {
+                VStack(spacing: 0) {
+                    DialogHeader(title: "附近车辆 · \(sortedBikes.count) 辆", subtitle: "以橘色准星为中心，从近到远排列", titleSize: 17)
+                    HStack(spacing: 8) {
+                        TextField("10位编号直查，或后四位筛选", text: $query)
+                            .keyboardType(.numberPad).font(.system(size: 14)).foregroundColor(QXColor.text)
+                            .padding(.horizontal, 12).frame(height: 42)
+                            .background(QXColor.row, in: RoundedRectangle(cornerRadius: 12))
+                            .onChange(of: query) { value in
+                                let digits = String(value.filter { $0.isASCII && $0.isNumber }.prefix(10))
+                                if digits != value { query = digits }
+                            }
+                        Button(locating ? "查找中" : "定位") { locate() }
+                            .font(.system(size: 13, weight: .bold)).foregroundColor(QXColor.text)
+                            .frame(width: 58, height: 42).background(QXColor.yellow, in: RoundedRectangle(cornerRadius: 12))
+                            .disabled(locating || model.busy)
+                    }
+                    .padding(.top, 12)
+                    historyRow.frame(height: 26).padding(.top, 8)
+                    ZStack {
+                        ScrollView {
+                            LazyVStack(spacing: 8) {
+                                ForEach(filteredBikes) { bike in bikeRow(bike) }
+                            }
                         }
-                    Button(locating ? "查找中" : "定位") { locate() }
-                        .font(.system(size: 13, weight: .bold)).foregroundColor(QXColor.text)
-                        .frame(width: 58, height: 42).background(QXColor.yellow, in: RoundedRectangle(cornerRadius: 12))
-                        .disabled(locating || model.busy)
-                }
-                .padding(.top, 12)
-                historyRow.frame(height: 26).padding(.top, 8)
-                ZStack {
-                    ScrollView {
-                        LazyVStack(spacing: 8) {
-                            ForEach(filteredBikes) { bike in bikeRow(bike) }
+                        if filteredBikes.isEmpty {
+                            Text(query.isEmpty ? "准星附近暂无车辆，拖动地图再试" : "没有匹配「\(query)」的车辆")
+                                .font(.system(size: 12)).foregroundColor(QXColor.sub)
+                                .multilineTextAlignment(.center).padding(.vertical, 30)
+                                .frame(maxWidth: .infinity, maxHeight: .infinity).background(Color.white)
                         }
                     }
-                    if filteredBikes.isEmpty {
-                        Text(query.isEmpty ? "准星附近暂无车辆，拖动地图再试" : "没有匹配「\(query)」的车辆")
-                            .font(.system(size: 12)).foregroundColor(QXColor.sub)
-                            .multilineTextAlignment(.center).padding(.vertical, 30)
-                            .frame(maxWidth: .infinity, maxHeight: .infinity).background(Color.white)
-                    }
+                    .frame(height: UIScreen.main.bounds.height * 0.30).padding(.top, 10)
                 }
-                .frame(height: UIScreen.main.bounds.height * 0.30).padding(.top, 10)
+                .padding(.horizontal, 16).padding(.top, 14).padding(.bottom, 12)
             }
-            .padding(.horizontal, 16).padding(.top, 14).padding(.bottom, 12)
+            // 用覆盖层而不是嵌套 fullScreenCover：嵌套 cover 在列表页里会被吞掉，
+            // 表现就是点二维码按钮没有任何反应。
+            if showQR {
+                QrCodeSheet(initialCode: qrBikeNo, onClose: { showQR = false })
+            }
         }
-        .fullScreenCover(isPresented: $showQR) { QrCodeSheet(initialCode: qrBikeNo) }
         .task { await model.refreshBikeListDetails() }
     }
 
@@ -746,13 +761,15 @@ struct BikeListSheet: View {
                 BluetoothGlyph().frame(width: 14, height: 14).frame(width: 18, height: 18)
                     .padding(.trailing, 4)
             }
-            Button { qrBikeNo = bike.bikeNo; showQR = true } label: {
+            Button {
+                qrBikeNo = bike.bikeNo.isEmpty ? bike.distId : bike.bikeNo
+                showQR = true
+            } label: {
                 QrGlyph().frame(width: 17, height: 17)
                     .frame(width: 30, height: 28)
                     .background(Color(red: 0xE9 / 255, green: 0xEB / 255, blue: 0xEF / 255),
                                 in: RoundedRectangle(cornerRadius: 14))
             }
-            .disabled(bike.bikeNo.count != 10)
             Button { model.selectBike(bike); Task { await model.ring(bike: bike) } } label: {
                 Text("响铃").font(.system(size: 12, weight: .bold)).foregroundColor(QXColor.text)
                     .frame(width: 52, height: 28).background(QXColor.yellow, in: RoundedRectangle(cornerRadius: 14))
@@ -761,6 +778,7 @@ struct BikeListSheet: View {
         }
         .padding(.horizontal, 12).padding(.vertical, 10)
         .background(QXColor.row, in: RoundedRectangle(cornerRadius: 12))
+        .onAppear { Task { await model.loadRange(for: bike) } }
     }
 
     private func rangeText(_ value: Double) -> String {
@@ -1170,17 +1188,19 @@ struct QrCodeSheet: View {
     @State private var saveMessage = ""
     @State private var rendered: UIImage?
     private let direct: Bool
+    private let onClose: (() -> Void)?
 
-    init(initialCode: String = "") {
+    init(initialCode: String = "", onClose: (() -> Void)? = nil) {
         let digits = initialCode.filter { $0.isASCII && $0.isNumber }
         _bikeNo = State(initialValue: digits)
         direct = digits.count == 10
+        self.onClose = onClose
     }
 
     var body: some View {
-        AndroidDialog(widthRatio: 0.88) {
+        AndroidDialog(widthRatio: 0.88, dismissOnDim: onClose == nil) {
             VStack(spacing: 0) {
-                DialogHeader(title: direct ? "车辆二维码" : "生成二维码", titleSize: 17)
+                DialogHeader(title: direct ? "车辆二维码" : "生成二维码", titleSize: 17, onClose: onClose)
                 if !direct {
                     TextField("输入 10 位车辆编号", text: $bikeNo)
                         .keyboardType(.numberPad).font(.system(size: 15)).padding(.horizontal, 14).frame(height: 48)

@@ -817,14 +817,14 @@ struct CrosshairPin: View {
 
 struct GPSTargetIcon: View {
     var body: some View {
+        // 与 Android ic_gps_target 一致：细圆环 + 中心实心点 + 四方向短刻度
         ZStack {
-            Circle().stroke(QXColor.text, lineWidth: 1.8).frame(width: 19, height: 19)
-            Circle().fill(QXColor.text).frame(width: 4, height: 4)
-            Rectangle().fill(QXColor.text).frame(width: 1.8, height: 29)
-            Rectangle().fill(QXColor.text).frame(width: 29, height: 1.8)
-            Circle().fill(Color.white).frame(width: 17, height: 17)
-            Circle().stroke(QXColor.text, lineWidth: 1.8).frame(width: 15, height: 15)
-            Circle().fill(QXColor.text).frame(width: 3.5, height: 3.5)
+            Circle().stroke(QXColor.text, lineWidth: 2).frame(width: 17, height: 17)
+            Circle().fill(QXColor.text).frame(width: 5, height: 5)
+            Rectangle().fill(QXColor.text).frame(width: 2, height: 4).offset(y: -13)
+            Rectangle().fill(QXColor.text).frame(width: 2, height: 4).offset(y: 13)
+            Rectangle().fill(QXColor.text).frame(width: 4, height: 2).offset(x: -13)
+            Rectangle().fill(QXColor.text).frame(width: 4, height: 2).offset(x: 13)
         }
         .padding(12)
     }
