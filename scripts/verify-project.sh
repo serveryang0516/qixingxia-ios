@@ -28,13 +28,13 @@ PY
 )
 if [ -z "$missing" ]; then ok "全部必需键存在（含 AMapApiKey）"; else bad "缺少键: $(echo "$missing" | tr '\n' ' ')"; fi
 
-echo "== 3. 地图引擎（系统 MapKit）"
-grep -q "sdk: MapKit.framework" project.yml && ok "已链接 MapKit.framework" || bad "project.yml 缺少 MapKit.framework"
-if grep -q "MAMapKit.framework" project.yml; then
-  bad "project.yml 仍在链接 MAMapKit：安卓 key 在 iOS 真机会卡住主线程"
-else
-  ok "已停用 MAMapKit 静态库"
-fi
+echo "== 3. 高德静态库 arm64 切片"
+for fw in MAMapKit AMapFoundationKit; do
+  bin="iOS/Vendor/AMap/$fw.framework/$fw"
+  if [ ! -f "$bin" ]; then bad "缺失 $bin"; continue; fi
+  if file "$bin" | grep -q arm64; then ok "$fw 含 arm64"; else bad "$fw 无 arm64 切片"; fi
+done
+[ -d iOS/Vendor/AMap/AMap.bundle ] && ok "AMap.bundle 资源存在" || bad "缺少 AMap.bundle"
 
 echo "== 4. Swift 语法解析"
 tmp=$(mktemp)

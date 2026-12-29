@@ -22,9 +22,6 @@ jobs:
     steps:
       - name: 检出代码
         uses: actions/checkout@v5
-        with:
-          # 高德静态库走 Git LFS，不拉 LFS 只能拿到指针文件，链接会报 unknown file type
-          lfs: true
 
       - name: 安装 XcodeGen
         run: brew install xcodegen
