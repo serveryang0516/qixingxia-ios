@@ -105,6 +105,8 @@ final class AppModel: ObservableObject {
     private var loggedFirstFix = false
     /// 靠近车辆只提醒一次，离开 150 米后复位（与 Android nearbyNotified 一致）
     private var nearbyNotified = false
+    /// 附近采样被 WAF 403 限流后的静默期，避免持续重试加重封禁
+    private var blockedUntil: Date?
     /// 列表续航已经请求过的 distId，避免滚动时重复打详情接口
     private var rangeRequested = Set<String>()
     private var bleBatteries: [String: Int] = [:]
@@ -438,6 +440,8 @@ final class AppModel: ObservableObject {
     }
 
     func refreshNearby(force: Bool, at override: GeoPoint? = nil) async {
+        // 被 WAF 403 限流期间直接跳过，避免继续轰炸延长封禁。
+        if let blockedUntil, Date() < blockedUntil { return }
         let point = override ?? mapCenter ?? location.gcj
         guard let point, (!busy || force) else { return }
         // 采样一轮要发几百个请求，必须限频：地图拖动会高频触发，
@@ -504,22 +508,49 @@ final class AppModel: ObservableObject {
         }
 
         let api = self.api
-        // 与 Android GridSampler 的 32 线程池一致：32 个并发滑动窗口。
-        // 之前一次性提交全部 324 个请求，会挤满 URLSession 的 HTTP/2 流与连接池，
-        // 排在后面的请求还没发出去 8 秒超时就已开始计时，表现是
-        // “324 个采样点无有效响应”，地图上只剩几辆车。
+        // 与 Android GridSampler 的 32 线程池一致：并发滑动窗口。
         let maxConcurrent = 8
         var values = [String](repeating: "", count: points.count)
         var nextIndex = 0
+        func samplePath(_ index: Int) -> (String, String) {
+            let sample = points[index]
+            return (String(format: "%.6f", sample.lat), String(format: "%.6f", sample.lng))
+        }
+        // 先用中心点做探针：被 WAF 403 时继续把 324 个请求打出去只会加重封禁，
+        // 表现就是整轮“324 个采样点无有效响应”，还会让车越采越少。
+        let centerIndex = points.count / 2
+        var probeRaw = ""
+        var blocked = false
+        for attempt in 0..<3 {
+            let (lat, lng) = samplePath(centerIndex)
+            probeRaw = await api.nearbyBikesRaw(token: "", lat: lat, lng: lng)
+            values[centerIndex] = probeRaw
+            blocked = probeRaw.hasPrefix("HTTP403") || probeRaw.contains("403 Forbidden")
+            guard blocked else { break }
+            if attempt < 2 {
+                // 2 秒、4 秒退避后再探，仍被拦就放弃本轮，等下一轮地图事件再采。
+                let wait = UInt64(2_000_000_000) << UInt64(attempt)
+                try? await Task.sleep(nanoseconds: wait)
+            }
+        }
+        if blocked {
+            blockedUntil = Date().addingTimeInterval(45)
+            mapStateText = "地图：采样被限流，稍后自动重试"
+            if lastNearbyFailedAt == .distantPast
+                || Date().timeIntervalSince(lastNearbyFailedAt) > 30 {
+                lastNearbyFailedAt = Date()
+                log("附近车辆加载失败：\(points.count) 个采样点被 403 限流，\(45) 秒后自动重试")
+            }
+            return
+        }
         await withTaskGroup(of: (Int, String).self) { group in
             for _ in 0..<min(maxConcurrent, points.count) {
                 let index = nextIndex
                 nextIndex += 1
-                let sample = points[index]
+                if index == centerIndex { continue }
+                let (lat, lng) = samplePath(index)
                 group.addTask {
-                    let raw = await api.nearbyBikesRaw(token: "",
-                                                       lat: String(format: "%.6f", sample.lat),
-                                                       lng: String(format: "%.6f", sample.lng))
+                    let raw = await api.nearbyBikesRaw(token: "", lat: lat, lng: lng)
                     return (index, raw)
                 }
             }
@@ -528,11 +559,10 @@ final class AppModel: ObservableObject {
                 guard nextIndex < points.count else { continue }
                 let next = nextIndex
                 nextIndex += 1
-                let sample = points[next]
+                if next == centerIndex { continue }
+                let (lat, lng) = samplePath(next)
                 group.addTask {
-                    let raw = await api.nearbyBikesRaw(token: "",
-                                                       lat: String(format: "%.6f", sample.lat),
-                                                       lng: String(format: "%.6f", sample.lng))
+                    let raw = await api.nearbyBikesRaw(token: "", lat: lat, lng: lng)
                     return (next, raw)
                 }
             }

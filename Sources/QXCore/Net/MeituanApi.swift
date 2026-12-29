@@ -24,11 +24,15 @@ public final class MeituanApi {
     public var appFingerprint: String = ""
 
     private let transport: HttpTransport
+    /// 附近采样/详情用的独立连接传输：一条请求一条连接，避免被 WAF 按连接限速 403
+    private let samplingTransport: HttpTransport
     private let throttleLock = NSLock()
     private var detailLastAt: Double = 0
 
-    public init(transport: HttpTransport = URLSessionTransport()) {
+    public init(transport: HttpTransport = URLSessionTransport(),
+                samplingTransport: HttpTransport = FreshSessionTransport()) {
         self.transport = transport
+        self.samplingTransport = samplingTransport
     }
 
     // MARK: - 基础请求
@@ -97,7 +101,8 @@ public final class MeituanApi {
     }
 
     /// 极简 POST：附近车辆接口只认极少数参数，带多了会被 WAF 403
-    private func postMinimal(_ path: String, rawBody: String, bikeDetail: Bool = false) async -> String {
+    private func postMinimal(_ path: String, rawBody: String, bikeDetail: Bool = false,
+                             fresh: Bool = false) async -> String {
         guard let url = URL(string: MeituanApi.host + path) else { return "ERR invalid url \(path)" }
         var headers: [String: String] = [
             "Content-Type": "application/x-www-form-urlencoded",
@@ -117,7 +122,7 @@ public final class MeituanApi {
             timeout: bikeDetail ? 10 : 8
         )
         do {
-            let response = try await transport.send(request)
+            let response = try await (fresh ? samplingTransport : transport).send(request)
             return response.raw
         } catch {
             return "ERR \(error)"
@@ -597,7 +602,8 @@ public final class MeituanApi {
     /// 只传 4 个参数，带 accesstoken/abTest 会被 WAF 403
     public func nearbyBikesRaw(token: String, lat: String, lng: String) async -> String {
         await postMinimal("/api/windmill/nearby/nearbyBikeInfo.do",
-                          rawBody: "latitude=\(lat)&longitude=\(lng)&biketype=3&radius=1000")
+                          rawBody: "latitude=\(lat)&longitude=\(lng)&biketype=3&radius=1000",
+                          fresh: true)
     }
 
     // MARK: - 围栏
