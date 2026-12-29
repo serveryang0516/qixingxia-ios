@@ -9,6 +9,15 @@ import CoreImage.CIFilterBuiltins
 
 enum QXDialogPlacement { case center, bottom }
 
+/// 测量弹窗内容的真实高度：ScrollView 在无高度约束时会撑满整屏，
+/// 配合 AndroidDialog 的 ignoresSafeArea 就会顶到状态栏，标题被时间盖住。
+private struct QXContentHeightKey: PreferenceKey {
+    static var defaultValue: CGFloat = 0
+    static func reduce(value: inout CGFloat, nextValue: () -> CGFloat) {
+        value = max(value, nextValue())
+    }
+}
+
 struct AndroidDialog<Content: View>: View {
     @Environment(\.dismiss) private var dismiss
     let widthRatio: CGFloat
@@ -737,6 +746,23 @@ struct MeituanLoginView: UIViewRepresentable {
             onLog("美团登录页加载失败：\(error.localizedDescription)")
         }
 
+        /// 美团风控页的「前往发送短信」是 sms: 链接，WKWebView 不会自己交给系统，
+        /// 点了没有任何反应，页面就一直停在「验证中」。与安卓 WebView 的默认行为一致，
+        /// 这类系统 scheme 交给系统 App 打开。
+        func webView(_ webView: WKWebView,
+                     decidePolicyFor navigationAction: WKNavigationAction,
+                     decisionHandler: @escaping (WKNavigationActionPolicy) -> Void) {
+            let scheme = navigationAction.request.url?.scheme?.lowercased() ?? ""
+            if ["sms", "smsto", "tel", "mailto"].contains(scheme),
+               let url = navigationAction.request.url {
+                UIApplication.shared.open(url)
+                onLog("已交给系统打开 \(scheme) 链接")
+                decisionHandler(.cancel)
+                return
+            }
+            decisionHandler(.allow)
+        }
+
         func webView(_ webView: WKWebView, didFailProvisionalNavigation navigation: WKNavigation!, withError error: Error) {
             onLog("美团登录页无法连接：\(error.localizedDescription)")
         }
@@ -1285,6 +1311,8 @@ struct SettingsSheet: View {
     @EnvironmentObject private var model: AppModel
     @Environment(\.dismiss) private var dismiss
     let onOpen: (AppSheet) -> Void
+    /// 内容真实高度：竖屏贴合内容（与安卓 WRAP_CONTENT 一致），横屏超出时内部滚动
+    @State private var contentHeight: CGFloat = 0
 
     init(onOpen: @escaping (AppSheet) -> Void = { _ in }) { self.onOpen = onOpen }
 
@@ -1304,7 +1332,14 @@ struct SettingsSheet: View {
                     settingsRow("关于", "骑行侠 6.60 · 功能与说明") { open(.about) }
                 }
                 .padding(.horizontal, 18).padding(.top, 16).padding(.bottom, 14)
+                .background(GeometryReader { geo in
+                    Color.clear.preference(key: QXContentHeightKey.self, value: geo.size.height)
+                })
             }
+            .frame(maxHeight: contentHeight > 0
+                   ? min(contentHeight, UIScreen.main.bounds.height * 0.78)
+                   : nil)
+            .onPreferenceChange(QXContentHeightKey.self) { contentHeight = $0 }
         }
     }
 
