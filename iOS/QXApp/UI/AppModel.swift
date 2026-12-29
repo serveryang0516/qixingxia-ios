@@ -493,7 +493,9 @@ final class AppModel: ObservableObject {
         let cosLat = max(0.01, cos(point.lat * .pi / 180))
         let metersPerPixel = 156543.03392 * cosLat / pow(2, mapZoom)
         let span = max(width, height) * metersPerPixel
-        let n = min(18, max(6, Int(ceil(span / 90)) + 1))
+        // 单点覆盖半径 1000 米，点距保持在 150 米左右即可无遗漏覆盖全屏；
+        // 12×12=144 个点足够，比安卓的 18×18 少一半请求，降低被 WAF 限流的概率。
+        let n = min(12, max(6, Int(ceil(span / 150)) + 1))
         let half = n / 2
         let lo = -half, hi = n - 1 - half
         let denominator = Double(max(1, n - 1))
