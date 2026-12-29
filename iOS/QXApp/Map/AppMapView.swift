@@ -539,6 +539,19 @@ struct AMapBikeMapView: UIViewRepresentable {
         }
 
         func mapView(_ mapView: MAMapView!, regionDidChangeAnimated animated: Bool) {
+            handleRegionChange(mapView)
+        }
+
+        /// 高德会额外告知这次变化是否来自用户手势。用户一旦拖动/缩放地图，
+        /// 就不再自动回中，与 Android MapHelper 的 userMovedMap 语义一致；
+        /// 只有点「回到我的位置」才会恢复跟随。
+        func mapView(_ mapView: MAMapView!, regionDidChangeAnimated animated: Bool,
+                     wasUserAction: Bool) {
+            if wasUserAction { userMovedMap = true }
+            handleRegionChange(mapView)
+        }
+
+        private func handleRegionChange(_ mapView: MAMapView) {
             guard regionReady || userMovedMap else { return }
             let center = mapView.centerCoordinate
             // 位置没变（布局重排、程序化移动）就不要回灌 mapCenter，
