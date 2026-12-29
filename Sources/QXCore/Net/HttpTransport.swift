@@ -52,6 +52,14 @@ public final class URLSessionTransport: HttpTransport {
         config.httpMaximumConnectionsPerHost = 32
         // Android 是 connectTimeout 6s + readTimeout N 秒；这里给每个请求 6+N 的总预算
         config.timeoutIntervalForRequest = 30
+        // 与 Android HttpURLConnection 一致：不自动保存、也不自动发送 Cookie。
+        // iOS URLSession 默认会把美团接口下发的 Set-Cookie 存进共享存储，并在后续同域
+        // 请求里自动带上；登录成功后采样请求就带上了登录态 Cookie，WAF 判定为异常，
+        // 一轮 324 个请求全部返回 403（登录前不带 Cookie 时一切正常）。
+        // 安卓侧的 HttpURLConnection 没有 CookieHandler，同样不会带 Cookie。
+        config.httpShouldSetCookies = false
+        config.httpCookieStorage = nil
+        config.httpCookieAcceptPolicy = .never
         session = URLSession(configuration: config)
     }
 
