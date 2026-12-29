@@ -167,6 +167,7 @@ struct AMapBikeMapView: UIViewRepresentable {
         private var dropLocked = true
         private var dropInParking = false
         private var dropDragging = false
+        private var dropPanGesture: UIPanGestureRecognizer?
         private var currentFences: [Fence] = []
 
         private var lastBikesSignature: Int?
@@ -381,6 +382,9 @@ struct AMapBikeMapView: UIViewRepresentable {
 
         private func updateDrop(_ point: GeoPoint?, locked: Bool, fences: [Fence]) {
             guard let mapView else { return }
+            // 拖动中不能用外部状态覆盖红点坐标：拖动本身会触发地图 move/采样刷新，
+            // 任何一次 SwiftUI 重算都会把红点拽回起点，表现就是“拖不动/一拖就弹回”。
+            if dropDragging { return }
             guard let point else {
                 if let dropAnnotation {
                     mapView.removeAnnotation(dropAnnotation)
@@ -555,6 +559,7 @@ struct AMapBikeMapView: UIViewRepresentable {
             dropPan.cancelsTouchesInView = false
             dropPan.delegate = self
             map.addGestureRecognizer(dropPan)
+            dropPanGesture = dropPan
         }
 
         @objc private func handleMapGesture() {
@@ -577,9 +582,14 @@ struct AMapBikeMapView: UIViewRepresentable {
                 guard dropDragging else { return }
                 let coordinate = mapView.convert(location, toCoordinateFrom: mapView)
                 drop.coordinate = coordinate
-                dropInParking = GeoGeometry.isInParking(
+                // 拖动过程中不逐帧重建图标（Android 也只在抬手后改色），
+                // 只在 P 点内外状态变化时换图，否则拖动会明显掉帧。
+                let inParking = GeoGeometry.isInParking(
                     GeoPoint(lat: coordinate.latitude, lng: coordinate.longitude), fences: currentFences)
-                mapView.view(for: drop)?.image = MapArt.drop(locked: dropLocked, inParking: dropInParking)
+                if inParking != dropInParking {
+                    dropInParking = inParking
+                    mapView.view(for: drop)?.image = MapArt.drop(locked: dropLocked, inParking: dropInParking)
+                }
             case .ended, .cancelled, .failed:
                 guard dropDragging else { return }
                 dropDragging = false
@@ -593,7 +603,12 @@ struct AMapBikeMapView: UIViewRepresentable {
 
         func gestureRecognizer(_ gestureRecognizer: UIGestureRecognizer,
                                shouldRecognizeSimultaneouslyWith otherGestureRecognizer: UIGestureRecognizer) -> Bool {
-            true
+            // 红点拖动不能和地图平移同时识别：同时识别时地图跟着手指跑，
+            // 红点与手指位置错开，表现就是“红点拖不动”。
+            if gestureRecognizer === dropPanGesture || otherGestureRecognizer === dropPanGesture {
+                return false
+            }
+            return true
         }
 
         private static func coordinateKey(lat: Double, lng: Double) -> String {

@@ -973,7 +973,10 @@ struct SettingsSheet: View {
     }
 
     private func pill(_ title: String, active: Bool, color: Color, width: CGFloat, action: @escaping () -> Void) -> some View {
-        Button(action: action) {
+        Button {
+            Haptics.tap()
+            action()
+        } label: {
             Text(title).font(.system(size: 12, weight: .bold))
                 .foregroundColor(active ? Color.white : Color(red: 0x8A / 255, green: 0x8F / 255, blue: 0x99 / 255))
                 .frame(width: width, height: 30)

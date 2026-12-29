@@ -319,9 +319,22 @@ struct MainView: View {
     private var mapRail: some View {
         VStack(spacing: 0) {
             railButton("P点") {
+                // 与 Android loadFencesManual 一致：无 Token / 无进行中订单都不发请求
+                guard !model.meituanToken.isEmpty else {
+                    model.statusText = "无 Token，无法查停车点"
+                    model.log("请先获取 Token 再刷新 P 点")
+                    return
+                }
+                guard !model.currentOrderId.isEmpty else {
+                    model.statusText = "需有进行中订单才能查停车点"
+                    model.log("P 点查询需要活跃订单，请先开锁")
+                    return
+                }
+                model.log("手动刷新 P 点…")
+                model.mapStateText = "地图：正在刷新 P 点…"
                 Task {
-                    let refreshed = await model.refreshFences(at: model.mapCenter)
-                    model.statusText = refreshed ? "P 点围栏已刷新" : "未获取到最新 P 点围栏，已保留现有围栏"
+                    let refreshed = await model.refreshFences(at: nil, force: true)
+                    model.statusText = refreshed ? "P点已刷新" : "未获取到最新 P 点，已保留现有围栏"
                 }
             }
             railDivider
@@ -360,7 +373,10 @@ struct MainView: View {
 
     private func railButton(_ title: String, active: Bool = false,
                             action: @escaping () -> Void) -> some View {
-        Button(action: action) {
+        Button {
+            Haptics.tap()
+            action()
+        } label: {
             Text(title)
                 .font(.system(size: 12, weight: .bold))
                 .foregroundColor(QXColor.text)
@@ -445,6 +461,7 @@ struct MainView: View {
 
     private var foldHandle: some View {
         Button {
+            Haptics.tap()
             withAnimation(.easeOut(duration: 0.26)) { panelCollapsed.toggle() }
         } label: {
             Capsule()
@@ -463,7 +480,10 @@ struct MainView: View {
     }
 
     private var gpsButton: some View {
-        Button { model.focusOnUser() } label: {
+        Button {
+            Haptics.tap()
+            model.focusOnUser()
+        } label: {
             GPSTargetIcon()
                 .frame(width: 48, height: 48)
                 .background(Color.white, in: RoundedRectangle(cornerRadius: 16))
@@ -503,7 +523,10 @@ struct MainView: View {
                     .padding(.leading, 10)
                     .padding(.trailing, 12)
                     .frame(maxWidth: .infinity, alignment: .leading)
-                Button { Task { await model.ring() } } label: {
+                Button {
+                    Haptics.tap()
+                    Task { await model.ring() }
+                } label: {
                     Text("响铃")
                         .font(.system(size: 13, weight: .bold))
                         .frame(width: 66, height: 34)
@@ -511,7 +534,10 @@ struct MainView: View {
                 }
                 .disabled(model.busy || !account.hasLocalAccount)
                 .padding(.trailing, 8)
-                Button { sheet = .scan } label: {
+                Button {
+                    Haptics.tap()
+                    sheet = .scan
+                } label: {
                     Text("扫码")
                         .font(.system(size: 13, weight: .bold))
                         .frame(width: 66, height: 34)
@@ -608,7 +634,11 @@ struct MainView: View {
 
     private func mainButton(_ title: String, primary: Bool, size: CGFloat,
                             action: @escaping () -> Void) -> some View {
-        Button(action: action) {
+        Button {
+            // 主操作按钮与 Android Fx.pressStrong 一致，用更重的触觉反馈
+            Haptics.strong()
+            action()
+        } label: {
             Text(title)
                 .font(.system(size: size, weight: .bold))
                 .foregroundColor(QXColor.text)
@@ -746,12 +776,18 @@ struct MeituanConfirmDialog: View {
                     .foregroundColor(Color(red: 0x5B / 255, green: 0x5F / 255, blue: 0x69 / 255))
                     .lineSpacing(4).frame(maxWidth: .infinity, alignment: .leading).padding(.top, 12)
                 HStack(spacing: 10) {
-                    Button(primary, action: onPrimary)
+                    Button(primary, action: {
+                        Haptics.strong()
+                        onPrimary()
+                    })
                         .font(.system(size: 16, weight: .bold)).foregroundColor(QXColor.text)
                         .frame(maxWidth: .infinity).frame(height: 46)
                         .background(QXColor.yellow, in: RoundedRectangle(cornerRadius: 24))
                     if let secondary {
-                        Button(secondary, action: onSecondary)
+                        Button(secondary, action: {
+                            Haptics.tap()
+                            onSecondary()
+                        })
                             .font(.system(size: 16)).foregroundColor(Color(red: 0x5B / 255, green: 0x5F / 255, blue: 0x69 / 255))
                             .frame(maxWidth: .infinity).frame(height: 46)
                             .background(Color(red: 0xF2 / 255, green: 0xF3 / 255, blue: 0xF5 / 255), in: RoundedRectangle(cornerRadius: 24))

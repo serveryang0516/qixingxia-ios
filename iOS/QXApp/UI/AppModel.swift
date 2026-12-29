@@ -104,6 +104,8 @@ final class AppModel: ObservableObject {
     private var lastNearbyShownCount = -1
     private var lastNearbyFailedAt = Date.distantPast
     private var loggedFirstFix = false
+    /// 靠近车辆只提醒一次，离开 150 米后复位（与 Android nearbyNotified 一致）
+    private var nearbyNotified = false
     private var bleBatteries: [String: Int] = [:]
     private var lastRideSnapshot = ""
     private var selectionGuardUntil = Date.distantPast
@@ -121,6 +123,23 @@ final class AppModel: ObservableObject {
         return GeoGeometry.distanceMeters(
             GeoPoint(lat: coordinate.lat, lng: coordinate.lng),
             GeoPoint(lat: findTarget.lat, lng: findTarget.lng))
+    }
+
+    /// 与 Android updateFindTargetProgress 一致：离找车目标 100 米内震动提醒一次。
+    private func checkNearbyBike() {
+        guard !busy, !hasActiveOrder else { return }
+        guard let distance = findTargetDistance else { return }
+        if distance > 150 {
+            nearbyNotified = false
+            return
+        }
+        if distance > 100 || nearbyNotified { return }
+        if location.accuracy > 0, location.accuracy > 80 { return }
+        nearbyNotified = true
+        Haptics.nearby()
+        let number = findTarget?.bikeNo ?? ""
+        statusText = "已接近车辆 \(number)，约 \(Int(distance.rounded())) 米"
+        log("靠近车辆 \(number)，本机距离约 \(Int(distance.rounded())) 米")
     }
     /// 相对手机朝向的目标角度；没有罗盘数据时返回正北绝对方位角。
     var findTargetAngle: Double? {
@@ -167,13 +186,29 @@ final class AppModel: ObservableObject {
            let lng = Double(Settings.string("drop_lng")) {
             dropPoint = GeoPoint(lat: lat, lng: lng)
         }
-        // 与 Android restoreDrop 一致：没有历史还车点时，先摆到最近的 P 点中心；
-        // 没有 P 点缓存时用长兴岛默认坐标，保证未登录首屏也能看到红点。
+        // 一次性迁移：旧版本在没有历史时会把红点吸附到当前城市，
+        // 导致默认红点跑到几百公里外。首次升级只纠正一次，之后尊重用户手动拖动的位置。
+        if Settings.string("drop_longxing_migrated").isEmpty {
+            Settings.set("drop_longxing_migrated", "1")
+            let fallback = GeoPoint(lat: 39.5072782, lng: 121.3251621)
+            if let point = dropPoint, GeoGeometry.distanceMeters(point, fallback) > 50_000 {
+                Settings.set("drop_lat", "")
+                Settings.set("drop_lng", "")
+                dropPoint = nil
+            }
+        }
+        // 与 Android restoreDrop 一致：没有历史还车点时固定摆到长兴岛的默认点，
+        // 不能跟随当前 GPS（用户在外地测试时红点会被拉到几百公里外）。
+        // 已缓存的围栏里有长兴岛附近 P 点就直接吸附，否则等围栏加载后再吸附。
         if dropPoint == nil {
-            let fallback = location.gcj ?? GeoPoint(lat: 39.5072782, lng: 121.3251621)
-            dropPoint = GeoGeometry.nearestParkingCenter(fallback, fences: fences) ?? fallback
-            // 没有 P 点缓存时先占位，等围栏加载后再自动挪到最近 P 点。
-            dropAutoPlaced = fences.isEmpty
+            let fallback = GeoPoint(lat: 39.5072782, lng: 121.3251621)
+            if let nearest = GeoGeometry.nearestParkingCenter(fallback, fences: fences),
+               GeoGeometry.distanceMeters(fallback, nearest) < 5000 {
+                dropPoint = nearest
+            } else {
+                dropPoint = fallback
+                dropAutoPlaced = true
+            }
         }
         lock.onObserved = { [weak self] bikeNo in
             guard let self else { return }
@@ -193,6 +228,7 @@ final class AppModel: ObservableObject {
                 self.loggedFirstFix = true
                 self.log("已获取定位 \(self.location.latText),\(self.location.lngText)")
             }
+            self.checkNearbyBike()
         }
             .store(in: &cancellables)
         lock.objectWillChange.sink { [weak self] _ in self?.objectWillChange.send() }
@@ -403,7 +439,8 @@ final class AppModel: ObservableObject {
         guard let point, (!busy || force) else { return }
         // 采样一轮要发几百个请求，必须限频：地图拖动会高频触发，
         // 不限频就会一轮未完又来一轮，把网络和主线程都压死。
-        let minInterval: TimeInterval = force ? 4 : 10
+        // 与 Android GridSampler 的 THROTTLE_MS=700 保持一致。
+        let minInterval: TimeInterval = 0.7
         if Date().timeIntervalSince(lastNearbyAt) < minInterval {
             pendingNearbyPoint = point
             return
@@ -459,21 +496,40 @@ final class AppModel: ObservableObject {
         }
 
         let api = self.api
-        // 一次性提交全部采样点，由 URLSession 连接池排队；
-        // 之前每 32 个点一批且等整批返回，总耗时被放大成 批数 × 单批时长。
-        let responses = await withTaskGroup(of: String.self, returning: [String].self) { group in
-            for sample in points {
+        // 与 Android GridSampler 的 32 线程池一致：32 个并发滑动窗口。
+        // 之前一次性提交全部 324 个请求，会挤满 URLSession 的 HTTP/2 流与连接池，
+        // 排在后面的请求还没发出去 8 秒超时就已开始计时，表现是
+        // “324 个采样点无有效响应”，地图上只剩几辆车。
+        let maxConcurrent = 32
+        var values = [String](repeating: "", count: points.count)
+        var nextIndex = 0
+        await withTaskGroup(of: (Int, String).self) { group in
+            for _ in 0..<min(maxConcurrent, points.count) {
+                let index = nextIndex
+                nextIndex += 1
+                let sample = points[index]
                 group.addTask {
-                    await api.nearbyBikesRaw(token: "",
-                                             lat: String(format: "%.6f", sample.lat),
-                                             lng: String(format: "%.6f", sample.lng))
+                    let raw = await api.nearbyBikesRaw(token: "",
+                                                       lat: String(format: "%.6f", sample.lat),
+                                                       lng: String(format: "%.6f", sample.lng))
+                    return (index, raw)
                 }
             }
-            var values: [String] = []
-            values.reserveCapacity(points.count)
-            for await value in group { values.append(value) }
-            return values
+            for await (index, raw) in group {
+                values[index] = raw
+                guard nextIndex < points.count else { continue }
+                let next = nextIndex
+                nextIndex += 1
+                let sample = points[next]
+                group.addTask {
+                    let raw = await api.nearbyBikesRaw(token: "",
+                                                       lat: String(format: "%.6f", sample.lat),
+                                                       lng: String(format: "%.6f", sample.lng))
+                    return (next, raw)
+                }
+            }
         }
+        let responses = values
         guard loginGeneration == meituanLoginGeneration else {
             log("登录状态已变化，丢弃旧地图采样结果")
             return
@@ -619,9 +675,14 @@ final class AppModel: ObservableObject {
         guard token == meituanToken, loginGeneration == meituanLoginGeneration else { return false }
         fences = GeoGeometry.mergeFences(old: fences, fresh: fresh, center: queryPoint)
         saveFenceCache()
-        if dropAutoPlaced, let ref = dropPoint ?? location.gcj ?? mapCenter {
-            dropPoint = GeoGeometry.nearestParkingCenter(ref, fences: fences) ?? ref
-            if let dropPoint { saveDropPoint(dropPoint) }
+        if dropAutoPlaced, let ref = dropPoint {
+            // 只吸附 5 公里内的 P 点：缓存里可能只有外地的围栏，
+            // 不能因为“最近的 P 点在别的城市”就把长兴岛默认红点搬走。
+            if let nearest = GeoGeometry.nearestParkingCenter(ref, fences: fences),
+               GeoGeometry.distanceMeters(ref, nearest) < 5000 {
+                dropPoint = nearest
+                saveDropPoint(nearest)
+            }
             dropAutoPlaced = false
         } else if dropPoint == nil {
             dropPoint = GeoGeometry.nearestParkingCenter(point, fences: fences) ?? point
@@ -881,6 +942,7 @@ final class AppModel: ObservableObject {
                 lastActionAt = Date()
                 markLocalBillsPaidWhileRiding()
                 statusText = "开锁成功"
+                Haptics.success()
                     log("开锁订单已确认：\(bikeNo)")
                 await refreshFences()
                 return
@@ -1092,6 +1154,7 @@ final class AppModel: ObservableObject {
             if !mac.isEmpty && mac != "null" { bleMap.put(bikeNo: actionBikeId, mac: mac) }
             lastActionAt = Date()
             statusText = "临时锁车已受理 · 订单与计时保持"
+            Haptics.success()
             log("临时锁车指令已受理")
         } else {
             statusText = self.actionError(raw, fallback: "临时锁车失败", expectedToken: token)
@@ -1135,6 +1198,7 @@ final class AppModel: ObservableObject {
             Settings.set("temp_lock_oid", "")
             lastActionAt = Date()
             statusText = code == "627" ? "车辆已在骑行中" : "继续骑行指令已受理 · 等待车锁响应"
+            Haptics.success()
             log(code == "627" ? "车辆已在骑行中，临停状态复位" : "继续骑行指令已受理")
         } else {
             statusText = self.actionError(raw, fallback: "继续骑行失败", expectedToken: token)
@@ -1177,6 +1241,7 @@ final class AppModel: ObservableObject {
         guard token == meituanToken else { return }
         if MeituanApi.responseCode(raw) == "0" {
             statusText = "响铃指令已发送，请留意车辆声音"
+            Haptics.success()
             log("响铃指令已受理：\(number)")
         } else {
             statusText = self.actionError(raw, fallback: "响铃失败", expectedToken: token)
@@ -1629,6 +1694,7 @@ final class AppModel: ObservableObject {
         stopRideTimer()
         lastActionAt = Date()
         statusText = "还车成功"
+        Haptics.success()
         log("物理关锁或服务端订单结束已确认")
         await refreshNearby(force: true)
         await loadBills(showBusy: false)
