@@ -101,12 +101,9 @@ final class AppModel: ObservableObject {
     private var gridSampling = false
     /// 采样期间又收到的新中心点：本轮结束后立刻补跑，避免丢弃导致车辆停在旧位置。
     private var pendingNearbyPoint: GeoPoint?
-    private var lastNearbyFailedAt = Date.distantPast
     private var loggedFirstFix = false
     /// 靠近车辆只提醒一次，离开 150 米后复位（与 Android nearbyNotified 一致）
     private var nearbyNotified = false
-    /// 附近采样被 WAF 403 限流后的静默期，避免持续重试加重封禁
-    private var blockedUntil: Date?
     /// 列表续航已经请求过的 distId，避免滚动时重复打详情接口
     private var rangeRequested = Set<String>()
     private var bleBatteries: [String: Int] = [:]
@@ -440,8 +437,6 @@ final class AppModel: ObservableObject {
     }
 
     func refreshNearby(force: Bool, at override: GeoPoint? = nil) async {
-        // 被 WAF 403 限流期间直接跳过，避免继续轰炸延长封禁。
-        if let blockedUntil, Date() < blockedUntil { return }
         let point = override ?? mapCenter ?? location.gcj
         guard let point, (!busy || force) else { return }
         // 采样一轮要发几百个请求，必须限频：地图拖动会高频触发，
@@ -474,7 +469,7 @@ final class AppModel: ObservableObject {
         await worker.value
     }
 
-    private func performNearbySample(at point: GeoPoint, retry: Bool = true) async {
+    private func performNearbySample(at point: GeoPoint) async {
         mapStateText = "地图：网格采样中…"
         let loginGeneration = meituanLoginGeneration
         if let lastGridCenter, GeoGeometry.distanceMeters(lastGridCenter, point) > 2500 {
@@ -493,9 +488,8 @@ final class AppModel: ObservableObject {
         let cosLat = max(0.01, cos(point.lat * .pi / 180))
         let metersPerPixel = 156543.03392 * cosLat / pow(2, mapZoom)
         let span = max(width, height) * metersPerPixel
-        // 单点覆盖半径 1000 米，点距保持在 150 米左右即可无遗漏覆盖全屏；
-        // 12×12=144 个点足够，比安卓的 18×18 少一半请求，降低被 WAF 限流的概率。
-        let n = min(12, max(6, Int(ceil(span / 150)) + 1))
+        // 与 Android GridSampler 完全一致：GRID_STEP_M=90、GRID_N=18
+        let n = min(18, max(6, Int(ceil(span / 90)) + 1))
         let half = n / 2
         let lo = -half, hi = n - 1 - half
         let denominator = Double(max(1, n - 1))
@@ -510,49 +504,19 @@ final class AppModel: ObservableObject {
         }
 
         let api = self.api
-        // 与 Android GridSampler 的 32 线程池一致：并发滑动窗口。
-        let maxConcurrent = 8
+        // 与 Android GridSampler 的 FETCH_MAX=32 一致：32 路并发滑动窗口。
+        let maxConcurrent = 32
         var values = [String](repeating: "", count: points.count)
         var nextIndex = 0
-        func samplePath(_ index: Int) -> (String, String) {
-            let sample = points[index]
-            return (String(format: "%.6f", sample.lat), String(format: "%.6f", sample.lng))
-        }
-        // 先用中心点做探针：被 WAF 403 时继续把 324 个请求打出去只会加重封禁，
-        // 表现就是整轮“324 个采样点无有效响应”，还会让车越采越少。
-        let centerIndex = points.count / 2
-        var probeRaw = ""
-        var blocked = false
-        for attempt in 0..<3 {
-            let (lat, lng) = samplePath(centerIndex)
-            probeRaw = await api.nearbyBikesRaw(token: "", lat: lat, lng: lng)
-            values[centerIndex] = probeRaw
-            blocked = probeRaw.hasPrefix("HTTP403") || probeRaw.contains("403 Forbidden")
-            guard blocked else { break }
-            if attempt < 2 {
-                // 2 秒、4 秒退避后再探，仍被拦就放弃本轮，等下一轮地图事件再采。
-                let wait = UInt64(2_000_000_000) << UInt64(attempt)
-                try? await Task.sleep(nanoseconds: wait)
-            }
-        }
-        if blocked {
-            blockedUntil = Date().addingTimeInterval(45)
-            mapStateText = "地图：采样被限流，稍后自动重试"
-            if lastNearbyFailedAt == .distantPast
-                || Date().timeIntervalSince(lastNearbyFailedAt) > 30 {
-                lastNearbyFailedAt = Date()
-                log("附近车辆加载失败：\(points.count) 个采样点被 403 限流，\(45) 秒后自动重试")
-            }
-            return
-        }
         await withTaskGroup(of: (Int, String).self) { group in
             for _ in 0..<min(maxConcurrent, points.count) {
                 let index = nextIndex
                 nextIndex += 1
-                if index == centerIndex { continue }
-                let (lat, lng) = samplePath(index)
+                let sample = points[index]
                 group.addTask {
-                    let raw = await api.nearbyBikesRaw(token: "", lat: lat, lng: lng)
+                    let raw = await api.nearbyBikesRaw(token: "",
+                                                       lat: String(format: "%.6f", sample.lat),
+                                                       lng: String(format: "%.6f", sample.lng))
                     return (index, raw)
                 }
             }
@@ -561,10 +525,11 @@ final class AppModel: ObservableObject {
                 guard nextIndex < points.count else { continue }
                 let next = nextIndex
                 nextIndex += 1
-                if next == centerIndex { continue }
-                let (lat, lng) = samplePath(next)
+                let sample = points[next]
                 group.addTask {
-                    let raw = await api.nearbyBikesRaw(token: "", lat: lat, lng: lng)
+                    let raw = await api.nearbyBikesRaw(token: "",
+                                                       lat: String(format: "%.6f", sample.lat),
+                                                       lng: String(format: "%.6f", sample.lng))
                     return (next, raw)
                 }
             }
@@ -579,26 +544,13 @@ final class AppModel: ObservableObject {
             responses.map { ($0, MeituanApi.parseBikePins($0, grid: 0)) }
         }.value
 
-        var successCount = 0
-        var observedIds = Set<String>()
         var firstRaw = ""
-        var firstError = ""
-        var firstUnexpected = ""
         for (raw, pins) in parsed {
-            if raw.hasPrefix("ERR") {
-                if firstError.isEmpty { firstError = raw }
-                continue
-            }
-            guard raw.contains("\"bike\"") else {
-                // 200 但不含 bike：记录服务端原始响应，便于定位是风控、限流还是参数问题。
-                if firstUnexpected.isEmpty, !raw.isEmpty { firstUnexpected = raw }
-                continue
-            }
-            successCount += 1
+            if raw.hasPrefix("ERR") { continue }
+            guard raw.contains("\"bike\"") else { continue }
             if firstRaw.isEmpty { firstRaw = raw }
             for pin in pins {
                 guard !pin.distId.isEmpty else { continue }
-                observedIds.insert(pin.distId)
                 if let old = bikeInventory[pin.distId] {
                     var updated = pin
                     if updated.remainMileage < 0 { updated.remainMileage = old.remainMileage }
@@ -609,23 +561,17 @@ final class AppModel: ObservableObject {
                 }
             }
         }
-        // 覆盖率够时就清理过期车辆：网格点间隔 90 米、单点半径 1000 米，点位高度重叠，
-        // 少量点位失败不会误删。要求 100% 成功会让陈旧车辆一直累积到上限。
-        if successCount * 5 >= points.count * 4 {
-            bikeInventory = BikeInventoryLogic.removingStale(
-                bikeInventory, observedIds: observedIds, samplePoints: points)
-        }
         func byDistance(_ bike: BikePin) -> Double {
             GeoGeometry.distanceMeters(point, GeoPoint(lat: bike.lat, lng: bike.lng))
         }
+        // 与 Android GridSampler.flush 一致：累积全集超过 3000 时按距离裁剪到 2000。
         if bikeInventory.count > 3000 {
             let keep = bikeInventory.values.sorted { byDistance($0) < byDistance($1) }.prefix(2000)
             bikeInventory = Dictionary(uniqueKeysWithValues: keep.map { ($0.distId, $0) })
         }
-        // 与 Android 一致：地图最多显示最近 2000 辆（累计超出时再裁剪）。
+        // 地图最多显示最近 2000 辆。
         let sorted = bikeInventory.values.sorted { byDistance($0) < byDistance($1) }.prefix(2000).map { $0 }
-        // 部分点位失败时 sorted 可能为空，这时不能把地图清空，否则会看到车辆忽有忽无。
-        if successCount > 0, !sorted.isEmpty || bikes.isEmpty { bikes = sorted }
+        bikes = sorted
         // 逐辆写盘会在主线程反复 open/write/close，几千次必然卡顿；改成批量并放到后台。
         let pairs = sorted.filter { !$0.mac.isEmpty && !$0.bikeNo.isEmpty }
             .map { (bikeNo: $0.bikeNo, mac: $0.mac) }
@@ -636,32 +582,8 @@ final class AppModel: ObservableObject {
         if !firstRaw.isEmpty, MeituanApi.hasPricing(firstRaw) {
             pricing = MeituanApi.parsePricing(firstRaw)
         }
-        if successCount == 0, sorted.isEmpty {
-            // 整轮失败常见于瞬时风控/网络抖动：先退避 1.2 秒用小并发重试一次，
-            // 仍失败才写运行日志（Android 同样不弹提示打断用户）。
-            if retry {
-                try? await Task.sleep(nanoseconds: 1_200_000_000)
-                guard loginGeneration == meituanLoginGeneration else { return }
-                await performNearbySample(at: point, retry: false)
-                return
-            }
-            mapStateText = "地图：采样失败"
-            if lastNearbyFailedAt == .distantPast
-                || Date().timeIntervalSince(lastNearbyFailedAt) > 30 {
-                lastNearbyFailedAt = Date()
-                var detail = ""
-                if !firstError.isEmpty {
-                    detail = "，首个错误：" + String(firstError.prefix(80))
-                } else if !firstUnexpected.isEmpty {
-                    detail = "，首个响应：" + String(firstUnexpected.prefix(120))
-                }
-                log("附近车辆加载失败：\(points.count) 个采样点无有效响应\(detail)")
-            }
-        } else {
-            mapStateText = "地图：显示 \(bikes.count) / 累计 \(bikeInventory.count) 辆"
-            // Android 每轮采样完成都会记一条，便于对照“显示/累计”的增长。
-            log("采样完成：显示 \(bikes.count) 辆，累计 \(bikeInventory.count) 辆")
-        }
+        mapStateText = "地图：显示 \(bikes.count) / 累计 \(bikeInventory.count) 辆"
+        log("采样完成：显示 \(bikes.count) 辆，累计 \(bikeInventory.count) 辆")
         lock.refreshBatteries()
         Task { [weak self] in await self?.refreshBikeListDetails() }
         await refreshFences(at: point)
