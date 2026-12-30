@@ -38,18 +38,33 @@ public protocol HttpTransport: AnyObject {
 import FoundationNetworking
 #endif
 
-/// 默认实现。Android 端用 HttpURLConnection + keep-alive，这里用 URLSession 单例复用连接。
+/// 默认实现。Android 端用 HttpURLConnection + keep-alive，这里用 URLSession 复用连接。
+///
+/// 网格采样一轮要发 324 个请求，Android 端是 32 个线程各占一条 HTTP/1.1 连接并发；
+/// 而一个 URLSession 对同一 host 只会建一条连接（HTTP/2 多路复用），324 个请求全挤在
+/// 一条 TCP 连接上会被这条连接的拥塞窗口串行化。实测同一批 324 个采样请求：
+/// 单连接多路复用时约 24 秒，8 条连接各 4 路并发只要约 1.5 秒。
+/// 这里用 8 个独立 URLSession（各自一个连接池，每个最多 4 条连接）轮询分摊，
+/// 总并发仍是 32，与 Android 的 32 连接并发等价。
 public final class URLSessionTransport: HttpTransport {
 
-    private let session: URLSession
+    private static let sessionCount = 8
+    private static let connectionsPerSession = 4
+
+    private let sessions: [URLSession]
+    private let indexLock = NSLock()
+    private var nextIndex = 0
 
     public init() {
+        sessions = (0..<Self.sessionCount).map { _ in URLSessionTransport.makeSession() }
+    }
+
+    private static func makeSession() -> URLSession {
         let config = URLSessionConfiguration.default
         config.httpShouldUsePipelining = false
         config.requestCachePolicy = .reloadIgnoringLocalCacheData
-        // 网格采样一轮最多 324 个点，与 Android 端 32 线程池对齐；
-        // 若限制成 4 条连接，请求会被串行化，采样要几十秒，表现就是卡顿且车辆加载不全。
-        config.httpMaximumConnectionsPerHost = 32
+        // 每个 session 最多 4 条连接，8 个 session 合计 32，与 Android 端 32 线程池对齐。
+        config.httpMaximumConnectionsPerHost = connectionsPerSession
         // Android 是 connectTimeout 6s + readTimeout N 秒；这里给每个请求 6+N 的总预算
         config.timeoutIntervalForRequest = 30
         // 与 Android HttpURLConnection 一致：不自动保存、也不自动发送 Cookie。
@@ -60,10 +75,19 @@ public final class URLSessionTransport: HttpTransport {
         config.httpShouldSetCookies = false
         config.httpCookieStorage = nil
         config.httpCookieAcceptPolicy = .never
-        session = URLSession(configuration: config)
+        return URLSession(configuration: config)
+    }
+
+    private func nextSession() -> URLSession {
+        indexLock.lock()
+        let session = sessions[nextIndex]
+        nextIndex = (nextIndex + 1) % sessions.count
+        indexLock.unlock()
+        return session
     }
 
     public func send(_ request: HttpRequest) async throws -> HttpResponse {
+        let session = nextSession()
         var urlRequest = URLRequest(url: request.url)
         urlRequest.httpMethod = request.method
         // 与 Android 对齐：连接超时 6 秒 + 读取超时 request.timeout

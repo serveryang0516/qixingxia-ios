@@ -637,6 +637,7 @@ final class AppModel: ObservableObject {
     private func performNearbySample(at point: GeoPoint) async {
         // Android fetchOne 入队后还会复查 paused，这里同样再判一次
         guard !busy else { return }
+        let startedAt = Date()
         mapStateText = "地图：网格采样中…"
         let loginGeneration = meituanLoginGeneration
         if let lastGridCenter, GeoGeometry.distanceMeters(lastGridCenter, point) > 2500 {
@@ -771,7 +772,11 @@ final class AppModel: ObservableObject {
             Task.detached(priority: .utility) { store.putMany(pairs) }
         }
         mapStateText = "地图：显示 \(bikes.count) / 累计 \(bikeInventory.count) 辆"
-        log("采样完成：显示 \(bikes.count) 辆，累计 \(bikeInventory.count) 辆")
+        // 带上耗时和请求数：用户反馈「挪一下要等很久」时，可直接从日志判断
+        // 时间花在网络上还是排在队列里，不必再猜。
+        let cost = String(format: "%.1f", Date().timeIntervalSince(startedAt))
+        log("采样完成：显示 \(bikes.count) 辆，累计 \(bikeInventory.count) 辆，"
+            + "耗时 \(cost) 秒 / \(points.count) 个点")
         lock.refreshBatteries()
     }
 
@@ -871,7 +876,9 @@ final class AppModel: ObservableObject {
         mapCenter = point
         mapMoveTask?.cancel()
         mapMoveTask = Task { [weak self] in
-            try? await Task.sleep(nanoseconds: 700_000_000)
+            // 与 Android 的相机变化回调一致：手势结束后 postDelayed 250ms 就采样，
+            // 这里原来是 700ms，等于每次挪地图都多等半秒才发请求。
+            try? await Task.sleep(nanoseconds: 250_000_000)
             guard !Task.isCancelled else { return }
             await self?.refreshNearby(force: true, at: point)
         }
