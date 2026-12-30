@@ -15,6 +15,8 @@ struct AppMapView: View {
     var satellite: Bool
     var focusPoint: GeoPoint?
     var focusVersion: Int
+    /// focus 之后是否恢复 GPS 跟随：回到我的位置为 true，定位到指定车辆为 false
+    var focusFollowGPS: Bool
     var crosshairVersion: Int
     var onSelectBike: (BikePin, Bool) -> Void
     var onDropMoved: (GeoPoint) -> Void
@@ -35,6 +37,7 @@ struct AppMapView: View {
             satellite: satellite,
             focusPoint: focusPoint,
             focusVersion: focusVersion,
+            focusFollowGPS: focusFollowGPS,
             crosshairVersion: crosshairVersion,
             onSelectBike: onSelectBike,
             onDropMoved: onDropMoved,
@@ -54,6 +57,7 @@ struct AppMapView: View {
             satellite: satellite,
             focusPoint: focusPoint,
             focusVersion: focusVersion,
+            focusFollowGPS: focusFollowGPS,
             crosshairVersion: crosshairVersion,
             onSelectBike: onSelectBike,
             onDropMoved: onDropMoved,
@@ -101,6 +105,8 @@ struct AMapBikeMapView: UIViewRepresentable {
     var satellite: Bool
     var focusPoint: GeoPoint?
     var focusVersion: Int
+    /// focus 之后是否恢复 GPS 跟随：回到我的位置为 true，定位到指定车辆为 false
+    var focusFollowGPS: Bool
     var crosshairVersion: Int
     var onSelectBike: (BikePin, Bool) -> Void
     var onDropMoved: (GeoPoint) -> Void
@@ -131,7 +137,8 @@ struct AMapBikeMapView: UIViewRepresentable {
                                   bleBikes: bleBikes, selectedDistId: selectedDistId,
                                   dropPoint: dropPoint, dropLocked: dropLocked,
                                   satellite: satellite, focusPoint: focusPoint,
-                                  focusVersion: focusVersion, crosshairVersion: crosshairVersion)
+                                  focusVersion: focusVersion, focusFollowGPS: focusFollowGPS,
+                                  crosshairVersion: crosshairVersion)
     }
 
     func makeCoordinator() -> Coordinator {
@@ -213,7 +220,7 @@ struct AMapBikeMapView: UIViewRepresentable {
         func apply(userPoint: GeoPoint?, bikes: [BikePin], fences: [Fence],
                    bleBikes: [String], selectedDistId: String?, dropPoint: GeoPoint?,
                    dropLocked: Bool, satellite: Bool, focusPoint: GeoPoint?, focusVersion: Int,
-                   crosshairVersion: Int) {
+                   focusFollowGPS: Bool, crosshairVersion: Int) {
             guard let mapView else { return }
             currentFences = fences
 
@@ -231,8 +238,10 @@ struct AMapBikeMapView: UIViewRepresentable {
             if focusVersion != lastFocusVersion {
                 lastFocusVersion = focusVersion
                 if let focusPoint {
-                    // 与 Android backToMyLocation 一致：主动定位后恢复 GPS 跟随
-                    userMovedMap = false
+                    // 回到我的位置才恢复 GPS 跟随；定位到指定车辆时必须停止跟随，
+                    // 否则下一次 updateUIView 里 updateUser 会把中心又拉回定位点，
+                    // 表现为「提示已定位到车辆，但地图没有移过去」。
+                    userMovedMap = !focusFollowGPS
                     didAutoCenter = true
                     mapView.setCenter(
                         CLLocationCoordinate2D(latitude: focusPoint.lat, longitude: focusPoint.lng),

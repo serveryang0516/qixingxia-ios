@@ -78,6 +78,8 @@ final class AppModel: ObservableObject {
     @Published var satellite = false
     @Published var focusPoint: GeoPoint?
     @Published var focusVersion = 0
+    /// focus 之后是否恢复 GPS 跟随：回到我的位置为 true，定位到指定车辆为 false
+    @Published var focusFollowGPS = true
     @Published var searchHistory: [String] = []
     @Published private(set) var logs: [String] = []
     @Published var bleUploadEnabled = true {
@@ -895,6 +897,7 @@ final class AppModel: ObservableObject {
             Settings.set("pinned_bike", bike.bikeNo)
         }
         if moveMap {
+            focusFollowGPS = false
             focusPoint = GeoPoint(lat: bike.lat, lng: bike.lng)
             focusVersion += 1
         }
@@ -933,6 +936,7 @@ final class AppModel: ObservableObject {
             statusText = "等待定位"
             return
         }
+        focusFollowGPS = true
         focusPoint = GeoPoint(lat: point.lat, lng: point.lng)
         focusVersion += 1
         // 与 Android backToMyLocation 一致

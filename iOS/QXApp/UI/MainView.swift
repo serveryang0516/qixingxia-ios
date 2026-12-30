@@ -49,6 +49,7 @@ struct MainView: View {
                 satellite: model.satellite,
                 focusPoint: model.focusPoint,
                 focusVersion: model.focusVersion,
+                focusFollowGPS: model.focusFollowGPS,
                 crosshairVersion: crosshairVersion,
                 onSelectBike: { bike, userPicked in
                     // 与 Android OnBikeClick 一致：罗盘开启时点地图车辆走服务端编号直查，

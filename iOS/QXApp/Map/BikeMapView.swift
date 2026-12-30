@@ -17,6 +17,8 @@ struct BikeMapView: UIViewRepresentable {
     var satellite: Bool
     var focusPoint: GeoPoint?
     var focusVersion: Int
+    /// focus 之后是否恢复 GPS 跟随：回到我的位置为 true，定位到指定车辆为 false
+    var focusFollowGPS: Bool
     var crosshairVersion: Int
     var onSelectBike: (BikePin, Bool) -> Void
     var onDropMoved: (GeoPoint) -> Void
@@ -52,7 +54,8 @@ struct BikeMapView: UIViewRepresentable {
                                   bleBikes: bleBikes, selectedDistId: selectedDistId,
                                   dropPoint: dropPoint, dropLocked: dropLocked,
                                   satellite: satellite, focusPoint: focusPoint,
-                                  focusVersion: focusVersion, crosshairVersion: crosshairVersion)
+                                  focusVersion: focusVersion, focusFollowGPS: focusFollowGPS,
+                                  crosshairVersion: crosshairVersion)
     }
 
     func makeCoordinator() -> Coordinator {
@@ -162,7 +165,7 @@ struct BikeMapView: UIViewRepresentable {
         func apply(userPoint: GeoPoint?, bikes: [BikePin], fences: [Fence],
                    bleBikes: [String], selectedDistId: String?, dropPoint: GeoPoint?,
                    dropLocked: Bool, satellite: Bool, focusPoint: GeoPoint?, focusVersion: Int,
-                   crosshairVersion: Int) {
+                   focusFollowGPS: Bool, crosshairVersion: Int) {
             guard let mapView else { return }
 
             updateUser(userPoint)
@@ -179,8 +182,9 @@ struct BikeMapView: UIViewRepresentable {
             if focusVersion != lastFocusVersion {
                 lastFocusVersion = focusVersion
                 if let focusPoint {
-                    // 与 Android backToMyLocation 一致：主动定位后恢复 GPS 跟随
-                    userMovedMap = false
+                    // 回到我的位置才恢复 GPS 跟随；定位到指定车辆时必须停止跟随，
+                    // 否则紧随其后的 updateUser 会把中心又拉回定位点。
+                    userMovedMap = !focusFollowGPS
                     didAutoCenter = true
                     mapView.setCenter(CLLocationCoordinate2D(latitude: focusPoint.lat, longitude: focusPoint.lng),
                                       animated: true)
@@ -634,7 +638,10 @@ enum MapArt {
             cg.setStrokeColor((selected ? blue : UIColor.white).cgColor)
             cg.setLineWidth(selected ? 2.67 : 1.67)
             cg.strokeEllipse(in: CGRect(x: cx - r, y: cy - r, width: r * 2, height: r * 2))
-            ("🚲" as NSString).draw(in: CGRect(x: cx - 6.67, y: cy - 2.33, width: 13.33, height: 13.33),
+            // 与 Android drawText("🚲", cx, cy + 14, textSize 40) 同一位置：
+            // 安卓以基线定位，字符视觉中心落在圆心 cy 上；iOS 的 draw(in:) 按矩形居中，
+            // 原来写成 cy - 2.33 会让自行车图标整体沉到圆底，看起来和下方编号牌错位。
+            ("🚲" as NSString).draw(in: CGRect(x: cx - 6.67, y: cy - 6.67, width: 13.33, height: 13.33),
                                     withAttributes: [.font: UIFont.systemFont(ofSize: 13.33)])
             if pin.battery >= 0 {
                 let barW: CGFloat = 19.33
