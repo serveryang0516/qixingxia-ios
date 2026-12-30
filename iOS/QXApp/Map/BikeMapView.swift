@@ -638,11 +638,15 @@ enum MapArt {
             cg.setStrokeColor((selected ? blue : UIColor.white).cgColor)
             cg.setLineWidth(selected ? 2.67 : 1.67)
             cg.strokeEllipse(in: CGRect(x: cx - r, y: cy - r, width: r * 2, height: r * 2))
-            // 与 Android drawText("🚲", cx, cy + 14, textSize 40) 同一位置：
-            // 安卓以基线定位，字符视觉中心落在圆心 cy 上；iOS 的 draw(in:) 按矩形居中，
-            // 原来写成 cy - 2.33 会让自行车图标整体沉到圆底，看起来和下方编号牌错位。
-            ("🚲" as NSString).draw(in: CGRect(x: cx - 6.67, y: cy - 6.67, width: 13.33, height: 13.33),
-                                    withAttributes: [.font: UIFont.systemFont(ofSize: 13.33)])
+            // 与 Android drawText("🚲", cx, cy + 14, textSize 40) 同一位置：字符视觉中心落在圆心。
+            // 用实测包围盒居中，避免 emoji 的 bearing 让它相对编号牌左右偏移。
+            let emoji = "🚲" as NSString
+            let emojiAttributes: [NSAttributedString.Key: Any] = [
+                .font: UIFont.systemFont(ofSize: 13.33)
+            ]
+            let emojiSize = emoji.size(withAttributes: emojiAttributes)
+            emoji.draw(at: CGPoint(x: cx - emojiSize.width / 2, y: cy - emojiSize.height / 2),
+                       withAttributes: emojiAttributes)
             if pin.battery >= 0 {
                 let barW: CGFloat = 19.33
                 let barH: CGFloat = 4

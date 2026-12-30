@@ -576,7 +576,8 @@ final class AppModel: ObservableObject {
         currentBikeNo = identity.bikeNo
         if rideTimer == nil || previousOrder != state.orderId {
             let start = state.startedAt > 0
-                ? Date(timeIntervalSince1970: state.startedAt / 1000) : Date()
+                ? Date(timeIntervalSince1970: state.startedAt / 1000)
+                : storedRideStart() ?? Date()
             startRideTimer(at: start)
         }
         if previousOrder != state.orderId {
@@ -1182,6 +1183,8 @@ final class AppModel: ObservableObject {
             currentBikeNo = identity.bikeNo
             if state.startedAt > 0 {
                 startRideTimer(at: Date(timeIntervalSince1970: state.startedAt / 1000))
+            } else if rideTimer == nil, let stored = storedRideStart() {
+                startRideTimer(at: stored)
             }
         }
         guard let point = location.gcj else { return false }
@@ -2248,6 +2251,12 @@ final class AppModel: ObservableObject {
         await loadBills(showBusy: false)
     }
 
+    /// 上次记下的骑行开始时间（服务端没给开始时间时用它续上计时）
+    private func storedRideStart() -> Date? {
+        guard let ms = Double(Settings.string("ride_start_ms")), ms > 0 else { return nil }
+        return Date(timeIntervalSince1970: ms / 1000)
+    }
+
     // MARK: - 骑行计时
 
     /// 计时按服务端订单开始时间对齐，外部开锁时也能显示真实骑行时长。
@@ -2255,6 +2264,9 @@ final class AppModel: ObservableObject {
         rideTimer?.invalidate()
         settlementSubtitle = ""
         rideStartedAt = start
+        // 持久化开始时间：服务端订单状态不带开始时间时，重进 App 也要接着原时长计时，
+        // 否则每次启动都会从 00:00 重新数。
+        Settings.set("ride_start_ms", String(Int64(start.timeIntervalSince1970 * 1000)))
         ridingSeconds = max(0, Int(Date().timeIntervalSince(start)))
         // 用 common mode，拖动地图或滚动列表时计时不能停。
         let timer = Timer(timeInterval: 1, repeats: true) { [weak self] _ in
@@ -2272,6 +2284,7 @@ final class AppModel: ObservableObject {
         rideTimer = nil
         rideStartedAt = nil
         ridingSeconds = 0
+        Settings.set("ride_start_ms", "")
     }
 
     var estimatedFee: Double {

@@ -187,6 +187,8 @@ struct AMapBikeMapView: UIViewRepresentable {
         private var didAutoCenter = false
         private var regionReady = false
         private var userMovedMap = false
+        /// 首次自动定位是否已经完成（用来顺手把比例尺拉到 16 级）
+        private var lastAutoCenterDone = false
         private var lastAutoId = ""
         /// 上一次回灌给 AppModel 的地图中心，用于掐断「回调→@Published→重算→再回调」的循环
         private var lastReportedCenter: CLLocationCoordinate2D?
@@ -286,6 +288,17 @@ struct AMapBikeMapView: UIViewRepresentable {
             let current = mapView.centerCoordinate
             if abs(current.latitude - coordinate.latitude) < 1e-6,
                abs(current.longitude - coordinate.longitude) < 1e-6 {
+                return
+            }
+            // 与 Android newLatLngZoom(..., 16) 一致：首次定位顺带把比例尺拉到 16 级，
+            // 否则会停在建图时的默认视野，看起来是「地图被缩放且没在当前位置」。
+            if !lastAutoCenterDone {
+                lastAutoCenterDone = true
+                mapView.setRegion(
+                    MACoordinateRegion(center: coordinate,
+                                       span: MACoordinateSpan(latitudeDelta: 0.0109,
+                                                              longitudeDelta: 0.0109)),
+                    animated: false)
                 return
             }
             mapView.setCenter(coordinate, animated: false)
