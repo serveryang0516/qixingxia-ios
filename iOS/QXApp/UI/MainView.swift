@@ -119,7 +119,10 @@ struct MainView: View {
             }
             .padding(.horizontal, 12)
 
+            // 与 Android 一致：卡片底边距屏幕物理底边 10dp（cardLp.bottomMargin = dp(10)）。
+            // 不忽略底部安全区时，卡片会被 home indicator 那 34pt 顶上去，看起来整体偏上。
             bottomOverlay
+                .ignoresSafeArea(edges: .bottom)
 
             if !toastText.isEmpty, headerHidden || panelCollapsed {
                 Text(toastText)
@@ -536,26 +539,30 @@ struct MainView: View {
         VStack(spacing: 0) {
             if !account.hasLocalAccount { accountBar }
 
-            // 与 Android bigRow 一致：大数字 + 副标题常驻，按状态切换文案
-            HStack {
-                VStack(alignment: .leading, spacing: 0) {
-                    if model.payBlocked {
-                        Text(unpaidBlockedText)
-                            .font(.system(size: 15, weight: .bold))
-                            .foregroundColor(QXColor.red)
-                            .lineLimit(2)
-                            .minimumScaleFactor(0.8)
-                    } else {
-                        Text(model.hasActiveOrder ? formattedRidingTime : "00:00")
-                            .font(.system(size: 36, weight: .bold))
+            // 与 Android bigRow 一致：默认 GONE（2560「默认不显示计时，开锁后才出现」），
+            // 开锁后 VISIBLE（5007），订单结束/未骑行再 GONE（5122）。
+            // 未开锁时整行（大数字 + 副标题）都不显示，只保留下面的选车行。
+            if model.hasActiveOrder || model.payBlocked {
+                HStack {
+                    VStack(alignment: .leading, spacing: 0) {
+                        if model.payBlocked {
+                            Text(unpaidBlockedText)
+                                .font(.system(size: 15, weight: .bold))
+                                .foregroundColor(QXColor.red)
+                                .lineLimit(2)
+                                .minimumScaleFactor(0.8)
+                        } else {
+                            Text(formattedRidingTime)
+                                .font(.system(size: 36, weight: .bold))
+                        }
+                        Text(rideSubtitle)
+                            .font(.system(size: 12))
+                            .foregroundColor(QXColor.sub)
                     }
-                    Text(rideSubtitle)
-                        .font(.system(size: 12))
-                        .foregroundColor(QXColor.sub)
+                    Spacer()
                 }
-                Spacer()
+                .padding(.top, 12)
             }
-            .padding(.top, 12)
 
             HStack(spacing: 0) {
                 BatteryBadge(level: displayedBattery)

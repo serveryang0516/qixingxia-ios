@@ -637,8 +637,11 @@ enum MapArt {
                 .foregroundColor: UIColor.white
             ]
             let text = suffix as NSString
-            let width = text.size(withAttributes: attributes).width
-            text.draw(at: CGPoint(x: (size.width - width) / 2, y: 1),
+            let textSize = text.size(withAttributes: attributes)
+            // 与 Android 一致：编码牌 y 95~117、文字基线在牌内 17px 处（pt 5.67）。
+            // 按实测行高上下居中正好落在这个基线（原来固定写 y:1，字会比牌心低约 2px）。
+            text.draw(at: CGPoint(x: (size.width - textSize.width) / 2,
+                                  y: (size.height - textSize.height) / 2),
                       withAttributes: attributes)
         }
         bikeCache.setObject(image, forKey: key)

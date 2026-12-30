@@ -123,6 +123,11 @@ struct AMapBikeMapView: UIViewRepresentable {
         map.showsCompass = false
         map.showsScale = false
         map.isRotateEnabled = false
+        // 与 Android MapHelper 一致：setRotateGesturesEnabled(false) + setTiltGesturesEnabled(false)。
+        // 高德的 camera 旋转手势就是双指纵向抬起/压平地图，本项目没关它，
+        // 所以缩放时稍微带一点竖向位移就把地图压成斜的视角。
+        map.isRotateCameraEnabled = false
+        map.cameraDegree = 0
         map.setRegion(Self.initialRegion, animated: false)
         context.coordinator.mapView = map
         context.coordinator.attachGestures(to: map)
@@ -649,7 +654,7 @@ struct AMapBikeMapView: UIViewRepresentable {
         }
 
         func mapView(_ mapView: MAMapView!, regionDidChangeAnimated animated: Bool) {
-            handleRegionChange(mapView)
+            handleRegionChange(mapView, fromUser: false)
         }
 
         /// 高德会额外告知这次变化是否来自用户手势。用户一旦拖动/缩放地图，
@@ -658,10 +663,21 @@ struct AMapBikeMapView: UIViewRepresentable {
         func mapView(_ mapView: MAMapView!, regionDidChangeAnimated animated: Bool,
                      wasUserAction: Bool) {
             if wasUserAction { userMovedMap = true }
-            handleRegionChange(mapView)
+            handleRegionChange(mapView, fromUser: wasUserAction)
         }
 
-        private func handleRegionChange(_ mapView: MAMapView) {
+        /// 手势结束后补判一次准星压车，等价于 Android 相机变化回调里 250ms 后的
+        /// autoPickAtCrosshair。拖动过程中区域每帧都在变，不能在那里对上千辆车逐个投影。
+        func mapView(_ mapView: MAMapView!, mapDidMoveByUser wasUserAction: Bool) {
+            pickCrosshair(mapView, userPicked: false, notifyEmpty: false, pad: 12)
+        }
+
+        /// 缩放结束同理（高德的手势结束回调是分开的）。
+        func mapView(_ mapView: MAMapView!, mapDidZoomByUser wasUserAction: Bool) {
+            pickCrosshair(mapView, userPicked: false, notifyEmpty: false, pad: 12)
+        }
+
+        private func handleRegionChange(_ mapView: MAMapView, fromUser: Bool) {
             guard regionReady || userMovedMap else { return }
             let center = mapView.centerCoordinate
             // 位置没变（布局重排、程序化移动）就不要回灌 mapCenter，
@@ -694,13 +710,19 @@ struct AMapBikeMapView: UIViewRepresentable {
                abs(last.zoom - metrics.0) < 0.01,
                abs(last.width - metrics.1) < 0.5,
                abs(last.height - metrics.2) < 0.5 {
-                pickCrosshair(mapView, userPicked: false, notifyEmpty: false, pad: 12)
+                if !fromUser {
+                    pickCrosshair(mapView, userPicked: false, notifyEmpty: false, pad: 12)
+                }
                 return
             }
             lastReportedMetrics = metrics
             onMapMetrics(zoom, Double(size.width), Double(size.height))
 
-            pickCrosshair(mapView, userPicked: false, notifyEmpty: false, pad: 12)
+            // 用户手势期间不做逐车投影（上千辆车每帧各投影一次会把拖动拖慢），
+            // 手势结束后由 mapDidMoveByUser 补判；程序化移动（定位、聚焦车辆）仍在这里判。
+            if !fromUser {
+                pickCrosshair(mapView, userPicked: false, notifyEmpty: false, pad: 12)
+            }
         }
 
         // MARK: 手势与工具

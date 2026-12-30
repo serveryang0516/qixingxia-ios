@@ -67,7 +67,10 @@ final class AppModel: ObservableObject {
     @Published var selectedBike: BikePin?
     @Published var findTarget: BikePin?
     @Published var compassEnabled = false
-    @Published var mapCenter: GeoPoint?
+    /// 地图中心只给采样和列表取值用，刻意不做 @Published：
+    /// 拖动时每一帧都会回调，发布出去会让整个主界面 body 每帧重算一遍（含上千辆车、
+    /// 围栏、红点的重新比对），表现就是拖动卡顿。安卓端同样只在 Canvas 回调里存字段。
+    var mapCenter: GeoPoint?
     var mapZoom: Double = 16
     var mapWidth: Double = 390
     var mapHeight: Double = 844
