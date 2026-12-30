@@ -341,13 +341,23 @@ struct AMapBikeMapView: UIViewRepresentable {
                     : bike.distId == (selectedDistId ?? "")
                 let flagged = !bike.bikeNo.isEmpty && ble.contains(bike.bikeNo)
                 if let annotation = bikeAnnotations[key] {
+                    let oldSelected = bikeModels[ObjectIdentifier(annotation)]?.selected ?? false
                     annotation.coordinate = coordinate
                     bikeModels[ObjectIdentifier(annotation)] = (bike, max(1, bike.count), selected, flagged)
-                    if let view = mapView.view(for: annotation) {
+                    if oldSelected != selected {
+                        // 高德的 zIndex 只在 viewForAnnotation / didAddAnnotationViews 里生效，
+                        // 运行时改无效。选中状态变化时换一个新的 annotation 重新添加，
+                        // 视图会按新层级重建，选中的车才能浮到其它车标上面。
+                        mapView.removeAnnotation(annotation)
+                        bikeModels.removeValue(forKey: ObjectIdentifier(annotation))
+                        let fresh = MAPointAnnotation()
+                        fresh.coordinate = coordinate
+                        bikeAnnotations[key] = fresh
+                        bikeModels[ObjectIdentifier(fresh)] = (bike, max(1, bike.count), selected, flagged)
+                        mapView.addAnnotation(fresh)
+                    } else if let view = mapView.view(for: annotation) {
                         view.image = MapArt.bike(pin: bike, selected: selected,
                                                  count: max(1, bike.count), ble: flagged)
-                        // 选中切换时同步层级，避免选中的车仍被周围的车标盖住
-                        view.zIndex = selected ? 100 : 0
                     }
                 } else {
                     let annotation = MAPointAnnotation()

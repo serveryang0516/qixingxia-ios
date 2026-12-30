@@ -267,29 +267,11 @@ final class AppModel: ObservableObject {
             dropPoint = GeoPoint(lat: lat, lng: lng)
             log("还车点保持原位置，不随定位移动")
         }
-        // 一次性迁移：旧版本在没有历史时会把红点吸附到当前城市，
-        // 导致默认红点跑到几百公里外。首次升级只纠正一次，之后尊重用户手动拖动的位置。
-        if Settings.string("drop_longxing_migrated").isEmpty {
-            Settings.set("drop_longxing_migrated", "1")
-            let fallback = GeoPoint(lat: 39.5072782, lng: 121.3251621)
-            if let point = dropPoint, GeoGeometry.distanceMeters(point, fallback) > 50_000 {
-                Settings.set("drop_lat", "")
-                Settings.set("drop_lng", "")
-                dropPoint = nil
-            }
-        }
-        // 与 Android restoreDrop 一致：没有历史还车点时固定摆到长兴岛的默认点，
-        // 不能跟随当前 GPS（用户在外地测试时红点会被拉到几百公里外）。
-        // 已缓存的围栏里有长兴岛附近 P 点就直接吸附，否则等围栏加载后再吸附。
-        if dropPoint == nil {
-            let fallback = GeoPoint(lat: 39.5072782, lng: 121.3251621)
-            if let nearest = GeoGeometry.nearestParkingCenter(fallback, fences: fences),
-               GeoGeometry.distanceMeters(fallback, nearest) < 5000 {
-                dropPoint = nearest
-            } else {
-                dropPoint = fallback
-                dropAutoPlaced = true
-            }
+        // 与 Android restoreDrop 一致：没有历史还车点时，以当前定位为参考找最近的 P 点中心，
+        // 没有围栏才用当前坐标。绝不能用固定的长兴岛默认点：用户在外地还车时，
+        // 红点会停在上海，提交上去的还是一千多公里外的坐标。
+        if dropPoint == nil, let fix = location.gcj {
+            restoreDropIfNeeded(at: GeoPoint(lat: fix.lat, lng: fix.lng))
         }
         lock.onObserved = { [weak self] bikeNo in
             guard let self else { return }
@@ -314,6 +296,11 @@ final class AppModel: ObservableObject {
                 self.loggedFirstFix = true
                 let accuracy = self.location.accuracy > 0 ? " (±\(Int(self.location.accuracy))m)" : ""
                 self.log("首次定位 \(self.location.latText),\(self.location.lngText)\(accuracy) [系统]")
+                // 与 Android restoreDrop 一致：没有历史还车点时，等首次定位后
+                // 以当前坐标找最近的 P 点，不能提前用固定的长兴岛默认点。
+                if let fix = self.location.gcj {
+                    self.restoreDropIfNeeded(at: GeoPoint(lat: fix.lat, lng: fix.lng))
+                }
             }
             self.checkNearbyBike()
             self.maybeFollowRefresh()
@@ -851,6 +838,23 @@ final class AppModel: ObservableObject {
             if let dropPoint { saveDropPoint(dropPoint) }
         }
         return true
+    }
+
+    /// 与 Android restoreDrop 一致：没有历史还车点时，以当前坐标为参考选最近的 P 点中心，
+    /// 没有围栏才退回当前坐标。
+    private func restoreDropIfNeeded(at point: GeoPoint) {
+        guard dropPoint == nil else { return }
+        if let nearest = GeoGeometry.nearestParkingCenter(point, fences: fences),
+           GeoGeometry.distanceMeters(point, nearest) < 5000 {
+            dropPoint = nearest
+            saveDropPoint(nearest)
+            log(String(format: "还车点已摆到最近 P 点中心 %.6f,%.6f", nearest.lat, nearest.lng))
+        } else {
+            dropPoint = point
+            saveDropPoint(point)
+            dropAutoPlaced = true
+            log(String(format: "还车点已摆到当前坐标 %.6f,%.6f", point.lat, point.lng))
+        }
     }
 
     func mapCenterDidChange(_ point: GeoPoint) {

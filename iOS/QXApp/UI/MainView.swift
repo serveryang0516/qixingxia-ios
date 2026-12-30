@@ -448,7 +448,8 @@ struct MainView: View {
             Text("距当前位置").font(.system(size: 10)).foregroundColor(QXColor.sub)
             Text(compassInfo)
                 .font(.system(size: 11))
-                .lineLimit(1)
+                .multilineTextAlignment(.center)
+                .lineLimit(2)
                 .padding(.top, 4)
         }
         .foregroundColor(QXColor.text)
@@ -789,8 +790,9 @@ struct MainView: View {
 
     private var compassInfo: String {
         guard let target = model.findTarget else { return "" }
-        let battery = target.battery >= 0 ? " · 电量 \(target.battery)%" : ""
-        return "编号 \(target.bikeNo)\(battery)"
+        // 面板宽 158，编号加电量放一行会被截断成「电量…」，拆成两行显示完整电量。
+        guard target.battery >= 0 else { return "编号 \(target.bikeNo)" }
+        return "编号 \(target.bikeNo)\n电量 \(target.battery)%"
     }
 
     private func formatDistance(_ value: Double) -> String {
