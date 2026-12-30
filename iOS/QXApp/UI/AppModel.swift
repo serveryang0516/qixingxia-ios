@@ -826,12 +826,12 @@ final class AppModel: ObservableObject {
         mapStateText = "地图：已找到 \(parkingCount) 个停车点"
         log("停车点已加载: \(parkingCount) 个" + (noParkCount > 0 ? "，禁停区 \(noParkCount) 个（红色）" : ""))
         if dropAutoPlaced, let ref = dropPoint {
-            // 只吸附 5 公里内的 P 点：缓存里可能只有外地的围栏，
-            // 不能因为“最近的 P 点在别的城市”就把长兴岛默认红点搬走。
-            if let nearest = GeoGeometry.nearestParkingCenter(ref, fences: fences),
-               GeoGeometry.distanceMeters(ref, nearest) < 5000 {
+            // 初始化时还没有围栏缓存、红点先落在当前坐标的情况；围栏到达后按安卓
+            // restoreDrop 的规则吸附到最近的 P 点中心（安卓不设距离上限）。
+            if let nearest = GeoGeometry.nearestParkingCenter(ref, fences: fences) {
                 dropPoint = nearest
                 saveDropPoint(nearest)
+                log(String(format: "还车点已摆到最近 P 点中心 %.6f,%.6f", nearest.lat, nearest.lng))
             }
             dropAutoPlaced = false
         } else if dropPoint == nil {
@@ -841,12 +841,11 @@ final class AppModel: ObservableObject {
         return true
     }
 
-    /// 与 Android restoreDrop 一致：没有历史还车点时，以当前坐标为参考选最近的 P 点中心，
-    /// 没有围栏才退回当前坐标。
+    /// 与 Android restoreDrop 完全一致：没有历史还车点时，取距离当前坐标最近的 P 点中心；
+    /// 没有围栏才退回当前坐标。安卓 for 循环里不设距离上限，这里同样不设。
     private func restoreDropIfNeeded(at point: GeoPoint) {
         guard dropPoint == nil else { return }
-        if let nearest = GeoGeometry.nearestParkingCenter(point, fences: fences),
-           GeoGeometry.distanceMeters(point, nearest) < 5000 {
+        if let nearest = GeoGeometry.nearestParkingCenter(point, fences: fences) {
             dropPoint = nearest
             saveDropPoint(nearest)
             log(String(format: "还车点已摆到最近 P 点中心 %.6f,%.6f", nearest.lat, nearest.lng))
@@ -854,7 +853,7 @@ final class AppModel: ObservableObject {
             dropPoint = point
             saveDropPoint(point)
             dropAutoPlaced = true
-            log(String(format: "还车点已摆到当前坐标 %.6f,%.6f", point.lat, point.lng))
+            log(String(format: "还车点已摆到默认坐标 %.6f,%.6f", point.lat, point.lng))
         }
     }
 
