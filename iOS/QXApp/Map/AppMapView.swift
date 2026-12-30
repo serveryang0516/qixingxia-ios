@@ -166,6 +166,13 @@ struct AMapBikeMapView: UIViewRepresentable {
 
         private var bikeAnnotations: [String: MAPointAnnotation] = [:]
         private var bikeModels: [ObjectIdentifier: (pin: BikePin, count: Int, selected: Bool, ble: Bool)] = [:]
+        /// 每辆车当前图标外观的指纹，外观没变就不重设 image（上千辆车时是主要卡顿来源）
+        private var bikeAppearance: [ObjectIdentifier: String] = [:]
+
+        static func appearanceKey(bike: BikePin, selected: Bool, flagged: Bool, count: Int) -> String {
+            let suffix = bike.bikeNo.count >= 4 ? String(bike.bikeNo.suffix(4)) : ""
+            return "\(bike.battery)|\(selected ? 1 : 0)|\(flagged ? 1 : 0)|\(count)|\(suffix)"
+        }
         private var dropAnnotation: MAPointAnnotation?
         private var meAnnotation: MAPointAnnotation?
         private var parkingAnnotations: [MAPointAnnotation] = []
@@ -344,6 +351,7 @@ struct AMapBikeMapView: UIViewRepresentable {
                 mapView.removeAnnotation(annotation)
                 bikeAnnotations.removeValue(forKey: key)
                 bikeModels.removeValue(forKey: ObjectIdentifier(annotation))
+                bikeAppearance.removeValue(forKey: ObjectIdentifier(annotation))
             }
 
             for (key, bike) in wanted {
@@ -353,9 +361,17 @@ struct AMapBikeMapView: UIViewRepresentable {
                     ? selectedKeys.contains(Self.coordinateKey(lat: bike.lat, lng: bike.lng))
                     : bike.distId == (selectedDistId ?? "")
                 let flagged = !bike.bikeNo.isEmpty && ble.contains(bike.bikeNo)
+                let appearance = Self.appearanceKey(bike: bike, selected: selected,
+                                                    flagged: flagged, count: max(1, bike.count))
                 if let annotation = bikeAnnotations[key] {
                     let oldSelected = bikeModels[ObjectIdentifier(annotation)]?.selected ?? false
-                    annotation.coordinate = coordinate
+                    let oldAppearance = bikeAppearance[ObjectIdentifier(annotation)]
+                    // 坐标没变就不重复赋值：高德每次改 coordinate 都会重排 marker，
+                    // 上千辆车每轮都赋值会明显卡顿。
+                    if abs(annotation.coordinate.latitude - bike.lat) > 1e-7
+                        || abs(annotation.coordinate.longitude - bike.lng) > 1e-7 {
+                        annotation.coordinate = coordinate
+                    }
                     bikeModels[ObjectIdentifier(annotation)] = (bike, max(1, bike.count), selected, flagged)
                     if oldSelected != selected {
                         // 高德的 zIndex 只在 viewForAnnotation / didAddAnnotationViews 里生效，
@@ -363,20 +379,24 @@ struct AMapBikeMapView: UIViewRepresentable {
                         // 视图会按新层级重建，选中的车才能浮到其它车标上面。
                         mapView.removeAnnotation(annotation)
                         bikeModels.removeValue(forKey: ObjectIdentifier(annotation))
+                        bikeAppearance.removeValue(forKey: ObjectIdentifier(annotation))
                         let fresh = MAPointAnnotation()
                         fresh.coordinate = coordinate
                         bikeAnnotations[key] = fresh
                         bikeModels[ObjectIdentifier(fresh)] = (bike, max(1, bike.count), selected, flagged)
                         mapView.addAnnotation(fresh)
-                    } else if let view = mapView.view(for: annotation) {
+                    } else if oldAppearance != appearance, let view = mapView.view(for: annotation) {
+                        // 外观没变就跳过：几千辆车每轮重设 image 是主要的卡顿来源。
                         view.image = MapArt.bike(pin: bike, selected: selected,
                                                  count: max(1, bike.count), ble: flagged)
+                        bikeAppearance[ObjectIdentifier(annotation)] = appearance
                     }
                 } else {
                     let annotation = MAPointAnnotation()
                     annotation.coordinate = coordinate
                     bikeAnnotations[key] = annotation
                     bikeModels[ObjectIdentifier(annotation)] = (bike, max(1, bike.count), selected, flagged)
+                    bikeAppearance[ObjectIdentifier(annotation)] = appearance
                     mapView.addAnnotation(annotation)
                 }
             }

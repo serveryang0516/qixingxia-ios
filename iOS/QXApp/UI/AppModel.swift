@@ -579,6 +579,16 @@ final class AppModel: ObservableObject {
                 ? Date(timeIntervalSince1970: state.startedAt / 1000)
                 : storedRideStart() ?? Date()
             startRideTimer(at: start)
+        } else if state.startedAt > 0 {
+            // 与 Android startRideTimerAt 一致：拿到服务端订单开始时间后重新对齐。
+            // 开锁瞬间用的是本地时间，订单号不变时上面的分支不会触发，
+            // 这里保证计时与服务端真正对齐（偏差超过 1.5 秒才重设）。
+            let serverStart = Date(timeIntervalSince1970: state.startedAt / 1000)
+            if let current = rideStartedAt,
+               abs(current.timeIntervalSince(serverStart)) > 1.5 {
+                startRideTimer(at: serverStart)
+                log("计时对齐订单开始时间：\(Int(Date().timeIntervalSince(serverStart)))s")
+            }
         }
         if previousOrder != state.orderId {
             if !tempLocked { Settings.set("temp_lock_oid", "") }
@@ -1140,7 +1150,12 @@ final class AppModel: ObservableObject {
                 Settings.set("temp_lock_oid", "")
                 inputBikeNo = bikeNo
                 Settings.set("pinned_bike", bikeNo)
-                startRideTimer()
+                // 与 Android 一致：开锁确认时就尝试用订单里的开始时间对齐计时，
+                // 解析不到才退回本地时间。
+                let orderStart = MeituanApi.rideStartMillis(query)
+                startRideTimer(at: orderStart > 0
+                               ? Date(timeIntervalSince1970: Double(orderStart) / 1000)
+                               : Date())
                 lastActionAt = Date()
                 markLocalBillsPaidWhileRiding()
                 statusText = "开锁订单已确认 · \(String(confirmedOrder.suffix(6)))"
@@ -1158,7 +1173,10 @@ final class AppModel: ObservableObject {
 
         // command 已返回订单号时先进入待确认骑行态，避免诱导用户重复下单。
         if !currentOrderId.isEmpty {
-            startRideTimer()
+            let orderStart = MeituanApi.rideStartMillis(query)
+            startRideTimer(at: orderStart > 0
+                           ? Date(timeIntervalSince1970: Double(orderStart) / 1000)
+                           : Date())
             lastActionAt = Date()
         }
         statusText = "开锁结果待确认，请勿重复操作"
