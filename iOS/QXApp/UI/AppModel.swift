@@ -269,7 +269,7 @@ final class AppModel: ObservableObject {
         }
         // 与 Android restoreDrop 一致：没有历史还车点时，以当前定位为参考找最近的 P 点中心，
         // 没有围栏才用当前坐标。绝不能用固定的长兴岛默认点：用户在外地还车时，
-        // 红点会停在上海，提交上去的还是一千多公里外的坐标。
+        // 红点会停在大连瓦房店长兴岛，提交上去的还是两千多公里外的坐标。
         if dropPoint == nil, let fix = location.gcj {
             restoreDropIfNeeded(at: GeoPoint(lat: fix.lat, lng: fix.lng))
         }
