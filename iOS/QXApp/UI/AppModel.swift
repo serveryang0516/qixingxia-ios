@@ -1173,7 +1173,7 @@ final class AppModel: ObservableObject {
 
         // command 已返回订单号时先进入待确认骑行态，避免诱导用户重复下单。
         if !currentOrderId.isEmpty {
-            let orderStart = MeituanApi.rideStartMillis(query)
+            let orderStart = MeituanApi.rideStartMillis(command)
             startRideTimer(at: orderStart > 0
                            ? Date(timeIntervalSince1970: Double(orderStart) / 1000)
                            : Date())
