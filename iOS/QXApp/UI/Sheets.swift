@@ -1788,6 +1788,7 @@ struct ScanSheet: View {
                         .position(x: side / 2, y: 2 + (side - 4) * lineProgress)
                 }
                 .frame(width: side, height: side).clipped().position(x: hole.midX, y: hole.midY)
+                .allowsHitTesting(false)
 
                 VStack {
                     HStack {
@@ -1813,6 +1814,8 @@ struct ScanSheet: View {
                 }
                 .multilineTextAlignment(.center).padding(.horizontal, 30)
                 .position(x: geo.size.width / 2, y: hole.maxY + 47)
+                // .position 会让提示文字撑满全屏，不加这句会挡住下方「确定」按钮的点击
+                .allowsHitTesting(false)
 
                 if !pendingBikeNo.isEmpty {
                     if resultCollapsed {
@@ -1971,10 +1974,14 @@ struct ScanResultPanel: View {
             Text("车牌号：\(bikeNo)").font(.system(size: 13))
                 .foregroundColor(Color(red: 0x5B / 255, green: 0x5F / 255, blue: 0x69 / 255))
                 .frame(maxWidth: .infinity, alignment: .leading).padding(.top, 8)
-            Button("确定", action: onConfirm)
-                .font(.system(size: 16, weight: .bold)).foregroundColor(QXColor.text)
-                .frame(maxWidth: .infinity).frame(height: 50)
-                .background(QXColor.yellow, in: RoundedRectangle(cornerRadius: 26)).padding(.top, 16)
+            Button(action: onConfirm) {
+                Text("确定")
+                    .font(.system(size: 16, weight: .bold)).foregroundColor(QXColor.text)
+                    .frame(maxWidth: .infinity).frame(height: 50)
+                    .background(QXColor.yellow, in: RoundedRectangle(cornerRadius: 26))
+            }
+            .buttonStyle(.plain)
+            .padding(.top, 16)
         }
         .padding(.horizontal, 20).padding(.top, 16).padding(.bottom, 18)
         .background(Color.white, in: RoundedRectangle(cornerRadius: 20))

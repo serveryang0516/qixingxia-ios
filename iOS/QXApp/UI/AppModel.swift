@@ -1498,7 +1498,17 @@ final class AppModel: ObservableObject {
             return nil
         }
         let token = meituanToken
-        guard !busy else { return nil }
+        // 采样每轮要持续几秒，busy 期间直接返回会让「扫码后定位」静默失效，
+        // 表现为点了确认但地图不动、也没有任何提示。这里最多等 3 秒让本轮采样收尾。
+        var waited = 0
+        while busy && waited < 30 {
+            try? await Task.sleep(nanoseconds: 100_000_000)
+            waited += 1
+        }
+        guard !busy else {
+            statusText = "正在同步附近车辆，请稍后再试"
+            return nil
+        }
         busy = true
         defer { busy = false }
         statusText = "正在查询车辆位置"
