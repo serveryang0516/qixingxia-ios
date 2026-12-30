@@ -129,6 +129,11 @@ struct AMapBikeMapView: UIViewRepresentable {
         map.isRotateCameraEnabled = false
         map.cameraDegree = 0
         map.setRegion(Self.initialRegion, animated: false)
+        // 与 Android MapHelper.init 一致：aMap.moveCamera(newLatLngZoom(target, 16))，
+        // 缩放级别只在建图时定一次。用 setZoomLevel 而不是 span，因为高德的 zoom
+        // 是按 point 定义的（metersPerPointForZoomLevel），span 换算会随屏幕长宽比漂，
+        // 之前 span 0.0109 在 iPhone 上实际只有 15.6 级，看起来比安卓小一圈。
+        map.setZoomLevel(16, animated: false)
         context.coordinator.mapView = map
         context.coordinator.attachGestures(to: map)
         return map
@@ -306,15 +311,12 @@ struct AMapBikeMapView: UIViewRepresentable {
                abs(current.longitude - coordinate.longitude) < 1e-6 {
                 return
             }
-            // 与 Android newLatLngZoom(..., 16) 一致：首次定位顺带把比例尺拉到 16 级，
+            // 与 Android newLatLngZoom(..., 16) 一致：首次定位顺带把缩放拉到 16 级，
             // 否则会停在建图时的默认视野，看起来是「地图被缩放且没在当前位置」。
             if !lastAutoCenterDone {
                 lastAutoCenterDone = true
-                mapView.setRegion(
-                    MACoordinateRegion(center: coordinate,
-                                       span: MACoordinateSpan(latitudeDelta: 0.0109,
-                                                              longitudeDelta: 0.0109)),
-                    animated: false)
+                mapView.setCenter(coordinate, animated: false)
+                mapView.setZoomLevel(16, animated: false)
                 return
             }
             mapView.setCenter(coordinate, animated: false)

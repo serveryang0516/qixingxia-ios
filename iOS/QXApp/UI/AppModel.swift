@@ -1493,14 +1493,18 @@ final class AppModel: ObservableObject {
         // 指定了车辆就以它为准，避免响铃打到输入框里的另一辆车上。
         if let chosen, !chosen.bikeNo.isEmpty { number = chosen.bikeNo }
         if number.isEmpty { number = currentBikeNo }
+        // 先按 Android validBike 校验编码框里的编号（6~12 位数字），再决定是否换成 distId。
+        // 之前是先替换成 distId 再校验「必须全数字」，而 distId 是 36 进制字母表编码出来的
+        // （含 A-Z/a-z），于是绝大多数车都会被判成无效，点响铃只会提示「请先选择车辆」。
+        guard (6...12).contains(number.count), number.isASCIIDigits else {
+            statusText = "请先选择车辆或输入有效车号"
+            return
+        }
         var target = number
+        // 响铃接口要的是 distId（11 位、以 8 开头）；只有选中车与编码框是同一台时才用 distId
         if let chosen, chosen.bikeNo == number,
            chosen.distId.count == 11, chosen.distId.hasPrefix("8") {
             target = chosen.distId
-        }
-        guard (target.count == 10 || target.count == 11), target.isASCIIDigits else {
-            statusText = "请先选择车辆或输入有效车号"
-            return
         }
         guard !busy else { return }
         busy = true

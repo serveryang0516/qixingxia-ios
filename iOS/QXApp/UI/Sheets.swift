@@ -219,13 +219,9 @@ struct AccountLoginSheet: View {
                 normalMessage = true
             }
         }
-        // 键盘右上角常驻「收起键盘」，避免提示文字被输入法挡住后只能盲点
-        .toolbar {
-            ToolbarItemGroup(placement: .keyboard) {
-                Spacer()
-                Button("收起键盘") { focus = nil }
-            }
-        }
+        // 键盘上方常驻「收起键盘」：iOS 没有安卓的返回键，数字键盘又没有回车键，
+        // 不挂这条的话键盘弹起后没有任何收起入口（弹窗还会被顶出屏幕）。
+        .keyboardDismissBar(visible: focus != nil) { focus = nil }
     }
 
     private func accountInput(_ hint: String, text: Binding<String>, secure: Bool, maxLength: Int, field: Field) -> some View {
@@ -1626,6 +1622,7 @@ struct QrCodeSheet: View {
     @State private var generatedNo = ""
     @State private var saveMessage = ""
     @State private var rendered: UIImage?
+    @FocusState private var inputFocused: Bool
     private let direct: Bool
     private let onClose: (() -> Void)?
 
@@ -1643,6 +1640,7 @@ struct QrCodeSheet: View {
                 if !direct {
                     TextField("输入 10 位车辆编号", text: $bikeNo)
                         .keyboardType(.numberPad).font(.system(size: 15)).padding(.horizontal, 14).frame(height: 48)
+                        .focused($inputFocused)
                         .background(Color.white, in: RoundedRectangle(cornerRadius: 12))
                         .overlay(RoundedRectangle(cornerRadius: 12).stroke(Color(red: 0xE1 / 255, green: 0xE3 / 255, blue: 0xE8 / 255), lineWidth: 1))
                         .padding(.top, 12)
@@ -1692,6 +1690,8 @@ struct QrCodeSheet: View {
                 else { saveMessage = "生成失败：图像编码失败" }
             }
         }
+        // 数字键盘没有回车键，弹窗又被键盘顶出屏幕；给一条「收起键盘」才能关掉这个界面
+        .keyboardDismissBar(visible: inputFocused) { inputFocused = false }
     }
 
     private func generate() {
@@ -1775,7 +1775,15 @@ struct ScanSheet: View {
             let hole = CGRect(x: (geo.size.width - side) / 2, y: top, width: side, height: side)
             ZStack {
                 CameraPreview(session: scanner.session).ignoresSafeArea()
-                ScanMask(hole: hole).fill(Color.black.opacity(0.64), style: FillStyle(eoFill: true))
+                // 与 Android ScanOverlay 一致：整屏铺 0xA3000000 蒙层，只挖出取景框。
+                // GeometryReader 的坐标系不含上下安全区，蒙层必须按 safeAreaInsets 外扩，
+                // 否则状态栏和 home 条那两条会露出没变暗的相机画面（截图里的上下亮边）。
+                ScanMask(hole: hole, outer: CGRect(
+                    x: -geo.safeAreaInsets.leading,
+                    y: -geo.safeAreaInsets.top,
+                    width: geo.size.width + geo.safeAreaInsets.leading + geo.safeAreaInsets.trailing,
+                    height: geo.size.height + geo.safeAreaInsets.top + geo.safeAreaInsets.bottom))
+                    .fill(Color.black.opacity(0.64), style: FillStyle(eoFill: true))
                 ScanCorners().stroke(Color.white, style: StrokeStyle(lineWidth: 3.5, lineCap: .round, lineJoin: .round))
                     .frame(width: side, height: side).position(x: hole.midX, y: hole.midY)
                 ZStack {
@@ -2077,8 +2085,10 @@ struct ScanAlbumIcon: View {
 
 struct ScanMask: Shape {
     let hole: CGRect
+    /// 蒙层实际要覆盖的整屏矩形（含安全区）；不给就用图形自身的 frame
+    var outer: CGRect?
     func path(in rect: CGRect) -> Path {
-        Path { path in path.addRect(rect); path.addRect(hole) }
+        Path { path in path.addRect(outer ?? rect); path.addRect(hole) }
     }
 }
 
@@ -2117,5 +2127,40 @@ struct ImagePicker: UIViewControllerRepresentable {
         func imagePickerControllerDidCancel(_ picker: UIImagePickerController) {
             picker.dismiss(animated: true) { self.onImage(nil) }
         }
+    }
+}
+
+// MARK: - 键盘收起条
+
+/// iOS 没有安卓的返回键，数字键盘也没有回车键：输入框聚焦后没有任何收起入口，
+/// 弹窗还会被键盘顶出屏幕（二维码弹窗就这么变得关不掉）。
+/// safeAreaInset 会贴在键盘上方，聚焦时出现一条「收起键盘」，点掉焦点即收键盘。
+private struct KeyboardDismissBar: ViewModifier {
+    var visible: Bool
+    var onDismiss: () -> Void
+
+    func body(content: Content) -> some View {
+        content.safeAreaInset(edge: .bottom, spacing: 0) {
+            if visible {
+                HStack {
+                    Spacer()
+                    Button(action: onDismiss) {
+                        Text("收起键盘")
+                            .font(.system(size: 16, weight: .semibold))
+                            .foregroundColor(QXColor.text)
+                            .padding(.horizontal, 18)
+                            .padding(.vertical, 11)
+                    }
+                }
+                .frame(maxWidth: .infinity)
+                .background(.ultraThinMaterial)
+            }
+        }
+    }
+}
+
+extension View {
+    func keyboardDismissBar(visible: Bool, action: @escaping () -> Void) -> some View {
+        modifier(KeyboardDismissBar(visible: visible, onDismiss: action))
     }
 }
