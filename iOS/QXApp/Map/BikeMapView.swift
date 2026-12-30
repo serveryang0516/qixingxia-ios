@@ -301,8 +301,8 @@ struct BikeMapView: UIViewRepresentable {
                     annotation.selectedFlag = selected
                     annotation.bleFlag = flagged
                     if changed, let view = mapView.view(for: annotation) {
-                        view.image = MapArt.bike(pin: bike, selected: selected,
-                                                 count: annotation.displayCount, ble: flagged)
+                        view.image = MapArt.bikeWithLabel(pin: bike, selected: selected,
+                                                          count: annotation.displayCount, ble: flagged)
                     }
                 } else {
                     let annotation = BikeAnnotation(pin: bike)
@@ -437,8 +437,8 @@ struct BikeMapView: UIViewRepresentable {
                 view.annotation = annotation
                 view.canShowCallout = false
                 view.displayPriority = bike.selectedFlag ? .required : .defaultHigh
-                let image = MapArt.bike(pin: bike.pin, selected: bike.selectedFlag,
-                                        count: bike.displayCount, ble: bike.bleFlag)
+                let image = MapArt.bikeWithLabel(pin: bike.pin, selected: bike.selectedFlag,
+                                                 count: bike.displayCount, ble: bike.bleFlag)
                 view.image = image
                 view.centerOffset = CGPoint(x: 0, y: -image.size.height / 2)
                 return view
@@ -597,12 +597,50 @@ enum MapArt {
 
     static func bike(pin: BikePin, selected: Bool, count: Int, ble: Bool) -> UIImage {
         if count > 1 { return cluster(count: count) }
-        // 外观只由电量、选中、蓝牙、车号后四位决定；
+        // 外观只由电量、选中、蓝牙决定（车号后四位已拆成独立的编码牌图层）；
         // 每次采样都对上千辆车重绘图标会明显掉帧，这里按外观缓存。
-        let suffix = pin.bikeNo.count >= 4 ? String(pin.bikeNo.suffix(4)) : ""
-        let key = "\(pin.battery)|\(selected)|\(ble)|\(suffix)" as NSString
+        let key = "\(pin.battery)|\(selected)|\(ble)" as NSString
         if let cached = bikeCache.object(forKey: key) { return cached }
-        let image = renderBike(pin: pin, selected: selected, ble: ble, suffix: suffix)
+        let image = renderBike(pin: pin, selected: selected, ble: ble)
+        bikeCache.setObject(image, forKey: key)
+        return image
+    }
+
+    /// MapKit 版只有单个 image，把圆标和编码牌合成为一张（版式与安卓 96×128 相同）。
+    static func bikeWithLabel(pin: BikePin, selected: Bool, count: Int, ble: Bool) -> UIImage {
+        let base = bike(pin: pin, selected: selected, count: count, ble: ble)
+        let suffix = pin.bikeNo.count >= 4 ? String(pin.bikeNo.suffix(4)) : ""
+        guard count <= 1, !suffix.isEmpty else { return base }
+        let key = "w\(pin.battery)|\(selected)|\(ble)|\(suffix)" as NSString
+        if let cached = bikeCache.object(forKey: key) { return cached }
+        let size = CGSize(width: 32, height: 42.67)
+        let image = UIGraphicsImageRenderer(size: size).image { _ in
+            base.draw(at: .zero)
+            bikeLabel(suffix: suffix, selected: selected).draw(at: CGPoint(x: 4, y: 31.67))
+        }
+        bikeCache.setObject(image, forKey: key)
+        return image
+    }
+
+    /// 车号后四位编码牌（独立图层，始终画在其它车标之上，避免被相邻黄圆盖住）。
+    /// 几何与 Android 96×128 画布里的牌完全一致：x 12~84、y 95~117 → 24×7.33 pt。
+    static func bikeLabel(suffix: String, selected: Bool) -> UIImage {
+        let key = "l\(selected ? 1 : 0)|\(suffix)" as NSString
+        if let cached = bikeCache.object(forKey: key) { return cached }
+        let size = CGSize(width: 24, height: 7.33)
+        let image = UIGraphicsImageRenderer(size: size).image { _ in
+            UIColor(red: 0x3A / 255, green: 0x3D / 255, blue: 0x45 / 255, alpha: 0.7).setFill()
+            UIBezierPath(roundedRect: CGRect(x: 0, y: 0, width: size.width, height: size.height),
+                         cornerRadius: 2.33).fill()
+            let attributes: [NSAttributedString.Key: Any] = [
+                .font: UIFont.systemFont(ofSize: 5.67, weight: .bold),
+                .foregroundColor: UIColor.white
+            ]
+            let text = suffix as NSString
+            let width = text.size(withAttributes: attributes).width
+            text.draw(at: CGPoint(x: (size.width - width) / 2, y: 1),
+                      withAttributes: attributes)
+        }
         bikeCache.setObject(image, forKey: key)
         return image
     }
@@ -613,11 +651,10 @@ enum MapArt {
         return cache
     }()
 
-    private static func renderBike(pin: BikePin, selected: Bool, ble: Bool, suffix: String) -> UIImage {
-        // 与 Android PinFactory.bike 同一套几何参数：96×128 画布按 1/3 缩放到 pt，
-        // 因此 iOS 端图钉的物理像素尺寸与安卓 3x 屏一致。
-        let hasSuffix = !suffix.isEmpty
-        let size = CGSize(width: 32, height: hasSuffix ? 42.67 : 37.33)
+    private static func renderBike(pin: BikePin, selected: Bool, ble: Bool) -> UIImage {
+        // 与 Android PinFactory.bike 同一套几何参数：96×128 画布按 1/3 缩放到 pt。
+        // 编码牌已拆成独立图层，这里只画圆标（对应安卓 y 0~86 的部分，含压出圆底的电量条）。
+        let size = CGSize(width: 32, height: 28.67)
         return UIGraphicsImageRenderer(size: size).image { context in
             let cg = context.cgContext
             let cx: CGFloat = 16
@@ -679,19 +716,6 @@ enum MapArt {
                 let pctWidth = pct.size(withAttributes: pctAttributes).width
                 pct.draw(at: CGPoint(x: cx - pctWidth / 2, y: barY - 5),
                          withAttributes: pctAttributes)
-            }
-            if hasSuffix {
-                UIColor(red: 0x3A / 255, green: 0x3D / 255, blue: 0x45 / 255, alpha: 0.7).setFill()
-                UIBezierPath(roundedRect: CGRect(x: 4, y: size.height - 11, width: 24, height: 7.33),
-                             cornerRadius: 2.33).fill()
-                let attributes: [NSAttributedString.Key: Any] = [
-                    .font: UIFont.systemFont(ofSize: 5.67, weight: .bold),
-                    .foregroundColor: UIColor.white
-                ]
-                let text = suffix as NSString
-                let width = text.size(withAttributes: attributes).width
-                text.draw(at: CGPoint(x: (size.width - width) / 2, y: size.height - 8.67),
-                          withAttributes: attributes)
             }
         }
     }

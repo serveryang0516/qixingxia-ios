@@ -166,6 +166,10 @@ struct AMapBikeMapView: UIViewRepresentable {
 
         private var bikeAnnotations: [String: MAPointAnnotation] = [:]
         private var bikeModels: [ObjectIdentifier: (pin: BikePin, count: Int, selected: Bool, ble: Bool)] = [:]
+        /// 编码牌独立的 annotation（key 为车位 key），始终画在所有车标之上
+        private var bikeLabels: [String: MAPointAnnotation] = [:]
+        private var labelModels: [ObjectIdentifier: (suffix: String, selected: Bool)] = [:]
+        private var labelIDs: Set<ObjectIdentifier> = []
         /// 每辆车当前图标外观的指纹，外观没变就不重设 image（上千辆车时是主要卡顿来源）
         private var bikeAppearance: [ObjectIdentifier: String] = [:]
 
@@ -352,6 +356,11 @@ struct AMapBikeMapView: UIViewRepresentable {
                 bikeAnnotations.removeValue(forKey: key)
                 bikeModels.removeValue(forKey: ObjectIdentifier(annotation))
                 bikeAppearance.removeValue(forKey: ObjectIdentifier(annotation))
+                if let label = bikeLabels.removeValue(forKey: key) {
+                    mapView.removeAnnotation(label)
+                    labelIDs.remove(ObjectIdentifier(label))
+                    labelModels.removeValue(forKey: ObjectIdentifier(label))
+                }
             }
 
             for (key, bike) in wanted {
@@ -398,6 +407,36 @@ struct AMapBikeMapView: UIViewRepresentable {
                     bikeModels[ObjectIdentifier(annotation)] = (bike, max(1, bike.count), selected, flagged)
                     bikeAppearance[ObjectIdentifier(annotation)] = appearance
                     mapView.addAnnotation(annotation)
+                }
+
+                // 编码牌单独一层：安卓把牌画在 96×128 图内，密集时会被相邻车的黄圆盖住；
+                // 这里拆成独立 annotation 并置顶，牌永远完整、且仍居中于圆心正下方。
+                let suffix = bike.bikeNo.count >= 4 ? String(bike.bikeNo.suffix(4)) : ""
+                let needLabel = !suffix.isEmpty && max(1, bike.count) == 1
+                if !needLabel {
+                    if let label = bikeLabels.removeValue(forKey: key) {
+                        mapView.removeAnnotation(label)
+                        labelIDs.remove(ObjectIdentifier(label))
+                        labelModels.removeValue(forKey: ObjectIdentifier(label))
+                    }
+                } else if let label = bikeLabels[key] {
+                    let old = labelModels[ObjectIdentifier(label)]
+                    if old?.suffix != suffix || old?.selected != selected,
+                       let view = mapView.view(for: label) {
+                        view.image = MapArt.bikeLabel(suffix: suffix, selected: selected)
+                        labelModels[ObjectIdentifier(label)] = (suffix, selected)
+                    }
+                    if abs(label.coordinate.latitude - bike.lat) > 1e-7
+                        || abs(label.coordinate.longitude - bike.lng) > 1e-7 {
+                        label.coordinate = coordinate
+                    }
+                } else {
+                    let label = MAPointAnnotation()
+                    label.coordinate = coordinate
+                    bikeLabels[key] = label
+                    labelIDs.insert(ObjectIdentifier(label))
+                    labelModels[ObjectIdentifier(label)] = (suffix, selected)
+                    mapView.addAnnotation(label)
                 }
             }
         }
@@ -523,6 +562,8 @@ struct AMapBikeMapView: UIViewRepresentable {
                 identifier = "qx-me"
             } else if parkingIds.contains(ObjectIdentifier(annotation)) {
                 identifier = "qx-parking"
+            } else if labelIDs.contains(ObjectIdentifier(annotation)) {
+                identifier = "qx-bikelabel"
             } else {
                 identifier = "qx-bike"
             }
@@ -545,14 +586,26 @@ struct AMapBikeMapView: UIViewRepresentable {
                 view.image = MapArt.parking()
                 view.centerOffset = .zero
                 view.isUserInteractionEnabled = false
+            } else if identifier == "qx-bikelabel" {
+                // 编码牌：24×7.33，中心落在坐标上方 7.33pt
+                // （安卓 96×128 画布中牌 y 95~117，图片底 128 对齐坐标）。
+                if let model = labelModels[ObjectIdentifier(annotation)] {
+                    view.image = MapArt.bikeLabel(suffix: model.suffix, selected: model.selected)
+                }
+                view.centerOffset = CGPoint(x: 0, y: -7.33)
+                view.isUserInteractionEnabled = false
+                // 高于所有车标（选中车圆标是 20），编码牌永远完整可见。
+                view.zIndex = 60
             } else if let model = bikeModels[ObjectIdentifier(annotation)] {
                 let image = MapArt.bike(pin: model.pin, selected: model.selected,
                                         count: model.count, ble: model.ble)
                 view.image = image
-                view.centerOffset = CGPoint(x: 0, y: -image.size.height / 2)
+                // 圆标只画到圆底（含电量条，28.67 高），安卓里整张 96×128 图底对齐坐标，
+                // 所以这里用 H/2 - 42.67 把圆标放回原来的位置，编码牌再单独叠在下方。
+                view.centerOffset = CGPoint(x: 0, y: image.size.height / 2 - 42.67)
                 // 选中的车压在其它车上面，否则被周围的黄标盖住，看不出选中的是哪一辆。
                 // zIndex 只在 viewForAnnotation / didAddAnnotationViews 里设置有效。
-                view.zIndex = model.selected ? 100 : 0
+                view.zIndex = model.selected ? 20 : 0
             }
             return view
         }
