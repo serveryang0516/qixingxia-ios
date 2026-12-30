@@ -201,7 +201,10 @@ final class AppModel: ObservableObject {
         lastFollowRefreshAt = now
         lastFollowLat = coordinate.lat
         lastFollowLng = coordinate.lng
-        Task { await self.refreshNearby(force: false, at: point) }
+        // 采样中心必须与地图中心同源：地图被拖开后，这里若仍按定位点采样，
+        // 会与 mapCenterDidChange 的中心交替出现，来回触发「移动超过 2500 米就清空」，
+        // 把已经采到的几百辆车整批丢掉。安卓始终以地图中心刷新，不存在这个问题。
+        Task { await self.refreshNearby(force: false, at: mapCenter ?? point) }
     }
     /// 相对手机朝向的目标角度；没有罗盘数据时返回正北绝对方位角。
     var findTargetAngle: Double? {
@@ -637,6 +640,9 @@ final class AppModel: ObservableObject {
         mapStateText = "地图：网格采样中…"
         let loginGeneration = meituanLoginGeneration
         if let lastGridCenter, GeoGeometry.distanceMeters(lastGridCenter, point) > 2500 {
+            // 清空是「视野整体搬家」，正常跟随时不会触发；一旦看到这条日志频繁出现，
+            // 说明采样中心在多个来源之间来回跳。
+            log("视野移动超过 2500 米，清空已有 \(bikeInventory.count) 辆车重新采样")
             bikeInventory.removeAll()
             coordSeen.removeAll()
         }

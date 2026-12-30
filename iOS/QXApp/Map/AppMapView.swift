@@ -337,6 +337,8 @@ struct AMapBikeMapView: UIViewRepresentable {
                     if let view = mapView.view(for: annotation) {
                         view.image = MapArt.bike(pin: bike, selected: selected,
                                                  count: max(1, bike.count), ble: flagged)
+                        // 选中切换时同步层级，避免选中的车仍被周围的车标盖住
+                        view.zIndex = selected ? 100 : 0
                     }
                 } else {
                     let annotation = MAPointAnnotation()
@@ -496,6 +498,9 @@ struct AMapBikeMapView: UIViewRepresentable {
                                         count: model.count, ble: model.ble)
                 view.image = image
                 view.centerOffset = CGPoint(x: 0, y: -image.size.height / 2)
+                // 选中的车压在其它车上面，否则被周围的黄标盖住，看不出选中的是哪一辆。
+                // zIndex 只在 viewForAnnotation / didAddAnnotationViews 里设置有效。
+                view.zIndex = model.selected ? 100 : 0
             }
             return view
         }
