@@ -1309,6 +1309,8 @@ struct SettingsSheet: View {
     let onOpen: (AppSheet) -> Void
     /// 内容真实高度：竖屏贴合内容（与安卓 WRAP_CONTENT 一致），横屏超出时内部滚动
     @State private var contentHeight: CGFloat = 0
+    /// 成功震动强度 0~100（与 Haptics.intensityKey 同一个键）
+    @State private var hapticIntensity: Int = Settings.int("haptic_intensity", 100)
 
     init(onOpen: @escaping (AppSheet) -> Void = { _ in }) { self.onOpen = onOpen }
 
@@ -1325,6 +1327,7 @@ struct SettingsSheet: View {
                         dismiss(); Task { await model.refreshBleVehicles() }
                     }
                     bleUploadRow
+                    hapticRow
                     settingsRow("关于", "骑行侠 6.60 · 功能与说明") { open(.about) }
                 }
                 .padding(.horizontal, 18).padding(.top, 16).padding(.bottom, 14)
@@ -1356,6 +1359,32 @@ struct SettingsSheet: View {
             .background(QXColor.row, in: RoundedRectangle(cornerRadius: 14))
         }
         .buttonStyle(.plain).padding(.top, 10)
+    }
+
+    private var hapticRow: some View {
+        VStack(alignment: .leading, spacing: 6) {
+            HStack(spacing: 8) {
+                Text("成功震动强度").font(.system(size: 15, weight: .bold)).foregroundColor(QXColor.text)
+                Spacer(minLength: 4)
+                Text("\(hapticIntensity)%")
+                    .font(.system(size: 12, weight: .bold))
+                    .foregroundColor(Color(red: 0x8A / 255, green: 0x8F / 255, blue: 0x99 / 255))
+            }
+            Slider(value: Binding(
+                get: { Double(hapticIntensity) },
+                set: { value in
+                    // 无极调节：按 1% 粒度保存，开锁/还车/响铃的成功震动实时生效
+                    let level = Int(value.rounded())
+                    hapticIntensity = level
+                    Settings.set("haptic_intensity", level)
+                }
+            ), in: 0...100, step: 1)
+            Text("开锁 / 还车 / 响铃成功的两次震动，0 为关闭")
+                .font(.system(size: 11)).foregroundColor(QXColor.sub)
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .padding(.horizontal, 14).padding(.vertical, 12)
+        .background(QXColor.row, in: RoundedRectangle(cornerRadius: 14)).padding(.top, 10)
     }
 
     private var lockRow: some View {
