@@ -17,7 +17,7 @@ enum QXColor {
     static let orange = Color(red: 0xF2 / 255, green: 0x71 / 255, blue: 0x1C / 255)
     static let blue = Color(red: 0x0A / 255, green: 0x84 / 255, blue: 1)
     /// 统一描边色：与 Android Fx.edge 的 0xFFE3E5E9 一致
-    static let edge = Color(red: 0xE3 / 255, green: 0xE5 / 255, blue: 0xE9 / 255)
+    static let edge = QXColor.edge
 }
 
 extension View {
@@ -302,7 +302,7 @@ struct MainView: View {
         .padding(.trailing, 10)
         .padding(.vertical, 10)
         .background(QXColor.yellow, in: RoundedRectangle(cornerRadius: 18))
-        .overlay(RoundedRectangle(cornerRadius: 18).stroke(QXColor.line, lineWidth: 0.5))
+        .overlay(RoundedRectangle(cornerRadius: 18).stroke(QXColor.edge, lineWidth: 1))
         .padding(.horizontal, 11)
         .gesture(headerGesture)
     }
@@ -333,7 +333,7 @@ struct MainView: View {
         .padding(.horizontal, 12)
         .padding(.vertical, 9)
         .background(Color.white, in: RoundedRectangle(cornerRadius: 14))
-        .overlay(RoundedRectangle(cornerRadius: 14).stroke(QXColor.line, lineWidth: 0.5))
+        .overlay(RoundedRectangle(cornerRadius: 14).stroke(QXColor.edge, lineWidth: 1))
     }
 
     private var headerGesture: some Gesture {
@@ -432,7 +432,7 @@ struct MainView: View {
                 .background(active ? QXColor.yellow : Color.clear,
                             in: RoundedRectangle(cornerRadius: 14))
                 .overlay(RoundedRectangle(cornerRadius: 14)
-                    .stroke(active ? Color(red: 0xE3 / 255, green: 0xE5 / 255, blue: 0xE9 / 255) : Color.clear,
+                    .stroke(active ? QXColor.edge : Color.clear,
                             lineWidth: 1))
                 .contentShape(Rectangle())
         }
@@ -1018,7 +1018,7 @@ struct CompassDial: View {
             let base = Path(ellipseIn: CGRect(x: center.x - radius, y: center.y - radius,
                                               width: radius * 2, height: radius * 2))
             context.fill(base, with: .color(Color(red: 0xF7 / 255, green: 0xF8 / 255, blue: 0xFA / 255)))
-            context.stroke(base, with: .color(Color(red: 0xE6 / 255, green: 0xE8 / 255, blue: 0xEC / 255)),
+            context.stroke(base, with: .color(QXColor.edge),
                            lineWidth: 1)
 
             // 每 10° 一根刻度，45° 的整数倍为主刻度
@@ -1107,7 +1107,7 @@ struct BikeInputDialog: View {
                     .font(.system(size: 16))
                     .padding(.horizontal, 14)
                     .padding(.vertical, 12)
-                    .background(QXColor.row, in: RoundedRectangle(cornerRadius: 12))
+                    .background(QXColor.row, in: RoundedRectangle(cornerRadius: 12)).qxEdge(12)
                     .padding(.top, 14)
                     .onChange(of: value) { text in
                         let digits = String(text.filter { $0.isASCII && $0.isNumber }.prefix(12))

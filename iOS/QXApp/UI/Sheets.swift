@@ -103,7 +103,7 @@ struct DialogHeader: View {
                     .frame(width: 30, height: 30)
                     .background(Color(red: 0xF5 / 255, green: 0xF6 / 255, blue: 0xF8 / 255), in: Circle())
                     // 与 Android Fx.edge 一致：浅灰 1dp 描边
-                    .overlay(Circle().stroke(Color(red: 0xE3 / 255, green: 0xE5 / 255, blue: 0xE9 / 255), lineWidth: 1))
+                    .overlay(Circle().stroke(QXColor.edge, lineWidth: 1))
             }
             .accessibilityLabel("关闭")
         }
@@ -235,8 +235,8 @@ struct AccountLoginSheet: View {
         .submitLabel(.done)
         .onSubmit { focus = nil }
         .padding(.horizontal, 14).frame(height: 46)
-        .background(QXColor.row, in: RoundedRectangle(cornerRadius: 12))
-        .overlay(RoundedRectangle(cornerRadius: 12).stroke(Color(red: 0xE3 / 255, green: 0xE5 / 255, blue: 0xE9 / 255), lineWidth: 1))
+        .background(QXColor.row, in: RoundedRectangle(cornerRadius: 12)).qxEdge(12)
+        .overlay(RoundedRectangle(cornerRadius: 12).stroke(QXColor.edge, lineWidth: 1))
         .onChange(of: text.wrappedValue) { value in
             if value.count > maxLength { text.wrappedValue = String(value.prefix(maxLength)) }
         }
@@ -312,7 +312,7 @@ struct AccountInfoSheet: View {
                 HStack(spacing: 10) {
                     Button("退出账号") { account.logout(); dismiss() }
                         .frame(maxWidth: .infinity).frame(height: 44)
-                        .background(QXColor.row, in: RoundedRectangle(cornerRadius: 22))
+                        .background(QXColor.row, in: RoundedRectangle(cornerRadius: 22)).qxEdge(22)
                     Button("关闭") { dismiss() }
                         .frame(maxWidth: .infinity).frame(height: 44)
                         .background(QXColor.yellow, in: RoundedRectangle(cornerRadius: 22))
@@ -420,7 +420,7 @@ struct LoginSheet: View {
                         modeTab("密码登录", 1)
                     }
                     .padding(3)
-                    .background(QXColor.row, in: RoundedRectangle(cornerRadius: 11))
+                    .background(QXColor.row, in: RoundedRectangle(cornerRadius: 11)).qxEdge(11)
                     .padding(.bottom, 10)
 
                     inputField(placeholder: "请输入美团账号手机号", text: $phone, keyboard: .numberPad)
@@ -540,7 +540,7 @@ struct LoginSheet: View {
         .frame(height: 46)
         .background(Color.white, in: RoundedRectangle(cornerRadius: 12))
         .overlay(RoundedRectangle(cornerRadius: 12)
-            .stroke(Color(red: 0xE1 / 255, green: 0xE3 / 255, blue: 0xE8 / 255), lineWidth: 1))
+            .stroke(QXColor.edge, lineWidth: 1))
     }
 
     /// 与 Android 一致：等待手机号输入框出现，1 秒一次，最多 30 次。
@@ -887,8 +887,8 @@ struct BleSheet: View {
             Text(" dBm").font(.system(size: 9)).foregroundColor(QXColor.sub)
         }
         .padding(.horizontal, 13).padding(.vertical, 11)
-        .background(QXColor.row, in: RoundedRectangle(cornerRadius: 14))
-        .overlay(RoundedRectangle(cornerRadius: 14).stroke(Color(red: 0xED / 255, green: 0xEF / 255, blue: 0xF3 / 255), lineWidth: 0.5))
+        .background(QXColor.row, in: RoundedRectangle(cornerRadius: 14)).qxEdge(14)
+        .overlay(RoundedRectangle(cornerRadius: 14).stroke(QXColor.edge, lineWidth: 1))
     }
 }
 
@@ -1042,7 +1042,7 @@ struct BikeListSheet: View {
                         TextField("10位编号直查，或后四位筛选", text: $query)
                             .keyboardType(.numberPad).font(.system(size: 14)).foregroundColor(QXColor.text)
                             .padding(.horizontal, 12).frame(height: 42)
-                            .background(QXColor.row, in: RoundedRectangle(cornerRadius: 12))
+                            .background(QXColor.row, in: RoundedRectangle(cornerRadius: 12)).qxEdge(12)
                             .onChange(of: query) { value in
                                 let digits = String(value.filter { $0.isASCII && $0.isNumber }.prefix(10))
                                 if digits != value { query = digits }
@@ -1169,7 +1169,7 @@ struct BikeListSheet: View {
             .disabled(bike.bikeNo.isEmpty || model.busy)
         }
         .padding(.horizontal, 12).padding(.vertical, 10)
-        .background(QXColor.row, in: RoundedRectangle(cornerRadius: 12))
+        .background(QXColor.row, in: RoundedRectangle(cornerRadius: 12)).qxEdge(12)
         .onAppear { Task { await model.loadRange(for: bike) } }
     }
 
@@ -1278,7 +1278,7 @@ struct BillsSheet: View {
             }
         }
         .padding(.horizontal, 14).padding(.vertical, 11)
-        .background(QXColor.row, in: RoundedRectangle(cornerRadius: 14))
+        .background(QXColor.row, in: RoundedRectangle(cornerRadius: 14)).qxEdge(14)
     }
 
     private func durationText(_ bill: Bill) -> String {
@@ -1358,7 +1358,7 @@ struct SettingsSheet: View {
             }
             .frame(maxWidth: .infinity, alignment: .leading)
             .padding(.horizontal, 14).padding(.vertical, 12)
-            .background(QXColor.row, in: RoundedRectangle(cornerRadius: 14))
+            .background(QXColor.row, in: RoundedRectangle(cornerRadius: 14)).qxEdge(14)
         }
         .buttonStyle(.plain).padding(.top, 10)
     }
@@ -1386,7 +1386,7 @@ struct SettingsSheet: View {
         }
         .frame(maxWidth: .infinity, alignment: .leading)
         .padding(.horizontal, 14).padding(.vertical, 12)
-        .background(QXColor.row, in: RoundedRectangle(cornerRadius: 14)).padding(.top, 10)
+        .background(QXColor.row, in: RoundedRectangle(cornerRadius: 14)).qxEdge(14).padding(.top, 10)
     }
 
     private var lockRow: some View {
@@ -1414,7 +1414,7 @@ struct SettingsSheet: View {
                 .padding(.leading, 6)
         }
         .padding(.horizontal, 14).padding(.vertical, 12)
-        .background(QXColor.row, in: RoundedRectangle(cornerRadius: 14)).padding(.top, 10)
+        .background(QXColor.row, in: RoundedRectangle(cornerRadius: 14)).qxEdge(14).padding(.top, 10)
     }
 
     private var bleUploadRow: some View {
@@ -1430,7 +1430,7 @@ struct SettingsSheet: View {
             pill("关", active: !model.bleUploadEnabled, color: Color(red: 0x8A / 255, green: 0x8F / 255, blue: 0x99 / 255), width: 52) { model.bleUploadEnabled = false }.padding(.leading, 6)
         }
         .padding(.horizontal, 14).padding(.vertical, 12)
-        .background(QXColor.row, in: RoundedRectangle(cornerRadius: 14)).padding(.top, 10)
+        .background(QXColor.row, in: RoundedRectangle(cornerRadius: 14)).qxEdge(14).padding(.top, 10)
     }
 
     private func pill(_ title: String, active: Bool, color: Color, width: CGFloat, action: @escaping () -> Void) -> some View {
@@ -1466,7 +1466,7 @@ struct LogSheet: View {
                     }
                     .onAppear { proxy.scrollTo("log-end", anchor: .bottom) }
                 }
-                .frame(height: 320).background(QXColor.row, in: RoundedRectangle(cornerRadius: 12)).padding(.top, 10)
+                .frame(height: 320).background(QXColor.row, in: RoundedRectangle(cornerRadius: 12)).qxEdge(12).padding(.top, 10)
                 Button {
                     // UIPasteboard 不抛错：没有日志可复制时按 Android 的复制失败分支提示
                     let text = model.logs.joined(separator: "\n")
@@ -1678,7 +1678,7 @@ struct QrCodeSheet: View {
                         .keyboardType(.numberPad).font(.system(size: 15)).padding(.horizontal, 14).frame(height: 48)
                         .focused($inputFocused)
                         .background(Color.white, in: RoundedRectangle(cornerRadius: 12))
-                        .overlay(RoundedRectangle(cornerRadius: 12).stroke(Color(red: 0xE1 / 255, green: 0xE3 / 255, blue: 0xE8 / 255), lineWidth: 1))
+                        .overlay(RoundedRectangle(cornerRadius: 12).stroke(QXColor.edge, lineWidth: 1))
                         .padding(.top, 12)
                         .onChange(of: bikeNo) { value in
                             let digits = String(value.filter { $0.isASCII && $0.isNumber }.prefix(10))
@@ -1711,7 +1711,7 @@ struct QrCodeSheet: View {
                         Text("保存到相册").font(.system(size: 16, weight: .bold)).foregroundColor(QXColor.text)
                             .frame(maxWidth: .infinity).frame(height: 48)
                             .background(Color.white, in: RoundedRectangle(cornerRadius: 24))
-                            .overlay(RoundedRectangle(cornerRadius: 24).stroke(Color(red: 0xE1 / 255, green: 0xE3 / 255, blue: 0xE8 / 255), lineWidth: 1))
+                            .overlay(RoundedRectangle(cornerRadius: 24).stroke(QXColor.edge, lineWidth: 1))
                     }
                 }.padding(.top, 14)
                 if !saveMessage.isEmpty { Text(saveMessage).font(.system(size: 11)).foregroundColor(QXColor.sub).padding(.top, 8) }
