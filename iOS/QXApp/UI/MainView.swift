@@ -164,7 +164,7 @@ struct MainView: View {
                                      primary: "仍然还车", secondary: "取消",
                                      onPrimary: {
                     confirmReturnOutsideParking = false
-                    Task { await model.returnBike() }
+                    requestReturn(confirmedOutsideParking: true)
                 }, onSecondary: { confirmReturnOutsideParking = false })
             }
 
@@ -791,20 +791,23 @@ struct MainView: View {
         return model.bikes.first(where: { $0.bikeNo == displayedBikeNo })?.battery ?? -1
     }
 
-    private func requestReturn() {
+    /// 与 Android doLockAfterAccount + doLockReal 的检查顺序一致：
+    /// 红点锁定 → P 点（不在 P 点先确认，可「仍然还车」）→ 禁停区2（确认后硬拦）。
+    private func requestReturn(confirmedOutsideParking: Bool = false) {
         guard model.dropLocked else {
             notice = QXNotice(title: "无法还车", message: "红点当前未锁定。\n\n请先把红点拖到 P 点停车位内，再到「设置 → 红点锁定」锁定红点，然后还车。")
+            return
+        }
+        if !confirmedOutsideParking, let point = model.dropPoint,
+           !GeoGeometry.isInParking(point, fences: model.fences) {
+            confirmReturnOutsideParking = true
             return
         }
         if let point = model.dropPoint, GeoGeometry.isInNoPark(point, fences: model.fences) {
             notice = QXNotice(title: "禁停区无法还车", message: "当前还车位置位于禁停区2，请将车辆骑出禁停区后再还车。")
             return
         }
-        if let point = model.dropPoint, !GeoGeometry.isInParking(point, fences: model.fences) {
-            confirmReturnOutsideParking = true
-        } else {
-            Task { await model.returnBike() }
-        }
+        Task { await model.returnBike() }
     }
 
     private var returnOutsideMessage: String {
