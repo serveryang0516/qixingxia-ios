@@ -252,29 +252,32 @@ struct MainView: View {
 
     private var topBar: some View {
         // 与 Android topBar 一致：titleCol 是 weight=1，宽度不够时只压这一列；
-        // tvState / tvAccount / tokBtn 都是 wrap_content，不缩字、不被挤掉。
+        // 但标题/副标题必须单行，否则被压窄后会逐字竖排、把黄条撑高错位。
         HStack(spacing: 0) {
             VStack(alignment: .leading, spacing: 2) {
                 Text("骑行侠")
                     .font(.system(size: 17, weight: .bold))
+                    .lineLimit(1)
                 Text("美团电单车 · 扫码用车")
                     .font(.system(size: 10))
                     .foregroundColor(QXColor.text.opacity(0.7))
+                    .lineLimit(2)
             }
             .frame(maxWidth: .infinity, alignment: .leading)
             .layoutPriority(0)
 
-            // Android tvState：11sp 原尺寸显示，不做 minimumScaleFactor 缩放
+            // Android tvState：11sp 原尺寸，不缩字；长文案单行尾部截断，绝不换行撑高卡片
             Button { model.resume() } label: {
                 Text("● \(model.statusText.isEmpty ? (model.meituanToken.isEmpty ? "未登录" : "已就绪 · token \(model.meituanToken.count) 位") : model.statusText)")
                     .font(.system(size: 11))
                     .foregroundColor(Color(red: 0x6B / 255, green: 0x53 / 255, blue: 0))
                     .lineLimit(1)
                     .truncationMode(.tail)
+                    .frame(maxWidth: 110, alignment: .trailing)
             }
             .disabled(!account.hasLocalAccount)
             .padding(.trailing, 8)
-            .layoutPriority(2)
+            .layoutPriority(1)
 
             // Android tvAccount：11sp bold，单行，最大宽度 78dp
             Button {
@@ -291,18 +294,19 @@ struct MainView: View {
                     .background(Color.white, in: RoundedRectangle(cornerRadius: 14)).qxEdge(14)
             }
             .padding(.trailing, 6)
-            .layoutPriority(3)
+            .layoutPriority(2)
 
             Button { sheet = .login } label: {
                 Text(model.meituanToken.isEmpty ? "登录账户" : "已登录")
                     .font(.system(size: 12, weight: .bold))
                     .foregroundColor(model.meituanToken.isEmpty ? QXColor.text : QXColor.green)
+                    .lineLimit(1)
                     .padding(.horizontal, 14)
                     .padding(.vertical, 6)
                     .background(Color.white, in: RoundedRectangle(cornerRadius: 14)).qxEdge(14)
             }
             .disabled(!account.hasLocalAccount)
-            .layoutPriority(3)
+            .layoutPriority(2)
         }
         .foregroundColor(QXColor.text)
         .padding(.leading, 16)
