@@ -326,7 +326,7 @@ struct MainView: View {
                     .foregroundColor(.white)
                     .padding(.horizontal, 12)
                     .padding(.vertical, 6)
-                    .background(QXColor.red, in: Capsule())
+                    .background(QXColor.red, in: Capsule()).overlay(Capsule().stroke(QXColor.edge, lineWidth: 1))
             }
             .buttonStyle(.plain)
         }
@@ -883,7 +883,7 @@ struct MeituanConfirmDialog: View {
                         })
                             .font(.system(size: 16)).foregroundColor(Color(red: 0x5B / 255, green: 0x5F / 255, blue: 0x69 / 255))
                             .frame(maxWidth: .infinity).frame(height: 46)
-                            .background(Color(red: 0xF2 / 255, green: 0xF3 / 255, blue: 0xF5 / 255), in: RoundedRectangle(cornerRadius: 24))
+                            .background(Color(red: 0xF2 / 255, green: 0xF3 / 255, blue: 0xF5 / 255), in: RoundedRectangle(cornerRadius: 24)).qxEdge(24)
                     }
                 }.padding(.top, 18)
             }
@@ -928,7 +928,7 @@ struct UpdatePromptDialog: View {
                             Text("稍后").font(.system(size: 16))
                                 .foregroundColor(Color(red: 0x5B / 255, green: 0x5F / 255, blue: 0x69 / 255))
                                 .frame(maxWidth: .infinity).frame(height: 44)
-                                .background(Color(red: 0xF2 / 255, green: 0xF3 / 255, blue: 0xF5 / 255), in: RoundedRectangle(cornerRadius: 22))
+                                .background(Color(red: 0xF2 / 255, green: 0xF3 / 255, blue: 0xF5 / 255), in: RoundedRectangle(cornerRadius: 22)).qxEdge(22)
                         }
                         Button {
                             Haptics.tap()
@@ -937,7 +937,7 @@ struct UpdatePromptDialog: View {
                             Text("忽略此版本").font(.system(size: 16))
                                 .foregroundColor(Color(red: 0x5B / 255, green: 0x5F / 255, blue: 0x69 / 255))
                                 .frame(maxWidth: .infinity).frame(height: 44)
-                                .background(Color(red: 0xF2 / 255, green: 0xF3 / 255, blue: 0xF5 / 255), in: RoundedRectangle(cornerRadius: 22))
+                                .background(Color(red: 0xF2 / 255, green: 0xF3 / 255, blue: 0xF5 / 255), in: RoundedRectangle(cornerRadius: 22)).qxEdge(22)
                         }
                     }
                 }.padding(.top, 18)
@@ -1122,7 +1122,7 @@ struct BikeInputDialog: View {
                         .font(.system(size: 16))
                         .foregroundColor(Color(red: 0x5B / 255, green: 0x5F / 255, blue: 0x69 / 255))
                         .frame(maxWidth: .infinity, maxHeight: .infinity)
-                        .background(Color(red: 0xF2 / 255, green: 0xF3 / 255, blue: 0xF5 / 255), in: RoundedRectangle(cornerRadius: 24))
+                        .background(Color(red: 0xF2 / 255, green: 0xF3 / 255, blue: 0xF5 / 255), in: RoundedRectangle(cornerRadius: 24)).qxEdge(24)
                     Button("确定") {
                         guard (6...12).contains(value.count), value.isASCIIDigits else {
                             error = "请输入 6~12 位数字编号"

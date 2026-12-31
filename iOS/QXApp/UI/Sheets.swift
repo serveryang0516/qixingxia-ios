@@ -520,7 +520,7 @@ struct LoginSheet: View {
                 .foregroundColor(value == mode ? QXColor.text : QXColor.sub)
                 .frame(maxWidth: .infinity).frame(height: 42)
                 .background(value == mode ? Color.white : Color.clear,
-                            in: RoundedRectangle(cornerRadius: 9))
+                            in: RoundedRectangle(cornerRadius: 9)).qxEdge(9)
         }
         .buttonStyle(.plain)
     }
@@ -873,7 +873,7 @@ struct BleSheet: View {
                         .font(.system(size: 9.5))
                         .foregroundColor(device.brand == "哈啰" ? Color(red: 0x1B / 255, green: 0x6F / 255, blue: 0xC4 / 255) : Color(red: 0x9A / 255, green: 0x6B / 255, blue: 0))
                         .padding(.horizontal, 5).padding(.vertical, 1)
-                        .background(device.brand == "哈啰" ? Color(red: 0xE6 / 255, green: 0xF3 / 255, blue: 1) : Color(red: 1, green: 0xF3 / 255, blue: 0xD6 / 255), in: RoundedRectangle(cornerRadius: 4))
+                        .background(device.brand == "哈啰" ? Color(red: 0xE6 / 255, green: 0xF3 / 255, blue: 1) : Color(red: 1, green: 0xF3 / 255, blue: 0xD6 / 255), in: RoundedRectangle(cornerRadius: 4)).qxEdge(4)
                 }
                 // 与 Android 一致：副标题显示车锁 MAC；系统读不到真实 MAC 时用 ble_map 映射值
                 Text(model.bleMap.macOfBike(device.bikeNo).isEmpty
@@ -1152,7 +1152,7 @@ struct BikeListSheet: View {
                 QrGlyph().frame(width: 17, height: 17)
                     .frame(width: 30, height: 28)
                     .background(Color(red: 0xE9 / 255, green: 0xEB / 255, blue: 0xEF / 255),
-                                in: RoundedRectangle(cornerRadius: 14))
+                                in: RoundedRectangle(cornerRadius: 14)).qxEdge(14)
             }
             Button {
                 model.selectBike(bike)
@@ -1219,7 +1219,7 @@ struct BillsSheet: View {
                             .foregroundColor(model.unpaidBills.isEmpty ? QXColor.green : QXColor.red)
                             .padding(.horizontal, 14).padding(.vertical, 10)
                             .frame(maxWidth: .infinity, alignment: .leading)
-                            .background(model.unpaidBills.isEmpty ? Color(red: 0xF2 / 255, green: 0xFB / 255, blue: 0xF5 / 255) : Color(red: 1, green: 0xF3 / 255, blue: 0xF3 / 255), in: RoundedRectangle(cornerRadius: 12))
+                            .background(model.unpaidBills.isEmpty ? Color(red: 0xF2 / 255, green: 0xFB / 255, blue: 0xF5 / 255) : Color(red: 1, green: 0xF3 / 255, blue: 0xF3 / 255), in: RoundedRectangle(cornerRadius: 12)).qxEdge(12)
                             .padding(.bottom, 2)
                         if model.bills.isEmpty {
                             Text(model.meituanToken.isEmpty ? "还没登录美团\n登录后才能拉取账号里的实时订单" : "暂无账单\n下拉等待同步，或点「刷新账单」")
@@ -1266,7 +1266,7 @@ struct BillsSheet: View {
                 .frame(width: 64, alignment: .trailing)
             if bill.settling && owed {
                 Text("结算中").font(.system(size: 11)).foregroundColor(Color(red: 0xB2 / 255, green: 0x5E / 255, blue: 0))
-                    .frame(width: 52, height: 24).background(Color(red: 1, green: 0xF3 / 255, blue: 0xDB / 255), in: RoundedRectangle(cornerRadius: 10)).padding(.leading, 6)
+                    .frame(width: 52, height: 24).background(Color(red: 1, green: 0xF3 / 255, blue: 0xDB / 255), in: RoundedRectangle(cornerRadius: 10)).padding(.leading, 6).qxEdge(10)
             }
             if owed {
                 Button { dismiss(); model.openPayment(for: bill) } label: {
@@ -1275,7 +1275,7 @@ struct BillsSheet: View {
                 }.padding(.leading, 8)
             } else {
                 Text("已支付").font(.system(size: 11)).foregroundColor(QXColor.green)
-                    .frame(width: 56, height: 26).background(Color(red: 0xEA / 255, green: 0xF9 / 255, blue: 0xF0 / 255), in: RoundedRectangle(cornerRadius: 13)).padding(.leading, 8)
+                    .frame(width: 56, height: 26).background(Color(red: 0xEA / 255, green: 0xF9 / 255, blue: 0xF0 / 255), in: RoundedRectangle(cornerRadius: 13)).padding(.leading, 8).qxEdge(13)
             }
         }
         .padding(.horizontal, 14).padding(.vertical, 11)
@@ -1523,7 +1523,7 @@ struct AboutSheet: View {
                 .padding(.trailing, -18)
             Button { dismiss() } label: {
                 Text("✕").font(.system(size: 15)).foregroundColor(Color(red: 0x5B / 255, green: 0x5F / 255, blue: 0x69 / 255))
-                    .frame(width: 32, height: 32).background(Color.white.opacity(0.9), in: Circle())
+                    .frame(width: 32, height: 32).background(Color.white.opacity(0.9), in: Circle()).overlay(Circle().stroke(QXColor.edge, lineWidth: 1))
             }
             .accessibilityLabel("关闭").frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topTrailing).padding(14)
         }
@@ -1533,7 +1533,7 @@ struct AboutSheet: View {
         VStack(alignment: .leading, spacing: 0) {
             Text("关于骑行侠").font(.system(size: 11, weight: .bold)).foregroundColor(Color(red: 0x5A / 255, green: 0x44 / 255, blue: 0))
                 .padding(.horizontal, 10).padding(.vertical, 4)
-                .background(Color(red: 1, green: 0xE0 / 255, blue: 0x4D / 255), in: RoundedRectangle(cornerRadius: 12))
+                .background(Color(red: 1, green: 0xE0 / 255, blue: 0x4D / 255), in: RoundedRectangle(cornerRadius: 12)).qxEdge(12)
             HStack(spacing: 10) {
                 // 与 Android AboutDialog 一致的 ic_app_badge 图标
                 Image("app_badge").resizable().scaledToFit()
@@ -1586,7 +1586,7 @@ struct AboutSheet: View {
                 .font(.system(size: 13)).foregroundColor(Color(red: 0x5B / 255, green: 0x5F / 255, blue: 0x69 / 255)).padding(.top, 4)
             if let image = UIImage(named: "reward_qr") {
                 Image(uiImage: image).resizable().scaledToFit().frame(width: 220).padding(6)
-                    .background(Color(red: 1, green: 0xFD / 255, blue: 0xF6 / 255), in: RoundedRectangle(cornerRadius: 16))
+                    .background(Color(red: 1, green: 0xFD / 255, blue: 0xF6 / 255), in: RoundedRectangle(cornerRadius: 16)).qxEdge(16)
                     .frame(maxWidth: .infinity).padding(.top, 12)
                     .onLongPressGesture { PhotoSaver.save(image, savedText: "赞赏码已保存到相册", deniedText: "请先允许存储权限，再长按保存") { saveMessage = $0 } }
                 Text("长按赞赏码保存到相册").font(.system(size: 11)).foregroundColor(QXColor.sub)
