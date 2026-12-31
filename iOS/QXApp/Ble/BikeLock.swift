@@ -62,7 +62,7 @@ final class BikeLock: NSObject, ObservableObject {
     // MARK: - 扫描
 
     /// 与 Android bluetoothReady() 一致：按系统蓝牙状态区分提示，不再笼统提示“未开启或未授权”。
-    private var bluetoothStateMessage: String {
+    var bluetoothStateMessage: String {
         switch central.state {
         case .unsupported: return "本机不支持蓝牙"
         case .unauthorized: return "请先授予蓝牙权限"

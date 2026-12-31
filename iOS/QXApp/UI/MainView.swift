@@ -405,8 +405,16 @@ struct MainView: View {
             railDivider
             railButton("列表") { sheet = .bikeList }
             railDivider
-            railButton("蓝牙") { sheet = .ble }
-                .disabled(model.payBlocked)
+            railButton("蓝牙") {
+                // 与 Android btnBle 一致：蓝牙没开/没授权就直接拦在入口，不打开蓝牙列表
+                guard model.lock.bluetoothReady else {
+                    model.statusText = model.lock.bluetoothStateMessage
+                    model.log("蓝牙未开启，已拦截蓝牙列表入口")
+                    return
+                }
+                sheet = .ble
+            }
+            .disabled(model.payBlocked)
             railDivider
             railButton("设置") { sheet = .settings }
             railDivider
