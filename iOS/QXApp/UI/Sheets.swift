@@ -164,7 +164,7 @@ struct AccountLoginSheet: View {
                     Text(busy ? "登录中…" : "登录")
                         .font(.system(size: 15, weight: .bold)).foregroundColor(QXColor.text)
                         .frame(maxWidth: .infinity).frame(height: 46)
-                        .background(QXColor.yellow, in: RoundedRectangle(cornerRadius: 23))
+                        .background(QXColor.yellow, in: RoundedRectangle(cornerRadius: 23)).qxEdge(23)
                 }
                 .disabled(busy).padding(.top, 16)
                 Button { submit(register: true) } label: {
@@ -172,7 +172,7 @@ struct AccountLoginSheet: View {
                         .font(.system(size: 15, weight: .bold))
                         .foregroundColor(Color(red: 0x5B / 255, green: 0x5F / 255, blue: 0x69 / 255))
                         .frame(maxWidth: .infinity).frame(height: 44)
-                        .background(Color.white, in: RoundedRectangle(cornerRadius: 23))
+                        .background(Color.white, in: RoundedRectangle(cornerRadius: 23)).qxEdge(23)
                 }
                 .disabled(busy).padding(.top, 9)
                 Text(message)
@@ -315,7 +315,7 @@ struct AccountInfoSheet: View {
                         .background(QXColor.row, in: RoundedRectangle(cornerRadius: 22)).qxEdge(22)
                     Button("关闭") { dismiss() }
                         .frame(maxWidth: .infinity).frame(height: 44)
-                        .background(QXColor.yellow, in: RoundedRectangle(cornerRadius: 22))
+                        .background(QXColor.yellow, in: RoundedRectangle(cornerRadius: 22)).qxEdge(22)
                 }
                 .font(.system(size: 15, weight: .bold)).foregroundColor(QXColor.text)
             }
@@ -434,7 +434,7 @@ struct LoginSheet: View {
                                 Text(countdown > 0 ? "\(countdown)s" : "发送验证码")
                                     .font(.system(size: 12, weight: .bold)).foregroundColor(QXColor.text)
                                     .frame(width: 104, height: 46)
-                                    .background(QXColor.yellow, in: RoundedRectangle(cornerRadius: 23))
+                                    .background(QXColor.yellow, in: RoundedRectangle(cornerRadius: 23)).qxEdge(23)
                                     .opacity(busy || countdown > 0 ? 0.5 : 1)
                             }
                             .disabled(busy || countdown > 0)
@@ -448,7 +448,7 @@ struct LoginSheet: View {
                     } label: {
                         Text("登录").font(.system(size: 16, weight: .bold)).foregroundColor(QXColor.text)
                             .frame(maxWidth: .infinity).frame(height: 50)
-                            .background(QXColor.yellow, in: RoundedRectangle(cornerRadius: 25))
+                            .background(QXColor.yellow, in: RoundedRectangle(cornerRadius: 25)).qxEdge(25)
                     }
                     .disabled(busy)
                     .padding(.top, 10)
@@ -1049,7 +1049,7 @@ struct BikeListSheet: View {
                             }
                         Button(locating ? "查找中" : "定位") { locate() }
                             .font(.system(size: 13, weight: .bold)).foregroundColor(QXColor.text)
-                            .frame(width: 58, height: 42).background(QXColor.yellow, in: RoundedRectangle(cornerRadius: 12))
+                            .frame(width: 58, height: 42).background(QXColor.yellow, in: RoundedRectangle(cornerRadius: 12)).qxEdge(12)
                             .disabled(locating || model.busy)
                     }
                     .padding(.top, 12)
@@ -1088,6 +1088,7 @@ struct BikeListSheet: View {
                         .foregroundColor(deletingHistory == item ? QXColor.red : Color(red: 0x5B / 255, green: 0x5F / 255, blue: 0x69 / 255))
                         .padding(.horizontal, 12).frame(height: 26)
                         .background(Color(red: 0xF2 / 255, green: 0xF3 / 255, blue: 0xF5 / 255), in: Capsule())
+                        .overlay(Capsule().stroke(QXColor.edge, lineWidth: 1))
                         .onTapGesture {
                             if deletingHistory == item {
                                 model.removeSearchHistory(item); deletingHistory = ""
@@ -1164,7 +1165,7 @@ struct BikeListSheet: View {
                 Task { await model.ring(bike: bike) }
             } label: {
                 Text("响铃").font(.system(size: 12, weight: .bold)).foregroundColor(QXColor.text)
-                    .frame(width: 52, height: 28).background(QXColor.yellow, in: RoundedRectangle(cornerRadius: 14))
+                    .frame(width: 52, height: 28).background(QXColor.yellow, in: RoundedRectangle(cornerRadius: 14)).qxEdge(14)
             }
             .disabled(bike.bikeNo.isEmpty || model.busy)
         }
@@ -1233,7 +1234,7 @@ struct BillsSheet: View {
                     Text(model.billsRefreshing ? "刷新中…" : "刷新账单")
                         .font(.system(size: 14, weight: .bold)).foregroundColor(QXColor.text)
                         .frame(maxWidth: .infinity).frame(height: 42)
-                        .background(QXColor.yellow, in: RoundedRectangle(cornerRadius: 22))
+                        .background(QXColor.yellow, in: RoundedRectangle(cornerRadius: 22)).qxEdge(22)
                 }
                 .padding(.top, 10)
             }
@@ -1270,7 +1271,7 @@ struct BillsSheet: View {
             if owed {
                 Button { dismiss(); model.openPayment(for: bill) } label: {
                     Text("去支付").font(.system(size: 13, weight: .bold)).foregroundColor(QXColor.text)
-                        .frame(width: 58, height: 30).background(QXColor.yellow, in: RoundedRectangle(cornerRadius: 14))
+                        .frame(width: 58, height: 30).background(QXColor.yellow, in: RoundedRectangle(cornerRadius: 14)).qxEdge(14)
                 }.padding(.leading, 8)
             } else {
                 Text("已支付").font(.system(size: 11)).foregroundColor(QXColor.green)
@@ -1442,6 +1443,7 @@ struct SettingsSheet: View {
                 .foregroundColor(active ? Color.white : Color(red: 0x8A / 255, green: 0x8F / 255, blue: 0x99 / 255))
                 .frame(width: width, height: 30)
                 .background(active ? color : Color(red: 0xF2 / 255, green: 0xF3 / 255, blue: 0xF5 / 255), in: Capsule())
+                .overlay(Capsule().stroke(QXColor.edge, lineWidth: 1))
         }.buttonStyle(.plain)
     }
 }
@@ -1481,7 +1483,7 @@ struct LogSheet: View {
                     Text("复制全部日志")
                         .font(.system(size: 15, weight: .bold)).foregroundColor(QXColor.text)
                         .frame(maxWidth: .infinity).frame(height: 46)
-                        .background(QXColor.yellow, in: RoundedRectangle(cornerRadius: 24))
+                        .background(QXColor.yellow, in: RoundedRectangle(cornerRadius: 24)).qxEdge(24)
                 }.padding(.top, 12)
             }
             .padding(.horizontal, 18).padding(.vertical, 16)
@@ -1556,7 +1558,7 @@ struct AboutSheet: View {
                 Task { await model.checkForUpdate(manual: true) }
             } label: {
                 Text("检查更新").font(.system(size: 15, weight: .bold)).foregroundColor(QXColor.text)
-                    .frame(maxWidth: .infinity).frame(height: 44).background(QXColor.yellow, in: RoundedRectangle(cornerRadius: 22))
+                    .frame(maxWidth: .infinity).frame(height: 44).background(QXColor.yellow, in: RoundedRectangle(cornerRadius: 22)).qxEdge(22)
             }.padding(.top, 14)
 
             section("扫码用车")
@@ -1599,7 +1601,7 @@ struct AboutSheet: View {
                 .frame(maxWidth: .infinity).padding(.top, 18)
         }
         .padding(.horizontal, 20).padding(.top, 18).padding(.bottom, 22)
-        .background(Color.white, in: RoundedRectangle(cornerRadius: 24))
+        .background(Color.white, in: RoundedRectangle(cornerRadius: 24)).qxEdge(24)
     }
 
     /// 与 Android installedVersion 一致：读真实安装包版本，避免写死版本号
@@ -1689,7 +1691,7 @@ struct QrCodeSheet: View {
                 if let image = rendered {
                     Image(uiImage: image).interpolation(.none).resizable().scaledToFit()
                         .frame(maxWidth: 300).padding(.top, 12)
-                        .background(Color.white, in: RoundedRectangle(cornerRadius: 14))
+                        .background(Color.white, in: RoundedRectangle(cornerRadius: 14)).qxEdge(14)
                 } else {
                     Rectangle().fill(Color.white).frame(height: 120).padding(.top, 12)
                 }
@@ -1701,7 +1703,7 @@ struct QrCodeSheet: View {
                         Button { generate() } label: {
                             Text(generatedNo.isEmpty ? "生成二维码" : "重新生成")
                                 .font(.system(size: 16, weight: .bold)).foregroundColor(QXColor.text)
-                                .frame(maxWidth: .infinity).frame(height: 48).background(QXColor.yellow, in: RoundedRectangle(cornerRadius: 24))
+                                .frame(maxWidth: .infinity).frame(height: 48).background(QXColor.yellow, in: RoundedRectangle(cornerRadius: 24)).qxEdge(24)
                         }
                     }
                     Button {
@@ -2022,13 +2024,13 @@ struct ScanResultPanel: View {
                 Text("确定")
                     .font(.system(size: 16, weight: .bold)).foregroundColor(QXColor.text)
                     .frame(maxWidth: .infinity).frame(height: 50)
-                    .background(QXColor.yellow, in: RoundedRectangle(cornerRadius: 26))
+                    .background(QXColor.yellow, in: RoundedRectangle(cornerRadius: 26)).qxEdge(26)
             }
             .buttonStyle(.plain)
             .padding(.top, 16)
         }
         .padding(.horizontal, 20).padding(.top, 16).padding(.bottom, 18)
-        .background(Color.white, in: RoundedRectangle(cornerRadius: 20))
+        .background(Color.white, in: RoundedRectangle(cornerRadius: 20)).qxEdge(20)
     }
 }
 

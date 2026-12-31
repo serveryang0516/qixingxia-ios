@@ -17,7 +17,7 @@ enum QXColor {
     static let orange = Color(red: 0xF2 / 255, green: 0x71 / 255, blue: 0x1C / 255)
     static let blue = Color(red: 0x0A / 255, green: 0x84 / 255, blue: 1)
     /// 统一描边色：与 Android Fx.edge 的 0xFFE3E5E9 一致
-    static let edge = QXColor.edge
+    static let edge = Color(red: 0xE3 / 255, green: 0xE5 / 255, blue: 0xE9 / 255)
 }
 
 extension View {
@@ -283,7 +283,7 @@ struct MainView: View {
                     .frame(maxWidth: 78)
                     .padding(.horizontal, 10)
                     .padding(.vertical, 6)
-                    .background(Color.white, in: RoundedRectangle(cornerRadius: 14))
+                    .background(Color.white, in: RoundedRectangle(cornerRadius: 14)).qxEdge(14)
             }
             .padding(.trailing, 6)
 
@@ -293,7 +293,7 @@ struct MainView: View {
                     .foregroundColor(model.meituanToken.isEmpty ? QXColor.text : QXColor.green)
                     .padding(.horizontal, 14)
                     .padding(.vertical, 6)
-                    .background(Color.white, in: RoundedRectangle(cornerRadius: 14))
+                    .background(Color.white, in: RoundedRectangle(cornerRadius: 14)).qxEdge(14)
             }
             .disabled(!account.hasLocalAccount)
         }
@@ -875,7 +875,7 @@ struct MeituanConfirmDialog: View {
                     })
                         .font(.system(size: 16, weight: .bold)).foregroundColor(QXColor.text)
                         .frame(maxWidth: .infinity).frame(height: 46)
-                        .background(QXColor.yellow, in: RoundedRectangle(cornerRadius: 24))
+                        .background(QXColor.yellow, in: RoundedRectangle(cornerRadius: 24)).qxEdge(24)
                     if let secondary {
                         Button(secondary, action: {
                             Haptics.tap()
@@ -888,7 +888,7 @@ struct MeituanConfirmDialog: View {
                 }.padding(.top, 18)
             }
             .padding(.horizontal, 22).padding(.top, 22).padding(.bottom, 18)
-            .background(Color.white, in: RoundedRectangle(cornerRadius: 20))
+            .background(Color.white, in: RoundedRectangle(cornerRadius: 20)).qxEdge(20)
             .frame(width: UIScreen.main.bounds.width * 0.86)
         }
     }
@@ -918,7 +918,7 @@ struct UpdatePromptDialog: View {
                     } label: {
                         Text("下载并安装").font(.system(size: 16, weight: .bold)).foregroundColor(QXColor.text)
                             .frame(maxWidth: .infinity).frame(height: 46)
-                            .background(QXColor.yellow, in: RoundedRectangle(cornerRadius: 24))
+                            .background(QXColor.yellow, in: RoundedRectangle(cornerRadius: 24)).qxEdge(24)
                     }
                     HStack(spacing: 10) {
                         Button {
@@ -943,7 +943,7 @@ struct UpdatePromptDialog: View {
                 }.padding(.top, 18)
             }
             .padding(.horizontal, 22).padding(.top, 22).padding(.bottom, 18)
-            .background(Color.white, in: RoundedRectangle(cornerRadius: 20))
+            .background(Color.white, in: RoundedRectangle(cornerRadius: 20)).qxEdge(20)
             .frame(width: UIScreen.main.bounds.width * 0.86)
         }
     }
@@ -1134,7 +1134,7 @@ struct BikeInputDialog: View {
                     .font(.system(size: 16, weight: .bold))
                     .foregroundColor(QXColor.text)
                     .frame(maxWidth: .infinity, maxHeight: .infinity)
-                    .background(QXColor.yellow, in: RoundedRectangle(cornerRadius: 24))
+                    .background(QXColor.yellow, in: RoundedRectangle(cornerRadius: 24)).qxEdge(24)
                 }
                 .frame(height: 46)
                 .padding(.top, 16)
@@ -1142,7 +1142,7 @@ struct BikeInputDialog: View {
             .padding(.horizontal, 22)
             .padding(.top, 20)
             .padding(.bottom, 16)
-            .background(Color.white, in: RoundedRectangle(cornerRadius: 20))
+            .background(Color.white, in: RoundedRectangle(cornerRadius: 20)).qxEdge(20)
             .frame(width: UIScreen.main.bounds.width * 0.86)
         }
         .onAppear {
