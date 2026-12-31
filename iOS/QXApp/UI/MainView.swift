@@ -16,6 +16,15 @@ enum QXColor {
     static let red = Color(red: 0xE5 / 255, green: 0x48 / 255, blue: 0x4D / 255)
     static let orange = Color(red: 0xF2 / 255, green: 0x71 / 255, blue: 0x1C / 255)
     static let blue = Color(red: 0x0A / 255, green: 0x84 / 255, blue: 1)
+    /// 统一描边色：与 Android Fx.edge 的 0xFFE3E5E9 一致
+    static let edge = Color(red: 0xE3 / 255, green: 0xE5 / 255, blue: 0xE9 / 255)
+}
+
+extension View {
+    /// 与 Android Fx.edge 一致：1dp 浅灰描边，弹窗卡片、按钮、输入框、功能框统一复用
+    func qxEdge(_ radius: CGFloat) -> some View {
+        overlay(RoundedRectangle(cornerRadius: radius).stroke(QXColor.edge, lineWidth: 1))
+    }
 }
 
 struct MainView: View {
@@ -395,7 +404,7 @@ struct MainView: View {
         .padding(.vertical, 5)
         .frame(width: 58)
         .background(Color.white.opacity(0.97), in: RoundedRectangle(cornerRadius: 22))
-        .overlay(RoundedRectangle(cornerRadius: 22).stroke(QXColor.line, lineWidth: 0.5))
+        .qxEdge(22)
         .opacity(account.hasLocalAccount ? 1 : 0.45)
         .disabled(!account.hasLocalAccount)
     }
@@ -460,7 +469,7 @@ struct MainView: View {
         .padding(.bottom, 10)
         .frame(width: 158)
         .background(Color.white.opacity(0.98), in: RoundedRectangle(cornerRadius: 18))
-        .overlay(RoundedRectangle(cornerRadius: 18).stroke(QXColor.line, lineWidth: 0.5))
+        .qxEdge(18)
     }
 
     private var bottomOverlay: some View {
@@ -526,7 +535,7 @@ struct MainView: View {
             GPSTargetIcon()
                 .frame(width: 48, height: 48)
                 .background(Color.white, in: RoundedRectangle(cornerRadius: 16))
-                .overlay(RoundedRectangle(cornerRadius: 16).stroke(QXColor.line, lineWidth: 0.5))
+                .qxEdge(16)
         }
         .buttonStyle(.plain)
         .disabled(!account.hasLocalAccount)
@@ -581,6 +590,7 @@ struct MainView: View {
                         .font(.system(size: 13, weight: .bold))
                         .frame(width: 66, height: 34)
                         .background(Color.white, in: RoundedRectangle(cornerRadius: 17))
+                        .qxEdge(17)
                 }
                 .disabled(model.busy || !account.hasLocalAccount)
                 .padding(.trailing, 8)
@@ -592,6 +602,7 @@ struct MainView: View {
                         .font(.system(size: 13, weight: .bold))
                         .frame(width: 66, height: 34)
                         .background(QXColor.yellow, in: RoundedRectangle(cornerRadius: 17))
+                        .qxEdge(17)
                 }
                 .disabled(model.payBlocked || !account.hasLocalAccount)
             }
@@ -608,7 +619,7 @@ struct MainView: View {
                     .padding(.horizontal, 14)
                     .padding(.vertical, 12)
                     .background(Color.white, in: RoundedRectangle(cornerRadius: 14))
-                    .overlay(RoundedRectangle(cornerRadius: 14).stroke(Color(red: 0xE8 / 255, green: 0xE9 / 255, blue: 0xEB / 255), lineWidth: 1))
+                    .qxEdge(14)
             }
             .buttonStyle(.plain)
             .disabled(model.payBlocked || !account.hasLocalAccount)
@@ -647,7 +658,7 @@ struct MainView: View {
         .padding(.horizontal, 16)
         .padding(.top, 24)
         .background(Color.white, in: RoundedRectangle(cornerRadius: 20))
-        .overlay(RoundedRectangle(cornerRadius: 20).stroke(QXColor.line, lineWidth: 0.5))
+        .qxEdge(20)
         .opacity(account.hasLocalAccount ? 1 : 0.96)
     }
 
@@ -668,6 +679,7 @@ struct MainView: View {
                         .padding(.horizontal, 12)
                         .padding(.vertical, 5)
                         .background(QXColor.yellow, in: RoundedRectangle(cornerRadius: 13))
+                        .qxEdge(13)
                 }
             }
             Toggle("自动登录（下次启动自动登录）", isOn: Binding(
@@ -701,7 +713,7 @@ struct MainView: View {
                 .background(primary ? QXColor.yellow : Color.white,
                             in: RoundedRectangle(cornerRadius: 26))
                 .overlay(RoundedRectangle(cornerRadius: 26)
-                    .stroke(primary ? Color.clear : QXColor.line, lineWidth: 0.5))
+                    .stroke(QXColor.edge, lineWidth: 1))
         }
         .buttonStyle(.plain)
         .disabled(model.busy || !account.hasLocalAccount)

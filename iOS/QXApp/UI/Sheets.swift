@@ -66,6 +66,8 @@ struct AndroidDialog<Content: View>: View {
                 }
                 .background(background)
                 .clipShape(RoundedRectangle(cornerRadius: cornerRadius))
+                // 与 Android Fx.edge 一致：所有弹窗卡片统一 1dp 浅灰描边
+                .overlay(RoundedRectangle(cornerRadius: cornerRadius).stroke(QXColor.edge, lineWidth: 1))
                 .padding(.bottom, placement == .bottom ? 10 : 0)
             }
             .frame(width: geo.size.width, height: geo.size.height)
