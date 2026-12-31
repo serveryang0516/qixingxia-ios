@@ -251,6 +251,8 @@ struct MainView: View {
     }
 
     private var topBar: some View {
+        // 与 Android topBar 一致：titleCol 是 weight=1，宽度不够时只压这一列；
+        // tvState / tvAccount / tokBtn 都是 wrap_content，不缩字、不被挤掉。
         HStack(spacing: 0) {
             VStack(alignment: .leading, spacing: 2) {
                 Text("骑行侠")
@@ -260,18 +262,21 @@ struct MainView: View {
                     .foregroundColor(QXColor.text.opacity(0.7))
             }
             .frame(maxWidth: .infinity, alignment: .leading)
+            .layoutPriority(0)
 
+            // Android tvState：11sp 原尺寸显示，不做 minimumScaleFactor 缩放
             Button { model.resume() } label: {
                 Text("● \(model.statusText.isEmpty ? (model.meituanToken.isEmpty ? "未登录" : "已就绪 · token \(model.meituanToken.count) 位") : model.statusText)")
                     .font(.system(size: 11))
                     .foregroundColor(Color(red: 0x6B / 255, green: 0x53 / 255, blue: 0))
                     .lineLimit(1)
-                    .minimumScaleFactor(0.7)
-                    .frame(maxWidth: 92, alignment: .trailing)
+                    .truncationMode(.tail)
             }
             .disabled(!account.hasLocalAccount)
             .padding(.trailing, 8)
+            .layoutPriority(2)
 
+            // Android tvAccount：11sp bold，单行，最大宽度 78dp
             Button {
                 model.accountLoginPassive = false
                 sheet = account.hasLocalAccount ? .accountInfo : .accountLogin
@@ -286,6 +291,7 @@ struct MainView: View {
                     .background(Color.white, in: RoundedRectangle(cornerRadius: 14)).qxEdge(14)
             }
             .padding(.trailing, 6)
+            .layoutPriority(3)
 
             Button { sheet = .login } label: {
                 Text(model.meituanToken.isEmpty ? "登录账户" : "已登录")
@@ -296,6 +302,7 @@ struct MainView: View {
                     .background(Color.white, in: RoundedRectangle(cornerRadius: 14)).qxEdge(14)
             }
             .disabled(!account.hasLocalAccount)
+            .layoutPriority(3)
         }
         .foregroundColor(QXColor.text)
         .padding(.leading, 16)
@@ -366,13 +373,14 @@ struct MainView: View {
         VStack(spacing: 0) {
             railButton("P点") {
                 // 与 Android loadFencesManual 一致：无 Token / 无进行中订单都不发请求
+                // Android 这两句走 setMapState（底部「地图：xxx」），不进顶部 tvState
                 guard !model.meituanToken.isEmpty else {
-                    model.statusText = "无 Token，无法查停车点"
+                    model.mapStateText = "地图：无 Token，无法查停车点"
                     model.log("请先获取 Token 再刷新 P 点")
                     return
                 }
                 guard !model.currentOrderId.isEmpty else {
-                    model.statusText = "需有进行中订单才能查停车点"
+                    model.mapStateText = "地图：需有进行中订单才能查停车点"
                     model.log("P 点查询需要活跃订单，请先开锁")
                     return
                 }
@@ -380,7 +388,7 @@ struct MainView: View {
                 model.mapStateText = "地图：正在刷新 P 点…"
                 Task {
                     let refreshed = await model.refreshFences(at: nil, force: true)
-                    model.statusText = refreshed ? "P点已刷新" : "未获取到最新 P 点，已保留现有围栏"
+                    model.mapStateText = refreshed ? "地图：P 点已刷新" : "地图：未获取到最新 P 点，已保留现有围栏"
                 }
             }
             railDivider
