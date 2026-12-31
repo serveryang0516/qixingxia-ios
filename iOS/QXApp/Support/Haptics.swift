@@ -74,7 +74,7 @@ enum Haptics {
             }
             let pattern = try CHHapticPattern(events: events, parameters: [])
             let player = try engine.makePlayer(with: pattern)
-            try player.start(atTime: CHHapticEngine.currentTime())
+            try player.start(atTime: engine.currentTime)
             return true
         } catch {
             return false
