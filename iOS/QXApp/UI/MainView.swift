@@ -1196,6 +1196,8 @@ struct BikeInputDialog: View {
             value = initialValue
             DispatchQueue.main.asyncAfter(deadline: .now() + 0.3) { focused = true }
         }
+        // 数字键盘没有回车键，需要系统键盘条上的「收起键盘」
+        .keyboardDismissBar()
     }
 }
 

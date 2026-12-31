@@ -76,6 +76,8 @@ struct AndroidDialog<Content: View>: View {
         // 居中对话框随之上移，底部提示不再被输入法遮住。
         .ignoresSafeArea(.container)
         .background(QXClearBackground())
+        // 所有弹窗共用：键盘弹起时系统键盘条上出现「收起键盘」
+        .keyboardDismissBar()
     }
 }
 
@@ -221,9 +223,6 @@ struct AccountLoginSheet: View {
                 normalMessage = true
             }
         }
-        // 键盘上方常驻「收起键盘」：iOS 没有安卓的返回键，数字键盘又没有回车键，
-        // 不挂这条的话键盘弹起后没有任何收起入口（弹窗还会被顶出屏幕）。
-        .keyboardDismissBar(visible: focus != nil) { focus = nil }
     }
 
     private func accountInput(_ hint: String, text: Binding<String>, secure: Bool, maxLength: Int, field: Field) -> some View {
@@ -1692,8 +1691,6 @@ struct QrCodeSheet: View {
                     Image(uiImage: image).interpolation(.none).resizable().scaledToFit()
                         .frame(maxWidth: 300).padding(.top, 12)
                         .background(Color.white, in: RoundedRectangle(cornerRadius: 14)).qxEdge(14)
-                } else {
-                    Rectangle().fill(Color.white).frame(height: 120).padding(.top, 12)
                 }
                 Text(generatedNo.isEmpty ? "只支持 10 位数字编号，生成内容与车身二维码一致" : direct ? "车辆 \(generatedNo) · 可保存到相册" : "已生成，可点「保存到相册」")
                     .font(.system(size: 11)).foregroundColor(QXColor.sub).multilineTextAlignment(.center)
@@ -1728,8 +1725,6 @@ struct QrCodeSheet: View {
                 else { saveMessage = "生成失败：图像编码失败" }
             }
         }
-        // 数字键盘没有回车键，弹窗又被键盘顶出屏幕；给一条「收起键盘」才能关掉这个界面
-        .keyboardDismissBar(visible: inputFocused) { inputFocused = false }
     }
 
     private func generate() {
@@ -2170,35 +2165,25 @@ struct ImagePicker: UIViewControllerRepresentable {
 
 // MARK: - 键盘收起条
 
-/// iOS 没有安卓的返回键，数字键盘也没有回车键：输入框聚焦后没有任何收起入口，
-/// 弹窗还会被键盘顶出屏幕（二维码弹窗就这么变得关不掉）。
-/// safeAreaInset 会贴在键盘上方，聚焦时出现一条「收起键盘」，点掉焦点即收键盘。
-private struct KeyboardDismissBar: ViewModifier {
-    var visible: Bool
-    var onDismiss: () -> Void
-
-    func body(content: Content) -> some View {
-        content.safeAreaInset(edge: .bottom, spacing: 0) {
-            if visible {
+extension View {
+    /// iOS 没有安卓的返回键，数字键盘也没有回车键：键盘弹起后需要一个收起入口。
+    /// 挂在系统键盘工具条上（placement: .keyboard），由系统画在键盘内部，和键盘是一体的；
+    /// 早先用 safeAreaInset + 半透明材质，会被系统当成玻璃元素渲染成圆角浮层，两侧露出底色。
+    func keyboardDismissBar() -> some View {
+        toolbar {
+            ToolbarItem(placement: .keyboard) {
                 HStack {
                     Spacer()
-                    Button(action: onDismiss) {
+                    Button {
+                        UIApplication.shared.sendAction(
+                            #selector(UIResponder.resignFirstResponder), to: nil, from: nil, for: nil)
+                    } label: {
                         Text("收起键盘")
                             .font(.system(size: 16, weight: .semibold))
                             .foregroundColor(QXColor.text)
-                            .padding(.horizontal, 18)
-                            .padding(.vertical, 11)
                     }
                 }
-                .frame(maxWidth: .infinity)
-                .background(.ultraThinMaterial)
             }
         }
-    }
-}
-
-extension View {
-    func keyboardDismissBar(visible: Bool, action: @escaping () -> Void) -> some View {
-        modifier(KeyboardDismissBar(visible: visible, onDismiss: action))
     }
 }
