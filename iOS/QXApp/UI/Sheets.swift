@@ -1311,7 +1311,7 @@ struct SettingsSheet: View {
     let onOpen: (AppSheet) -> Void
     /// 内容真实高度：竖屏贴合内容（与安卓 WRAP_CONTENT 一致），横屏超出时内部滚动
     @State private var contentHeight: CGFloat = 0
-    /// 成功震动强度 0~100（与 Haptics.intensityKey 同一个键）
+    /// 震动强度 0~100（与 Haptics.intensityKey 同一个键）
     @State private var hapticIntensity: Int = Settings.int("haptic_intensity", 100)
 
     init(onOpen: @escaping (AppSheet) -> Void = { _ in }) { self.onOpen = onOpen }
@@ -1366,7 +1366,7 @@ struct SettingsSheet: View {
     private var hapticRow: some View {
         VStack(alignment: .leading, spacing: 6) {
             HStack(spacing: 8) {
-                Text("成功震动强度").font(.system(size: 15, weight: .bold)).foregroundColor(QXColor.text)
+                Text("震动强度").font(.system(size: 15, weight: .bold)).foregroundColor(QXColor.text)
                 Spacer(minLength: 4)
                 Text("\(hapticIntensity)%")
                     .font(.system(size: 12, weight: .bold))

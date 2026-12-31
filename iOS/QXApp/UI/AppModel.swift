@@ -246,9 +246,17 @@ final class AppModel: ObservableObject {
         }
         refreshUnpaid()
         let cachedFences = Settings.string("fences_json")
-        if !cachedFences.isEmpty {
-            fences = MeituanApi.parseFences(cachedFences)
-            let parkingCount = fences.filter { $0.type == 102 }.count
+        var restored = cachedFences.isEmpty ? [] : MeituanApi.parseFences(cachedFences)
+        // 与 Android restoreFences 一致：禁停区只在骑行中（带 bikeId/orderId 查询）才会返回，
+        // 这里补上单独落地的那份，否则关锁/重启后地图上的红色禁停区会整片消失。
+        let noPark = loadNoParkFences()
+        if !noPark.isEmpty {
+            restored = GeoGeometry.mergeFences(old: restored, fresh: noPark,
+                                               center: location.gcj ?? GeoPoint(lat: 0, lng: 0))
+        }
+        if !restored.isEmpty {
+            fences = restored
+            let parkingCount = restored.filter { $0.type == 102 }.count
             if parkingCount > 0 { mapStateText = "地图：已恢复 \(parkingCount) 个停车点" }
         }
         if let lat = Double(Settings.string("drop_lat")),
@@ -835,6 +843,7 @@ final class AppModel: ObservableObject {
         guard token == meituanToken, loginGeneration == meituanLoginGeneration else { return false }
         fences = GeoGeometry.mergeFences(old: fences, fresh: fresh, center: queryPoint)
         saveFenceCache()
+        saveNoParkFences(fences)
         let parkingCount = fences.filter { $0.type == 102 }.count
         let noParkCount = fences.filter { $0.type == 103 }.count
         mapStateText = "地图：已找到 \(parkingCount) 个停车点"
@@ -1000,6 +1009,43 @@ final class AppModel: ObservableObject {
 
     private func saveFenceCache() {
         Settings.set("fences_json", MeituanApi.fencesJSON(fences))
+    }
+
+    /// 与 Android saveNoParkFences 一致：禁停区（103 及其它非 P 点围栏）单独落地，
+    /// 这类围栏只在骑行中才查得到，关锁后要靠这份缓存继续画出来。
+    private func saveNoParkFences(_ list: [Fence]) {
+        var lines: [String] = []
+        for fence in list where fence.type != 102 && fence.points.count >= 3 {
+            guard lines.count < 60 else { break }
+            let points = fence.points
+                .map { String(format: "%.6f,%.6f", $0.lng, $0.lat) }
+                .joined(separator: ";")
+            lines.append("\(fence.type)|\(fence.id)|\(points)")
+        }
+        if !lines.isEmpty { Settings.set("nopark_json", lines.joined(separator: "\n")) }
+    }
+
+    /// 与 Android loadNoParkFences 一致：读回单独落地的禁停区
+    private func loadNoParkFences() -> [Fence] {
+        let text = Settings.string("nopark_json")
+        guard !text.isEmpty else { return [] }
+        var out: [Fence] = []
+        for line in text.split(separator: "\n") {
+            let parts = line.split(separator: "|", omittingEmptySubsequences: false)
+            guard parts.count >= 3, !parts[2].isEmpty, let type = Int(parts[0]) else { continue }
+            var fence = Fence()
+            fence.type = type
+            fence.id = String(parts[1])
+            for pair in parts[2].split(separator: ";") {
+                let xy = pair.split(separator: ",")
+                guard xy.count == 2,
+                      let lng = Double(xy[0].trimmingCharacters(in: .whitespaces)),
+                      let lat = Double(xy[1].trimmingCharacters(in: .whitespaces)) else { continue }
+                fence.points.append(GeoPoint(lat: lat, lng: lng))
+            }
+            if fence.points.count >= 3 { out.append(fence) }
+        }
+        return out
     }
 
     func addSearchHistory(_ query: String) {

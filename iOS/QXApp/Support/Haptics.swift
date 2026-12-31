@@ -14,7 +14,7 @@ enum Haptics {
     private static let heavy = UIImpactFeedbackGenerator(style: .heavy)
     private static var engine: CHHapticEngine?
 
-    /// 设置项键名：成功震动强度 0~100（0 为关闭），默认最强
+    /// 设置项键名：震动强度 0~100（0 为关闭），默认最强
     static let intensityKey = "haptic_intensity"
 
     static var successIntensity: Int {
