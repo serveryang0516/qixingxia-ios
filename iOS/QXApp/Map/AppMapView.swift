@@ -616,6 +616,7 @@ struct AMapBikeMapView: UIViewRepresentable {
                 view.isUserInteractionEnabled = false
                 // 高于所有车标（选中车圆标是 20），编码牌永远完整可见。
                 view.zIndex = 60
+                fadeIn(view)
             } else if let model = bikeModels[ObjectIdentifier(annotation)] {
                 let image = MapArt.bike(pin: model.pin, selected: model.selected,
                                         count: model.count, ble: model.ble)
@@ -626,8 +627,20 @@ struct AMapBikeMapView: UIViewRepresentable {
                 // 选中的车压在其它车上面，否则被周围的黄标盖住，看不出选中的是哪一辆。
                 // zIndex 只在 viewForAnnotation / didAddAnnotationViews 里设置有效。
                 view.zIndex = model.selected ? 20 : 0
+                fadeIn(view)
             }
             return view
+        }
+
+        /// 车辆标识淡入：新建 marker 时 alpha 0 → 1，避免成片「刷」地一下出现。
+        /// 放在 viewForAnnotation 里而不是 didAddAnnotationViews，是因为后者在这个
+        /// SDK 里不一定回调（之前写在那里完全没有效果）。
+        private func fadeIn(_ view: MAAnnotationView) {
+            view.alpha = 0
+            DispatchQueue.main.async {
+                UIView.animate(withDuration: 0.22, delay: 0, options: [.allowUserInteraction],
+                               animations: { view.alpha = 1 })
+            }
         }
 
         func mapView(_ mapView: MAMapView!, rendererFor overlay: MAOverlay!) -> MAOverlayRenderer! {
@@ -690,18 +703,6 @@ struct AMapBikeMapView: UIViewRepresentable {
         /// 缩放结束同理（高德的手势结束回调是分开的）。
         func mapView(_ mapView: MAMapView!, mapDidZoomByUser wasUserAction: Bool) {
             pickCrosshair(mapView, userPicked: false, notifyEmpty: false, pad: 12)
-        }
-
-        /// 车辆标识淡入：新增 marker 时 alpha 0 → 1，避免上千辆车「刷」地一下突然出现。
-        func mapView(_ mapView: MAMapView!, didAdd views: [MAAnnotationView]!) {
-            for view in views {
-                guard let annotation = view.annotation as? MAPointAnnotation else { continue }
-                let id = ObjectIdentifier(annotation)
-                guard bikeModels[id] != nil || labelModels[id] != nil else { continue }
-                view.alpha = 0
-                UIView.animate(withDuration: 0.22, delay: 0, options: [.allowUserInteraction],
-                               animations: { view.alpha = 1 })
-            }
         }
 
         private func handleRegionChange(_ mapView: MAMapView, fromUser: Bool) {

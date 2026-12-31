@@ -1482,8 +1482,9 @@ struct AboutSheet: View {
         ZStack {
             LinearGradient(colors: [Color(red: 1, green: 0xEA / 255, blue: 0x8A / 255), Color(red: 1, green: 0xCB / 255, blue: 0)], startPoint: .top, endPoint: .bottom)
             AboutHeroArt().opacity(0.9)
-            // 与 Android AboutDialog.hero 一致：ic_launcher_foreground，196dp，右对齐垂直居中，右边距 -18
-            Image("app_icon_fore").resizable().scaledToFit()
+            // 与 Android AboutDialog.hero 一致：ic_launcher_foreground（白色电单车），
+            // 196dp，右对齐垂直居中，右边距 -18
+            Image("about_bike").resizable().scaledToFit()
                 .frame(width: 196, height: 196)
                 .frame(maxWidth: .infinity, alignment: .trailing)
                 .padding(.trailing, -18)
