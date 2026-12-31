@@ -132,7 +132,7 @@ struct MainView: View {
             bottomOverlay
                 .ignoresSafeArea(edges: .bottom)
 
-            if !toastText.isEmpty, headerHidden || panelCollapsed {
+            if !toastText.isEmpty {
                 Text(toastText)
                     .font(.system(size: 12))
                     .foregroundColor(.white)
@@ -222,11 +222,12 @@ struct MainView: View {
             model.resume()
         }
         .onChange(of: model.statusText) { value in
-            guard !value.isEmpty else { return }
-            toastText = value
-            DispatchQueue.main.asyncAfter(deadline: .now() + 2.4) {
-                if toastText == value { toastText = "" }
-            }
+            presentStatusToast(value)
+        }
+        .onChange(of: model.toast) { item in
+            guard let item else { return }
+            model.toast = nil
+            showToastBubble(item.text)
         }
         .onChange(of: model.accountLoginRequested) { requested in
             guard requested else { return }
@@ -345,6 +346,25 @@ struct MainView: View {
         .padding(.vertical, 9)
         .background(Color.white, in: RoundedRectangle(cornerRadius: 14))
         .overlay(RoundedRectangle(cornerRadius: 14).stroke(QXColor.edge, lineWidth: 1))
+    }
+
+    /// 顶部状态灯是单行、约 110pt 宽（与 Android tvState 同位置）。
+    /// 安卓遇到长文案是另外用 Fx.toast 完整弹出的，这里同样：
+    /// 灯里放不下的文案用底部气泡完整显示，不再只剩半句。
+    private func presentStatusToast(_ value: String) {
+        guard !value.isEmpty else { return }
+        let width = (value as NSString)
+            .size(withAttributes: [.font: UIFont.systemFont(ofSize: 11)]).width
+        // 110pt 减去灯里 "● " 前缀约 14pt
+        guard width > 96 else { return }
+        showToastBubble(value)
+    }
+
+    private func showToastBubble(_ text: String) {
+        toastText = text
+        DispatchQueue.main.asyncAfter(deadline: .now() + 2.4) {
+            if toastText == text { toastText = "" }
+        }
     }
 
     private var headerGesture: some Gesture {
@@ -867,6 +887,13 @@ struct MainView: View {
 struct QXNotice {
     let title: String
     let message: String
+}
+
+/// 与 Android Fx.toast 一致：只弹一条底部气泡，不改顶部状态灯。
+/// 靠 id 区分，同一句连按也会重新冒一次。
+struct QXToast: Equatable {
+    let id = UUID()
+    let text: String
 }
 
 struct MeituanConfirmDialog: View {

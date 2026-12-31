@@ -42,7 +42,10 @@ final class AppModel: ObservableObject {
     /// 之前每辆车都单独加锁查询，上千辆时明显掉帧。
     @Published private(set) var bleVisibleBikeNos: Set<String> = []
     @Published var fences: [Fence] = []
+    /// 顶部状态灯（Android tvState）：只放短状态
     @Published var statusText = ""
+    /// 底部气泡（Android Fx.toast）：放状态灯装不下的长文案
+    @Published var toast: QXToast?
     @Published var mapStateText = "地图：初始化"
     @Published var busy = false
     @Published var ridingSeconds: Int = 0
@@ -189,7 +192,8 @@ final class AppModel: ObservableObject {
         nearbyNotified = true
         Haptics.nearby()
         let number = findTarget?.bikeNo ?? ""
-        statusText = "已接近车辆 \(number)，约 \(Int(distance.rounded())) 米"
+        // 与 Android 一致：这句只弹 toast（Fx.toastLong），不写顶部状态灯
+        showToast("已接近车辆 \(number)，约 \(Int(distance.rounded())) 米")
         log("靠近车辆 \(number)，本机距离约 \(Int(distance.rounded())) 米")
     }
 
@@ -402,6 +406,11 @@ final class AppModel: ObservableObject {
         defer { updatePrompt = nil }
         guard let prompt = updatePrompt, let url = URL(string: prompt.url) else { return }
         UIApplication.shared.open(url)
+    }
+
+    /// 与 Android Fx.toast 一致：只弹气泡，不动顶部状态灯
+    func showToast(_ text: String) {
+        toast = QXToast(text: text)
     }
 
     func log(_ message: String) {
