@@ -20,10 +20,12 @@ enum Haptics {
         medium.impactOccurred()
     }
 
+    /// 开锁/还车/响铃成功：两次短震。Android 是 waveform [0,55,70,55] 满幅震动，
+    /// iOS 的 medium 只有约一半力度，用户反馈「几乎感觉不到」，改用最重的 heavy。
     static func success() {
-        medium.impactOccurred()
+        heavy.impactOccurred(intensity: 1.0)
         DispatchQueue.main.asyncAfter(deadline: .now() + 0.125) {
-            medium.impactOccurred()
+            heavy.impactOccurred(intensity: 1.0)
         }
     }
 

@@ -47,7 +47,7 @@ struct SplashView: View {
                 .font(.system(size: 26, weight: .black))
                 .kerning(3.6)
                 .foregroundColor(Color(red: 0xC2 / 255, green: 0xC7 / 255, blue: 0xCF / 255))
-                .offset(y: -20)
+                .offset(y: -40)
                 .opacity(visible ? 1 : 0)
             VStack {
                 Spacer()

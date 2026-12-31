@@ -28,8 +28,9 @@
 	</array>
 	<key>UILaunchScreen</key>
 	<dict>
+		<!-- 与 Android SplashActivity 一致的白底启动页；不设颜色时深色模式会先闪一下黑屏 -->
 		<key>UIColorName</key>
-		<string></string>
+		<string>LaunchBackground</string>
 	</dict>
 	<key>UISupportedInterfaceOrientations</key>
 	<array>

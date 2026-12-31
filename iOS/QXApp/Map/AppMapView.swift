@@ -359,12 +359,12 @@ struct AMapBikeMapView: UIViewRepresentable {
             }
 
             for (key, annotation) in bikeAnnotations where wanted[key] == nil {
-                mapView.removeAnnotation(annotation)
+                fadeOutAndRemove(annotation)
                 bikeAnnotations.removeValue(forKey: key)
                 bikeModels.removeValue(forKey: ObjectIdentifier(annotation))
                 bikeAppearance.removeValue(forKey: ObjectIdentifier(annotation))
                 if let label = bikeLabels.removeValue(forKey: key) {
-                    mapView.removeAnnotation(label)
+                    fadeOutAndRemove(label)
                     labelIDs.remove(ObjectIdentifier(label))
                     labelModels.removeValue(forKey: ObjectIdentifier(label))
                 }
@@ -422,7 +422,7 @@ struct AMapBikeMapView: UIViewRepresentable {
                 let needLabel = !suffix.isEmpty && max(1, bike.count) == 1
                 if !needLabel {
                     if let label = bikeLabels.removeValue(forKey: key) {
-                        mapView.removeAnnotation(label)
+                        fadeOutAndRemove(label)
                         labelIDs.remove(ObjectIdentifier(label))
                         labelModels.removeValue(forKey: ObjectIdentifier(label))
                     }
@@ -446,6 +446,19 @@ struct AMapBikeMapView: UIViewRepresentable {
                     mapView.addAnnotation(label)
                 }
             }
+        }
+
+        /// 车辆标识不做「瞬间出现/消失」：移除时先淡出再删 annotation。
+        private func fadeOutAndRemove(_ annotation: MAPointAnnotation) {
+            guard let mapView else { return }
+            guard let view = mapView.view(for: annotation) else {
+                mapView.removeAnnotation(annotation)
+                return
+            }
+            UIView.animate(withDuration: 0.18, delay: 0,
+                           options: [.beginFromCurrentState, .allowUserInteraction],
+                           animations: { view.alpha = 0 },
+                           completion: { _ in mapView.removeAnnotation(annotation) })
         }
 
         private func updateFences(_ fences: [Fence]) {
@@ -677,6 +690,18 @@ struct AMapBikeMapView: UIViewRepresentable {
         /// 缩放结束同理（高德的手势结束回调是分开的）。
         func mapView(_ mapView: MAMapView!, mapDidZoomByUser wasUserAction: Bool) {
             pickCrosshair(mapView, userPicked: false, notifyEmpty: false, pad: 12)
+        }
+
+        /// 车辆标识淡入：新增 marker 时 alpha 0 → 1，避免上千辆车「刷」地一下突然出现。
+        func mapView(_ mapView: MAMapView!, didAdd views: [MAAnnotationView]!) {
+            for view in views {
+                guard let annotation = view.annotation as? MAPointAnnotation else { continue }
+                let id = ObjectIdentifier(annotation)
+                guard bikeModels[id] != nil || labelModels[id] != nil else { continue }
+                view.alpha = 0
+                UIView.animate(withDuration: 0.22, delay: 0, options: [.allowUserInteraction],
+                               animations: { view.alpha = 1 })
+            }
         }
 
         private func handleRegionChange(_ mapView: MAMapView, fromUser: Bool) {

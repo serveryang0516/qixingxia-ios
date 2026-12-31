@@ -1482,7 +1482,11 @@ struct AboutSheet: View {
         ZStack {
             LinearGradient(colors: [Color(red: 1, green: 0xEA / 255, blue: 0x8A / 255), Color(red: 1, green: 0xCB / 255, blue: 0)], startPoint: .top, endPoint: .bottom)
             AboutHeroArt().opacity(0.9)
-            Text("🚲").font(.system(size: 126)).frame(maxWidth: .infinity, alignment: .trailing).padding(.trailing, -8)
+            // 与 Android AboutDialog.hero 一致：ic_launcher_foreground，196dp，右对齐垂直居中，右边距 -18
+            Image("app_icon_fore").resizable().scaledToFit()
+                .frame(width: 196, height: 196)
+                .frame(maxWidth: .infinity, alignment: .trailing)
+                .padding(.trailing, -18)
             Button { dismiss() } label: {
                 Text("✕").font(.system(size: 15)).foregroundColor(Color(red: 0x5B / 255, green: 0x5F / 255, blue: 0x69 / 255))
                     .frame(width: 32, height: 32).background(Color.white.opacity(0.9), in: Circle())
