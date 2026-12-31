@@ -39,10 +39,9 @@ struct MainView: View {
                 userPoint: model.location.gcj,
                 bikes: model.bikes,
                 fences: model.fences,
-                // 用预计算集合，避免每帧对上千辆车逐个加锁查询蓝牙证据。
-                bleBikes: model.bikes
-                    .map(\.bikeNo)
-                    .filter { model.bleVisibleBikeNos.contains($0) },
+                // 用预计算列表，避免每帧对上千辆车逐个加锁查询蓝牙证据。
+                bleBikes: model.bleVisibleList,
+                bikeRenderVersion: model.bikeRenderVersion,
                 selectedDistId: model.selectedBike?.distId,
                 dropPoint: model.dropPoint,
                 dropLocked: model.dropLocked,

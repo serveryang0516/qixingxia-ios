@@ -30,8 +30,14 @@ final class AppModel: ObservableObject {
                 findTarget = fresh
             }
             refreshBleVisibility()
+            // 车辆数据版本号：地图层用它 O(1) 判断是否需要重算上千个图标
+            bikeRenderVersion &+= 1
         }
     }
+    /// 地图层变更判断用的版本号（只在车辆数据真的变化时递增）
+    private(set) var bikeRenderVersion = 0
+    /// 主界面传给地图的蓝牙可见编号，预计算避免每帧对上千辆车过滤
+    private(set) var bleVisibleList: [String] = []
     /// 已有本机蓝牙扫描证据的车号：地图每帧都要用，
     /// 之前每辆车都单独加锁查询，上千辆时明显掉帧。
     @Published private(set) var bleVisibleBikeNos: Set<String> = []
@@ -130,10 +136,6 @@ final class AppModel: ObservableObject {
     private var nearbyNotified = false
     /// 与 Android GridSampler.coordSeen 一致：同一坐标只保留第一台车
     private var coordSeen = Set<String>()
-    /// 定位跟随采样节流：与 Android 的「15 秒或移动 25 米」一致
-    private var lastFollowLat = 0.0
-    private var lastFollowLng = 0.0
-    private var lastFollowRefreshAt: Date = .distantPast
     /// 列表续航已经请求过的 distId，避免滚动时重复打详情接口
     private var rangeRequested = Set<String>()
     private var bleBatteries: [String: Int] = [:]
@@ -191,26 +193,6 @@ final class AppModel: ObservableObject {
         log("靠近车辆 \(number)，本机距离约 \(Int(distance.rounded())) 米")
     }
 
-    /// 与 Android 定位跟随一致：每 15 秒或移动超过 25 米才刷新一次附近车辆。
-    private func maybeFollowRefresh() {
-        guard let coordinate = location.gcj, !busy else { return }
-        let now = Date()
-        let point = GeoPoint(lat: coordinate.lat, lng: coordinate.lng)
-        let moved = GeoGeometry.distanceMeters(
-            GeoPoint(lat: lastFollowLat, lng: lastFollowLng), point)
-        var shouldRefresh = lastFollowRefreshAt == .distantPast
-        if !shouldRefresh {
-            shouldRefresh = now.timeIntervalSince(lastFollowRefreshAt) > 15 || moved > 25
-        }
-        guard shouldRefresh else { return }
-        lastFollowRefreshAt = now
-        lastFollowLat = coordinate.lat
-        lastFollowLng = coordinate.lng
-        // 采样中心必须与地图中心同源：地图被拖开后，这里若仍按定位点采样，
-        // 会与 mapCenterDidChange 的中心交替出现，来回触发「移动超过 2500 米就清空」，
-        // 把已经采到的几百辆车整批丢掉。安卓始终以地图中心刷新，不存在这个问题。
-        Task { await self.refreshNearby(force: false, at: mapCenter ?? point) }
-    }
     /// 相对手机朝向的目标角度；没有罗盘数据时返回正北绝对方位角。
     var findTargetAngle: Double? {
         guard let findTarget, let coordinate = location.gcj else { return nil }
@@ -306,7 +288,6 @@ final class AppModel: ObservableObject {
                 }
             }
             self.checkNearbyBike()
-            self.maybeFollowRefresh()
         }
             .store(in: &cancellables)
         // 罗盘不可用/启动失败的通知可能异步到达（heading 失败回调），单独订阅
@@ -440,6 +421,7 @@ final class AppModel: ObservableObject {
     /// 重算哪些车在地图上显示蓝牙标识
     private func refreshBleVisibility() {
         bleVisibleBikeNos = bleMap.supportedBikeNos(bikes.map(\.bikeNo))
+        bleVisibleList = bikes.map(\.bikeNo).filter { bleVisibleBikeNos.contains($0) }
     }
 
     func clearLogs() { logs.removeAll() }
@@ -732,6 +714,7 @@ final class AppModel: ObservableObject {
             responses.map { ($0, MeituanApi.parseBikePins($0, grid: 0)) }
         }.value
 
+        var newPins: [BikePin] = []
         for (raw, pins) in parsed {
             if raw.hasPrefix("ERR") { continue }
             guard raw.contains("\"bike\"") else { continue }
@@ -752,6 +735,7 @@ final class AppModel: ObservableObject {
                 if coordSeen.contains(coordinateKey) { continue }
                 coordSeen.insert(coordinateKey)
                 bikeInventory[pin.distId] = pin
+                newPins.append(pin)
             }
         }
         func byDistance(_ bike: BikePin) -> Double {
@@ -766,11 +750,14 @@ final class AppModel: ObservableObject {
         }
         // 地图最多显示最近 2000 辆。
         let sorted = bikeInventory.values.sorted { byDistance($0) < byDistance($1) }.prefix(2000).map { $0 }
-        bikes = sorted
-        // 逐辆写盘会在主线程反复 open/write/close，几千次必然卡顿；改成批量并放到后台。
-        let pairs = sorted.filter { !$0.mac.isEmpty && !$0.bikeNo.isEmpty }
-            .map { (bikeNo: $0.bikeNo, mac: $0.mac) }
-        if !pairs.isEmpty {
+        // 内容没变就不要重新赋值：@Published 每次写入都会让主界面整体重算，
+        // 车辆多的时候（2000 辆）会让拖动明显发卡。
+        if sorted != bikes { bikes = sorted }
+        // 只把本轮新出现、且还没记录过的车辆写进蓝牙映射表。
+        // 之前每轮都把 2000 辆全量写盘，采样一多就一直在后台 IO。
+        let fresh = newPins.filter { !$0.mac.isEmpty && !$0.bikeNo.isEmpty }
+        if !fresh.isEmpty {
+            let pairs = fresh.map { (bikeNo: $0.bikeNo, mac: $0.mac) }
             let store = bleMap
             Task.detached(priority: .utility) { store.putMany(pairs) }
         }

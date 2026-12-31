@@ -11,6 +11,8 @@ struct BikeMapView: UIViewRepresentable {
     var bikes: [BikePin]
     var fences: [Fence]
     var bleBikes: [String]
+    /// 车辆数据版本号（高德版用它做 O(1) 变更判断，MapKit 版不参与计算）
+    var bikeRenderVersion: Int
     var selectedDistId: String?
     var dropPoint: GeoPoint?
     var dropLocked: Bool

@@ -9,6 +9,9 @@ struct AppMapView: View {
     var bikes: [BikePin]
     var fences: [Fence]
     var bleBikes: [String]
+    /// 车辆数据版本号：每轮采样有变化才 +1，地图层用它做 O(1) 变更判断，
+    /// 避免拖动地图时每帧对上千辆车做哈希
+    var bikeRenderVersion: Int
     var selectedDistId: String?
     var dropPoint: GeoPoint?
     var dropLocked: Bool
@@ -31,6 +34,7 @@ struct AppMapView: View {
             bikes: bikes,
             fences: fences,
             bleBikes: bleBikes,
+            bikeRenderVersion: bikeRenderVersion,
             selectedDistId: selectedDistId,
             dropPoint: dropPoint,
             dropLocked: dropLocked,
@@ -51,6 +55,7 @@ struct AppMapView: View {
             bikes: bikes,
             fences: fences,
             bleBikes: bleBikes,
+            bikeRenderVersion: bikeRenderVersion,
             selectedDistId: selectedDistId,
             dropPoint: dropPoint,
             dropLocked: dropLocked,
@@ -99,6 +104,8 @@ struct AMapBikeMapView: UIViewRepresentable {
     var bikes: [BikePin]
     var fences: [Fence]
     var bleBikes: [String]
+    /// 车辆数据版本号：采样结果有变化才 +1，用于 O(1) 判断是否需要重算上千个图标
+    var bikeRenderVersion: Int
     var selectedDistId: String?
     var dropPoint: GeoPoint?
     var dropLocked: Bool
@@ -144,7 +151,8 @@ struct AMapBikeMapView: UIViewRepresentable {
             onSelectBike: onSelectBike, onDropMoved: onDropMoved, onMapCenter: onMapCenter,
             onMapMetrics: onMapMetrics, onNoBikeAtCrosshair: onNoBikeAtCrosshair)
         context.coordinator.apply(userPoint: userPoint, bikes: bikes, fences: fences,
-                                  bleBikes: bleBikes, selectedDistId: selectedDistId,
+                                  bleBikes: bleBikes, bikeRenderVersion: bikeRenderVersion,
+                                  selectedDistId: selectedDistId,
                                   dropPoint: dropPoint, dropLocked: dropLocked,
                                   satellite: satellite, focusPoint: focusPoint,
                                   focusVersion: focusVersion, focusFollowGPS: focusFollowGPS,
@@ -241,7 +249,8 @@ struct AMapBikeMapView: UIViewRepresentable {
         }
 
         func apply(userPoint: GeoPoint?, bikes: [BikePin], fences: [Fence],
-                   bleBikes: [String], selectedDistId: String?, dropPoint: GeoPoint?,
+                   bleBikes: [String], bikeRenderVersion: Int,
+                   selectedDistId: String?, dropPoint: GeoPoint?,
                    dropLocked: Bool, satellite: Bool, focusPoint: GeoPoint?, focusVersion: Int,
                    focusFollowGPS: Bool, crosshairVersion: Int) {
             guard let mapView else { return }
@@ -255,7 +264,8 @@ struct AMapBikeMapView: UIViewRepresentable {
             }
 
             updateFences(fences)
-            updateBikes(bikes, selectedDistId: selectedDistId, ble: Set(bleBikes))
+            updateBikes(bikes, version: bikeRenderVersion,
+                        selectedDistId: selectedDistId, ble: Set(bleBikes))
             updateDrop(dropPoint, locked: dropLocked, fences: fences)
 
             if focusVersion != lastFocusVersion {
@@ -322,19 +332,15 @@ struct AMapBikeMapView: UIViewRepresentable {
             mapView.setCenter(coordinate, animated: false)
         }
 
-        private func updateBikes(_ bikes: [BikePin], selectedDistId: String?, ble: Set<String>) {
+        private func updateBikes(_ bikes: [BikePin], version: Int,
+                                 selectedDistId: String?, ble: Set<String>) {
             guard let mapView else { return }
+            // 版本号由 AppModel 在数据真正变化时 +1，这里 O(1) 判断即可。
+            // 原来每帧对上千辆车做哈希，车辆一多拖动就发卡。
             var hasher = Hasher()
-            for bike in bikes {
-                hasher.combine(bike.distId)
-                hasher.combine(bike.bikeNo)
-                hasher.combine(bike.lat)
-                hasher.combine(bike.lng)
-                hasher.combine(bike.battery)
-                hasher.combine(bike.count)
-            }
+            hasher.combine(version)
             hasher.combine(selectedDistId ?? "")
-            for bikeNo in ble { hasher.combine(bikeNo) }
+            hasher.combine(ble.count)
             let signature = hasher.finalize()
             guard signature != lastBikesSignature else { return }
             lastBikesSignature = signature
