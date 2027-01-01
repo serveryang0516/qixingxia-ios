@@ -76,8 +76,6 @@ struct AndroidDialog<Content: View>: View {
         // 居中对话框随之上移，底部提示不再被输入法遮住。
         .ignoresSafeArea(.container)
         .background(QXClearBackground())
-        // 所有弹窗共用：键盘弹起时系统键盘条上出现「收起键盘」
-        .keyboardDismissBar()
     }
 }
 
@@ -1113,10 +1111,12 @@ struct BikeListSheet: View {
     }
 
     private func bikeRow(_ bike: BikePin) -> some View {
-        HStack(spacing: 7) {
+        HStack(spacing: 6) {
             VStack(alignment: .leading, spacing: 4) {
                 Text("编号 " + (bike.bikeNo.isEmpty ? bike.distId : bike.bikeNo))
                     .font(.system(size: 15, weight: .bold)).foregroundColor(QXColor.text)
+                    .lineLimit(1)
+                    .minimumScaleFactor(0.85)
                 Text("续航 " + rangeText(bike.remainMileage))
                     .font(.system(size: 11)).foregroundColor(QXColor.sub)
             }
@@ -1124,12 +1124,12 @@ struct BikeListSheet: View {
             if let reference {
                 Text(distanceText(GeoGeometry.distanceMeters(reference, GeoPoint(lat: bike.lat, lng: bike.lng))))
                     .font(.system(size: 13, weight: .bold)).foregroundColor(QXColor.text)
-                    .padding(.trailing, 10)
+                    .padding(.trailing, 4)
             }
             // Android 顺序：距离 → 蓝牙图标 → 二维码 → 响铃
             if model.bleMap.supports(bikeNo: bike.bikeNo, mac: bike.mac) {
-                BluetoothGlyph().frame(width: 14, height: 14).frame(width: 18, height: 18)
-                    .padding(.trailing, 4)
+                // 蓝牙标记只占 14，不再额外留前后间距，否则编号会被挤到换行
+                BluetoothGlyph().frame(width: 14, height: 14)
             }
             Button {
                 let number = bike.bikeNo.isEmpty ? bike.distId : bike.bikeNo
@@ -1141,10 +1141,10 @@ struct BikeListSheet: View {
                 qrBikeNo = number
                 showQR = true
             } label: {
-                QrGlyph().frame(width: 17, height: 17)
-                    .frame(width: 30, height: 28)
+                QrGlyph().frame(width: 16, height: 16)
+                    .frame(width: 28, height: 26)
                     .background(Color(red: 0xE9 / 255, green: 0xEB / 255, blue: 0xEF / 255),
-                                in: RoundedRectangle(cornerRadius: 14)).qxEdge(14)
+                                in: RoundedRectangle(cornerRadius: 13)).qxEdge(13)
             }
             Button {
                 model.selectBike(bike)
@@ -1157,7 +1157,7 @@ struct BikeListSheet: View {
                 Task { await model.ring(bike: bike) }
             } label: {
                 Text("响铃").font(.system(size: 12, weight: .bold)).foregroundColor(QXColor.text)
-                    .frame(width: 52, height: 28).background(QXColor.yellow, in: RoundedRectangle(cornerRadius: 14)).qxEdge(14)
+                    .frame(width: 48, height: 26).background(QXColor.yellow, in: RoundedRectangle(cornerRadius: 13)).qxEdge(13)
             }
             .disabled(bike.bikeNo.isEmpty || model.busy)
         }
@@ -1695,6 +1695,15 @@ struct QrCodeSheet: View {
                             if digits != value { bikeNo = digits }
                             saveMessage = ""
                         }
+                    // 数字键盘没有回车键：聚焦时给一个收起入口，不再往键盘上叠系统工具条
+                    if inputFocused {
+                        Button { inputFocused = false } label: {
+                            Text("收起键盘")
+                                .font(.system(size: 12, weight: .semibold)).foregroundColor(QXColor.sub)
+                                .frame(maxWidth: .infinity, alignment: .trailing)
+                                .padding(.top, 6)
+                        }
+                    }
                 }
                 if let image = rendered {
                     Image(uiImage: image).interpolation(.none).resizable().scaledToFit()
@@ -2172,27 +2181,12 @@ struct ImagePicker: UIViewControllerRepresentable {
     }
 }
 
-// MARK: - 键盘收起条
+// MARK: - 键盘收起
 
-extension View {
-    /// iOS 没有安卓的返回键，数字键盘也没有回车键：键盘弹起后需要一个收起入口。
-    /// 挂在系统键盘工具条上（placement: .keyboard），由系统画在键盘内部，和键盘是一体的；
-    /// 早先用 safeAreaInset + 半透明材质，会被系统当成玻璃元素渲染成圆角浮层，两侧露出底色。
-    func keyboardDismissBar() -> some View {
-        toolbar {
-            ToolbarItem(placement: .keyboard) {
-                HStack {
-                    Spacer()
-                    Button {
-                        UIApplication.shared.sendAction(
-                            #selector(UIResponder.resignFirstResponder), to: nil, from: nil, for: nil)
-                    } label: {
-                        Text("收起键盘")
-                            .font(.system(size: 16, weight: .semibold))
-                            .foregroundColor(QXColor.text)
-                    }
-                }
-            }
-        }
-    }
+/// iOS 26 的键盘是带圆角的浮层，系统键盘工具条却是整宽矩形，
+/// 两者拼在一起会露出「横条比键盘宽、圆角没盖住」的缝，
+/// 所以不再往键盘上叠工具条，需要收起的弹窗自己在卡片里放一个「收起键盘」。
+func dismissKeyboard() {
+    UIApplication.shared.sendAction(
+        #selector(UIResponder.resignFirstResponder), to: nil, from: nil, for: nil)
 }

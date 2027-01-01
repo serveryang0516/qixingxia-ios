@@ -449,8 +449,8 @@ struct MainView: View {
             railButton("账单") { sheet = .bills }
         }
         .padding(.horizontal, 3)
-        .padding(.vertical, 5)
-        .frame(width: 58)
+        .padding(.vertical, 4)
+        .frame(width: 52)
         .background(Color.white.opacity(0.97), in: RoundedRectangle(cornerRadius: 22))
         .qxEdge(22)
         .opacity(account.hasLocalAccount ? 1 : 0.45)
@@ -461,8 +461,8 @@ struct MainView: View {
         Rectangle()
             .fill(Color.black.opacity(0.07))
             .frame(height: 1)
-            .padding(.horizontal, 12)
-            .padding(.vertical, 2)
+            .padding(.horizontal, 10)
+            .padding(.vertical, 1)
     }
 
     private func railButton(_ title: String, active: Bool = false,
@@ -472,10 +472,10 @@ struct MainView: View {
             action()
         } label: {
             Text(title)
-                .font(.system(size: 12, weight: .bold))
+                .font(.system(size: 11, weight: .bold))
                 .foregroundColor(QXColor.text)
                 .frame(maxWidth: .infinity)
-                .frame(height: 34)
+                .frame(height: 30)
                 // 与 Android 一致：开启态只用美团黄底 + 浅灰描边反馈，文案不变。
                 .background(active ? QXColor.yellow : Color.clear,
                             in: RoundedRectangle(cornerRadius: 14))
@@ -583,9 +583,9 @@ struct MainView: View {
             railDivider
             lastBikeButton
         }
-        .padding(.horizontal, 5)
-        .padding(.vertical, 4)
-        .frame(width: 50)
+        .padding(.horizontal, 4)
+        .padding(.vertical, 3)
+        .frame(width: 46)
         .background(Color.white.opacity(0.97), in: RoundedRectangle(cornerRadius: 22))
         .qxEdge(22)
     }
@@ -598,7 +598,7 @@ struct MainView: View {
             Task { await model.locateLastBike() }
         } label: {
             SimpleBikeGlyph()
-                .frame(width: 40, height: 40)
+                .frame(width: 36, height: 36)
                 .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
@@ -613,8 +613,8 @@ struct MainView: View {
             model.focusOnUser()
         } label: {
             GPSTargetIcon()
-                .scaleEffect(0.82)
-                .frame(width: 40, height: 40)
+                .scaleEffect(0.76)
+                .frame(width: 36, height: 36)
                 .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
@@ -1060,7 +1060,7 @@ struct SimpleBikeGlyph: View {
             Capsule().fill(ink).frame(width: 1.7, height: 8).offset(x: -3, y: -1.5)
             Capsule().fill(ink).frame(width: 1.7, height: 8).offset(x: 3, y: -1.5)
         }
-        .frame(width: 22, height: 22)
+        .frame(width: 20, height: 20)
     }
 }
 
@@ -1232,6 +1232,16 @@ struct BikeInputDialog: View {
                 if !error.isEmpty {
                     Text(error).font(.system(size: 11)).foregroundColor(QXColor.red).padding(.top, 6)
                 }
+                // 数字键盘没有回车键：在卡片里给一个收起入口
+                if focused {
+                    Button { focused = false } label: {
+                        Text("收起键盘")
+                            .font(.system(size: 12, weight: .semibold)).foregroundColor(QXColor.sub)
+                            .frame(maxWidth: .infinity, alignment: .trailing)
+                            .padding(.top, 8)
+                    }
+                    .buttonStyle(.plain)
+                }
                 HStack(spacing: 10) {
                     Button("取消") { isPresented = false }
                         .font(.system(size: 16))
@@ -1264,8 +1274,6 @@ struct BikeInputDialog: View {
             value = initialValue
             DispatchQueue.main.asyncAfter(deadline: .now() + 0.3) { focused = true }
         }
-        // 数字键盘没有回车键，需要系统键盘条上的「收起键盘」
-        .keyboardDismissBar()
     }
 }
 
