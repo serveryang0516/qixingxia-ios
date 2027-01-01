@@ -567,11 +567,19 @@ struct MainView: View {
         .accessibilityLabel(panelCollapsed ? "展开车辆卡片" : "收起车辆卡片")
     }
 
+    /// 两个定位按钮共用一块底板：圆角与右侧主菜单栏一致（radius 22 + 1pt 描边），
+    /// 中间用和菜单栏同款细分隔线，不用胶囊形。
     private var gpsButtons: some View {
-        VStack(spacing: 8) {
+        VStack(spacing: 0) {
             gpsButton
+            railDivider
             lastBikeButton
         }
+        .padding(.horizontal, 4)
+        .padding(.vertical, 5)
+        .frame(width: 58)
+        .background(Color.white.opacity(0.97), in: RoundedRectangle(cornerRadius: 22))
+        .qxEdge(22)
     }
 
     /// 定位上一个车辆：列表 / 列表搜索 / 扫码 / 蓝牙 / 准星自动贴车 定位过的最后一辆车，
@@ -585,8 +593,7 @@ struct MainView: View {
                 .font(.system(size: 21, weight: .semibold))
                 .foregroundColor(QXColor.text)
                 .frame(width: 48, height: 48)
-                .background(Color.white, in: RoundedRectangle(cornerRadius: 16))
-                .qxEdge(16)
+                .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
         .disabled(!account.hasLocalAccount || model.lastBikeNo.isEmpty)
@@ -601,8 +608,7 @@ struct MainView: View {
         } label: {
             GPSTargetIcon()
                 .frame(width: 48, height: 48)
-                .background(Color.white, in: RoundedRectangle(cornerRadius: 16))
-                .qxEdge(16)
+                .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
         .disabled(!account.hasLocalAccount)
