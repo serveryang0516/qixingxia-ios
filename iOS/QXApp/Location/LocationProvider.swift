@@ -22,13 +22,17 @@ final class LocationProvider: NSObject, ObservableObject {
         manager.desiredAccuracy = kCLLocationAccuracyBest
         manager.distanceFilter = 3
         manager.headingFilter = 2
-        manager.allowsBackgroundLocationUpdates = false
+        // 与 Android 前台服务常驻定位一致：声明了 location 后台模式后允许后台继续定位
+        manager.allowsBackgroundLocationUpdates = true
+        manager.pausesLocationUpdatesAutomatically = false
+        manager.showsBackgroundLocationIndicator = true
     }
 
     func start() {
         switch manager.authorizationStatus {
         case .notDetermined:
-            manager.requestWhenInUseAuthorization()
+            // 与 Android 一致：需要在后台继续定位，先要 Always 授权（系统会先弹一次「使用期间」）
+            manager.requestAlwaysAuthorization()
         case .denied, .restricted:
             markDenied()
         default:
