@@ -9,6 +9,20 @@ import CoreImage.CIFilterBuiltins
 
 enum QXDialogPlacement { case center, bottom }
 
+/// 弹窗当前可用的高度（已扣掉键盘），供内部需要自己定高的列表使用；
+/// 0 表示拿不到（不在弹窗里）。
+private struct QXDialogMaxHeightKey: EnvironmentKey {
+    static let defaultValue: CGFloat = 0
+}
+
+extension EnvironmentValues {
+    var qxDialogMaxHeight: CGFloat {
+        get { self[QXDialogMaxHeightKey.self] }
+        set { self[QXDialogMaxHeightKey.self] = newValue }
+    }
+}
+
+
 /// 测量弹窗内容的真实高度：ScrollView 在无高度约束时会撑满整屏，
 /// 配合 AndroidDialog 的 ignoresSafeArea 就会顶到状态栏，标题被时间盖住。
 private struct QXContentHeightKey: PreferenceKey {
@@ -71,6 +85,7 @@ struct AndroidDialog<Content: View>: View {
                             content.frame(width: width)
                         }
                     }
+                    .environment(\.qxDialogMaxHeight, available)
                     .background(background)
                     .clipShape(RoundedRectangle(cornerRadius: cornerRadius))
                     // 与 Android Fx.edge 一致：所有弹窗卡片统一 1dp 浅灰描边
@@ -98,7 +113,19 @@ final class QXKeyboardObserver: ObservableObject {
             guard let self else { return }
             guard let frame = (note.userInfo?[UIResponder.keyboardFrameEndUserInfoKey] as? NSValue)?.cgRectValue
             else { return }
-            let overlap = max(0, UIScreen.main.bounds.height - frame.minY)
+            // 键盘 frame 是屏幕坐标，而 UIScreen.main.bounds 在横屏时仍是竖屏尺寸，
+            // 直接用它会算出几百点的假遮挡（弹窗被压成 240 高）。统一换算到 key window 再算。
+            let window = UIApplication.shared.connectedScenes
+                .compactMap { $0 as? UIWindowScene }
+                .flatMap { $0.windows }
+                .first { $0.isKeyWindow }
+            let overlap: CGFloat
+            if let window {
+                let inWindow = window.convert(frame, from: nil)
+                overlap = max(0, window.bounds.maxY - inWindow.minY)
+            } else {
+                overlap = frame.height
+            }
             if abs(overlap - self.height) > 0.5 { self.height = overlap }
         }
         tokens.append(center.addObserver(forName: UIResponder.keyboardWillChangeFrameNotification,
@@ -832,6 +859,7 @@ struct MeituanLoginView: UIViewRepresentable {
 struct BleSheet: View {
     @EnvironmentObject private var model: AppModel
     @Environment(\.dismiss) private var dismiss
+    @Environment(\.qxDialogMaxHeight) private var dialogMaxHeight
 
     var body: some View {
         AndroidDialog(widthRatio: 0.94, placement: .bottom, dim: 0.25) {
@@ -867,7 +895,9 @@ struct BleSheet: View {
                             .background(Color.white)
                     }
                 }
-                .frame(height: UIScreen.main.bounds.height * 0.36)
+                .frame(height: min(UIScreen.main.bounds.height * 0.36,
+                                  dialogMaxHeight > 0 ? max(140, dialogMaxHeight - 150)
+                                                      : UIScreen.main.bounds.height * 0.36))
             }
             .padding(.horizontal, 16).padding(.top, 14).padding(.bottom, 12)
         }
@@ -1043,6 +1073,7 @@ struct QrGlyph: View {
 struct BikeListSheet: View {
     @EnvironmentObject private var model: AppModel
     @Environment(\.dismiss) private var dismiss
+    @Environment(\.qxDialogMaxHeight) private var dialogMaxHeight
     @State private var query = ""
     @State private var locating = false
     @State private var showQR = false
@@ -1057,10 +1088,6 @@ struct BikeListSheet: View {
             return GeoGeometry.distanceMeters(reference, GeoPoint(lat: a.lat, lng: a.lng))
                 < GeoGeometry.distanceMeters(reference, GeoPoint(lat: b.lat, lng: b.lng))
         }
-    }
-    private var filteredBikes: [BikePin] {
-        // 与 Android BikeListAdapter.setFilter 一致：只按车号后缀过滤。
-        query.isEmpty ? sortedBikes : sortedBikes.filter { $0.bikeNo.hasSuffix(query) }
     }
 
 
@@ -1102,7 +1129,10 @@ struct BikeListSheet: View {
                                 .frame(maxWidth: .infinity, maxHeight: .infinity).background(Color.white)
                         }
                     }
-                    .frame(height: UIScreen.main.bounds.height * 0.30).padding(.top, 10)
+                    .frame(height: min(UIScreen.main.bounds.height * 0.30,
+                                      dialogMaxHeight > 0 ? max(140, dialogMaxHeight - 200)
+                                                          : UIScreen.main.bounds.height * 0.30))
+                    .padding(.top, 10)
                 }
                 .padding(.horizontal, 16).padding(.top, 14).padding(.bottom, 12)
             }
@@ -1248,6 +1278,7 @@ struct BikeListSheet: View {
 struct BillsSheet: View {
     @EnvironmentObject private var model: AppModel
     @Environment(\.dismiss) private var dismiss
+    @Environment(\.qxDialogMaxHeight) private var dialogMaxHeight
 
     var body: some View {
         AndroidDialog(widthRatio: 0.9) {
@@ -1270,7 +1301,10 @@ struct BillsSheet: View {
                         ForEach(model.bills) { bill in billRow(bill) }
                     }
                 }
-                .frame(height: min(360, max(150, UIScreen.main.bounds.height - 190))).padding(.top, 10)
+                .frame(height: min(360,
+                                   max(150, dialogMaxHeight > 0 ? dialogMaxHeight - 140
+                                                                : UIScreen.main.bounds.height - 190)))
+                .padding(.top, 10)
                 Button { Task { await model.loadBills(showBusy: false, pageSize: 50, force: true, manual: true) } } label: {
                     Text(model.billsRefreshing ? "刷新中…" : "刷新账单")
                         .font(.system(size: 14, weight: .bold)).foregroundColor(QXColor.text)
@@ -1350,6 +1384,7 @@ struct BillsSheet: View {
 struct SettingsSheet: View {
     @EnvironmentObject private var model: AppModel
     @Environment(\.dismiss) private var dismiss
+    @Environment(\.qxDialogMaxHeight) private var dialogMaxHeight
     let onOpen: (AppSheet) -> Void
     /// 内容真实高度：竖屏贴合内容（与安卓 WRAP_CONTENT 一致），横屏超出时内部滚动
     @State private var contentHeight: CGFloat = 0
@@ -1380,7 +1415,9 @@ struct SettingsSheet: View {
                 })
             }
             .frame(maxHeight: contentHeight > 0
-                   ? min(contentHeight, UIScreen.main.bounds.height * 0.78)
+                   ? min(contentHeight,
+                         dialogMaxHeight > 0 ? max(200, dialogMaxHeight - 20)
+                                             : UIScreen.main.bounds.height * 0.78)
                    : nil)
             .onPreferenceChange(QXContentHeightKey.self) { contentHeight = $0 }
         }

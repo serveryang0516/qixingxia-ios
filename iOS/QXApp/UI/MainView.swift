@@ -279,14 +279,14 @@ struct MainView: View {
             .frame(maxWidth: .infinity, alignment: .leading)
             .layoutPriority(0)
 
-            // Android tvState：11sp 原尺寸，不缩字；长文案单行尾部截断，绝不换行撑高卡片
+            // Android tvState：11sp 原尺寸，wrap_content（不设最大宽度），
+            // 宽度不够时优先压缩左边的 titleCol，跟安卓 LinearLayout weight=1 一致
             Button { model.resume() } label: {
                 Text("● \(model.statusText.isEmpty ? (model.meituanToken.isEmpty ? "未登录" : "已就绪 · token \(model.meituanToken.count) 位") : model.statusText)")
                     .font(.system(size: 11))
                     .foregroundColor(Color(red: 0x6B / 255, green: 0x53 / 255, blue: 0))
                     .lineLimit(1)
                     .truncationMode(.tail)
-                    .frame(maxWidth: 110, alignment: .trailing)
             }
             .disabled(!account.hasLocalAccount)
             .padding(.trailing, 8)
