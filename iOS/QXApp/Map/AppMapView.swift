@@ -170,6 +170,16 @@ struct AMapBikeMapView: UIViewRepresentable {
             span: MACoordinateSpan(latitudeDelta: 0.012, longitudeDelta: 0.012))
     }
 
+    /// 红点专用视图：自己接管拖动手势，并对四周扩大命中范围。
+    /// 之前把拖动手势挂在地图上做命中判定，车辆密集时手指会先被车辆标注吃掉，
+    /// 出现「红点上长按拖不动、空地上能拖」的问题；挂在红点视图上就不受车辆影响了。
+    final class DropAnnotationView: MAAnnotationView {
+        override func point(inside point: CGPoint, with event: UIEvent?) -> Bool {
+            // 图标本体 + 四周 14pt，手指好按，又不至于挡住地图手势
+            bounds.insetBy(dx: -14, dy: -14).contains(point)
+        }
+    }
+
     // MARK: - Coordinator
 
     final class Coordinator: NSObject, MAMapViewDelegate, UIGestureRecognizerDelegate {
@@ -203,7 +213,6 @@ struct AMapBikeMapView: UIViewRepresentable {
         private var dropLocked = true
         private var dropInParking = false
         private var dropDragging = false
-        private var dropPanGesture: UIPanGestureRecognizer?
         private var currentFences: [Fence] = []
 
         private var lastBikesSignature: Int?
@@ -581,6 +590,27 @@ struct AMapBikeMapView: UIViewRepresentable {
         // MARK: MAMapViewDelegate
 
         func mapView(_ mapView: MAMapView!, viewFor annotation: MAAnnotation!) -> MAAnnotationView! {
+            // 红点单独走自己的视图：拖动由视图上的手势处理，车辆再多也抢不走
+            if let drop = dropAnnotation, annotation === drop {
+                let dropId = "qx-drop"
+                let view = (mapView.dequeueReusableAnnotationView(withIdentifier: dropId) as? DropAnnotationView)
+                    ?? DropAnnotationView(annotation: annotation, reuseIdentifier: dropId)
+                view.annotation = annotation
+                view.canShowCallout = false
+                view.isDraggable = false
+                let image = MapArt.drop(locked: dropLocked, inParking: dropInParking)
+                view.image = image
+                // Android 红点 anchor 为 (0.5, 0.78)
+                view.centerOffset = CGPoint(x: 0, y: -image.size.height * 0.28)
+                // 与 Android dropMarker zIndex(100) 一致：红点永远压在车辆图标和编码牌上面
+                view.zIndex = 100
+                if view.gestureRecognizers?.isEmpty ?? true {
+                    let pan = UIPanGestureRecognizer(target: self, action: #selector(handleDropPan(_:)))
+                    pan.cancelsTouchesInView = false
+                    view.addGestureRecognizer(pan)
+                }
+                return view
+            }
             let identifier: String
             if let drop = dropAnnotation, annotation === drop {
                 identifier = "qx-drop"
@@ -601,15 +631,6 @@ struct AMapBikeMapView: UIViewRepresentable {
             if identifier == "qx-me" {
                 view.image = MapArt.me()
                 view.centerOffset = .zero
-            } else if identifier == "qx-drop" {
-                let image = MapArt.drop(locked: dropLocked, inParking: dropInParking)
-                view.image = image
-                // Android 红点 anchor 为 (0.5, 0.78)
-                view.centerOffset = CGPoint(x: 0, y: -image.size.height * 0.28)
-                // 拖动由 handleDropPan 统一处理，关闭 SDK 自带长按拖动
-                view.isDraggable = false
-                // 与 Android dropMarker zIndex(100) 一致：红点永远压在车辆图标和编码牌上面
-                view.zIndex = 100
             } else if identifier == "qx-parking" {
                 view.image = MapArt.parking()
                 view.centerOffset = .zero
@@ -772,13 +793,9 @@ struct AMapBikeMapView: UIViewRepresentable {
             pinch.cancelsTouchesInView = false
             pinch.delegate = self
             map.addGestureRecognizer(pinch)
-            // 与 Android installDropDrag 一致：手指落在红点附近就进入拖动，
-            // 不依赖高德 SDK 的长按拖动（长按判定慢，且和地图手势抢事件）。
-            let dropPan = UIPanGestureRecognizer(target: self, action: #selector(handleDropPan(_:)))
-            dropPan.cancelsTouchesInView = false
-            dropPan.delegate = self
-            map.addGestureRecognizer(dropPan)
-            dropPanGesture = dropPan
+            // 红点的拖动手势挂在 DropAnnotationView 自己身上（见 viewFor），
+            // 不挂地图：车辆密集时地图上的命中判定会被车辆标注干扰，
+            // 表现为「红点上长按拖不动、空地上能拖」。
         }
 
         @objc private func handleMapGesture() {
@@ -791,20 +808,16 @@ struct AMapBikeMapView: UIViewRepresentable {
             switch gesture.state {
             case .began:
                 // 只允许单指拖红点：双指是缩放，绝不能拿它拖红点
-                guard !dropLocked, gesture.numberOfTouches == 1,
-                      dropHit(mapView: mapView, drop: drop, at: location) else {
-                    if !mapView.isScrollEnabled { mapView.isScrollEnabled = true }
-                    if !mapView.isZoomEnabled { mapView.isZoomEnabled = true }
-                    return
-                }
+                guard !dropLocked, gesture.numberOfTouches <= 1 else { return }
                 dropDragging = true
+                userMovedMap = true
                 // 拖动期间同时停掉平移与缩放，手指带着红点走，地图不动
                 mapView.isScrollEnabled = false
                 mapView.isZoomEnabled = false
             case .changed:
                 guard dropDragging else { return }
                 // 中途多了一根手指（想缩放）就立刻放弃拖动，恢复地图手势
-                guard gesture.numberOfTouches == 1 else {
+                guard gesture.numberOfTouches <= 1 else {
                     dropDragging = false
                     mapView.isScrollEnabled = true
                     mapView.isZoomEnabled = true
@@ -832,28 +845,6 @@ struct AMapBikeMapView: UIViewRepresentable {
             default:
                 break
             }
-        }
-
-        /// 只有按在红点图标本体上且未锁定时才让 dropPan 参与手势：
-        /// 其余情况完全不接收触摸，地图平移/缩放不受影响。
-        func gestureRecognizer(_ gestureRecognizer: UIGestureRecognizer,
-                               shouldReceive touch: UITouch) -> Bool {
-            // 其它手势（地图移动/缩放的监视者）照常接收，否则 userMovedMap 永远收不到
-            guard gestureRecognizer === dropPanGesture else { return true }
-            guard let mapView, let drop = dropAnnotation, !dropLocked else { return false }
-            return dropHit(mapView: mapView, drop: drop, at: touch.location(in: mapView))
-        }
-
-        /// 红点命中判定：按在图标本体（含少量余量）上才算命中。
-        /// 之前用「距坐标点 62pt 内」的圆形判定，手指在地图上平移/缩放时
-        /// 只要擦到红点附近就会被判成拖红点，地图不动、红点却跑了。
-        private func dropHit(mapView: MAMapView, drop: MAAnnotation, at point: CGPoint) -> Bool {
-            if let view = mapView.view(for: drop), view.bounds.width > 0 {
-                return view.frame.insetBy(dx: -6, dy: -6).contains(point)
-            }
-            let anchor = mapView.convert(drop.coordinate, toPointTo: mapView)
-            let center = CGPoint(x: anchor.x, y: anchor.y - 20)
-            return hypot(point.x - center.x, point.y - center.y) < 40
         }
 
         func gestureRecognizer(_ gestureRecognizer: UIGestureRecognizer,
