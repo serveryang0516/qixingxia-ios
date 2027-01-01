@@ -1890,8 +1890,17 @@ final class AppModel: ObservableObject {
         }
         let previousLat = Double(Settings.string("lock_ok_lat"))
         let previousLng = Double(Settings.string("lock_ok_lng"))
-        let previous = previousLat != nil && previousLng != nil
+        var previous = previousLat != nil && previousLng != nil
             ? GeoPoint(lat: previousLat!, lng: previousLng!) : nil
+        // 安卓原策略无条件复用「上次成功点」，换城市后会把订单还到几百上千公里外的旧坐标。
+        // 这里加距离保护：只有距红点 100 米内的旧点才复用，超出直接跳过，走 P 内点和红点原坐标。
+        if let cached = previous {
+            let away = GeoGeometry.distanceMeters(cached, point)
+            if away > 100 {
+                log("上次成功点距红点 \(Int(away.rounded())) 米，超出 100 米，本次不复用")
+                previous = nil
+            }
+        }
         let probes = GeoGeometry.parkingProbePoints(from: point, fences: fences,
                                                     lastSuccessful: previous)
         let probeLabels: [String] = probes.map { candidate in
