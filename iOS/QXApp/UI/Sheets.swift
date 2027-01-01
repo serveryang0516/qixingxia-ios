@@ -474,12 +474,18 @@ struct LoginSheet: View {
     @State private var tip = "正在加载登录页…"
     @State private var countdown = 0
     @State private var busy = false
-    @State private var webVisible = true
+    /// 与 Android LoginDialog:375（webVisible=true 后立刻 toggleWebVisible）一致：
+    /// 登录页默认收起成 60pt 透明条，只在风控需要人工操作时才展开。
+    @State private var webVisible = false
     @State private var showReset = false
     @State private var countdownTask: Task<Void, Never>?
+    /// 内容真实高度：竖屏贴合内容（与安卓 sizeDialog 竖屏 WRAP_CONTENT 一致）
+    @State private var contentHeight: CGFloat = 0
 
     var body: some View {
-        AndroidDialog(widthRatio: 0.92, heightRatio: 0.88, dim: 0.45, cornerRadius: 22) {
+        // 与 Android sizeDialog 一致：竖屏 WRAP_CONTENT，只有横屏才占屏幕 88%。
+        // 之前固定 heightRatio 0.88，竖屏卡片被拉满整屏，中间留下大片空白。
+        AndroidDialog(widthRatio: 0.92, dim: 0.45, cornerRadius: 22) {
             ScrollView(showsIndicators: false) {
                 VStack(spacing: 0) {
                     DialogHeader(title: "登录美团账户", subtitle: "登录后可查询订单、开锁与还车", titleSize: 19)
@@ -544,20 +550,29 @@ struct LoginSheet: View {
                     }
                     .padding(.top, 8)
 
-                    if webVisible {
-                        MeituanLoginView(controller: web,
-                                         onCookie: { cookie in model.applyMeituanCookie(cookie) },
-                                         onLog: { model.log($0) })
-                            .frame(height: 340)
-                            .clipShape(RoundedRectangle(cornerRadius: 12))
-                            .padding(.top, 8)
-                    }
+                    // 与 Android toggleWebVisible 一致：收起时只把高度压到 60pt 并透明，
+                    // 不把视图从层级里摘掉。摘掉会重建 WKWebView，登录态和页面里的脚本
+                    // 全部丢失，再展开就是一片白（也就是“防风控页面不显示”）。
+                    MeituanLoginView(controller: web,
+                                     onCookie: { cookie in model.applyMeituanCookie(cookie) },
+                                     onLog: { model.log($0) })
+                        .frame(height: webVisible ? webHeight : 60)
+                        .opacity(webVisible ? 1 : 0)
+                        .clipShape(RoundedRectangle(cornerRadius: 12))
+                        .padding(.top, 8)
                     Text(tip).font(.system(size: 11)).foregroundColor(QXColor.sub)
                         .multilineTextAlignment(.center)
                         .frame(maxWidth: .infinity).padding(.top, 8)
                 }
                 .padding(.horizontal, 18).padding(.vertical, 14)
+                .background(GeometryReader { geo in
+                    Color.clear.preference(key: QXContentHeightKey.self, value: geo.size.height)
+                })
             }
+            .frame(maxHeight: contentHeight > 0
+                   ? min(contentHeight, UIScreen.main.bounds.height * 0.78)
+                   : nil)
+            .onPreferenceChange(QXContentHeightKey.self) { contentHeight = $0 }
         }
         .overlay {
             if showReset {
@@ -581,9 +596,22 @@ struct LoginSheet: View {
         .onDisappear { countdownTask?.cancel() }
     }
 
+    /// 与 Android LoginDialog.webHeight() 完全一致：
+    /// 竖屏固定 340；横屏取 max(140, min(240, 屏高 - 190))，避免横屏撑破弹窗。
+    private var webHeight: CGFloat {
+        guard let window = QXScreenInsets.window else { return 340 }
+        let size = window.bounds.size
+        guard size.width > size.height else { return 340 }
+        return max(140, min(240, size.height - 190))
+    }
+
     private func modeTab(_ title: String, _ value: Int) -> some View {
         Button {
             mode = value
+            // 与 Android LoginDialog.switchMode 一致：切换分段时同步点一下网页里的对应 tab，
+            // 否则网页停在上一个分段的 DOM，自动填手机号/密码就找不到输入框。
+            let tabId = value == 1 ? "toAccountLogin" : "toMobileLogin"
+            Task { _ = await web.run("(function(){var e=document.getElementById('\(tabId)');if(e){e.click();return 'ok';}return 'no';})()") }
         } label: {
             Text(title).font(.system(size: 14, weight: value == mode ? .bold : .regular))
                 .foregroundColor(value == mode ? QXColor.text : QXColor.sub)
@@ -801,14 +829,30 @@ struct MeituanLoginView: UIViewRepresentable {
         }
         deinit { monitor?.invalidate() }
 
+        func webView(_ webView: WKWebView, didStartProvisionalNavigation navigation: WKNavigation!) {
+            // 与 Android onPageStarted 一致：把地址打进日志，白屏时能看出卡在哪一跳
+            onLog("美团登录页开始加载：\(shortURL(webView.url))")
+        }
+
         func webView(_ webView: WKWebView, didFinish navigation: WKNavigation!) {
-            onLog("美团登录页已加载完成")
+            onLog("美团登录页已加载完成：\(shortURL(webView.url))")
+            // 页面加载完成但正文为空，说明是被风控/跳转成了空白文档，不是加载失败
+            webView.evaluateJavaScript("document.body?document.body.innerText.trim().length:-1") { [weak self] value, _ in
+                guard let self else { return }
+                let length = (value as? NSNumber)?.intValue ?? -1
+                self.onLog("美团登录页正文长度：\(length)")
+            }
             readCookies()
             guard monitor == nil else { return }
             monitor = Timer.scheduledTimer(withTimeInterval: 1.5, repeats: true) { [weak self, weak webView] _ in
                 guard webView != nil else { self?.stopMonitoring(); return }
                 self?.readCookies()
             }
+        }
+
+        private func shortURL(_ url: URL?) -> String {
+            guard let text = url?.absoluteString else { return "?" }
+            return String(text.prefix(80))
         }
 
         func webView(_ webView: WKWebView, didFail navigation: WKNavigation!, withError error: Error) {
