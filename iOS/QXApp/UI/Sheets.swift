@@ -50,16 +50,13 @@ struct AndroidDialog<Content: View>: View {
 
     var body: some View {
         GeometryReader { geo in
-            // 键盘弹起时让出高度：弹窗跟着变矮/上移，长内容由内部 ScrollView 滚动，
-            // 不再出现「卡片下半截被键盘盖住、输入框点不到」。
-            // 顶部再留 48，避免卡片被顶到状态栏下面。
-            let topInset: CGFloat = 48
-            let available = max(240, geo.size.height - keyboard.height - topInset)
-            let landscape = geo.size.width > available
+            // 键盘弹起时把可用区域变矮，卡片自然上移，不再被输入法盖住
+            let available = max(240, geo.size.height - keyboard.height)
+            let landscape = geo.size.width > geo.size.height
             let width = landscape
                 ? min(geo.size.width * landscapeRatio, 560)
                 : geo.size.width * widthRatio
-            ZStack {
+            ZStack(alignment: .top) {
                 // 遮罩单独一层，铺满整屏（含状态栏），不受下面卡片让位影响
                 Color.black.opacity(dim).ignoresSafeArea().onTapGesture {
                     if dismissOnDim { dismiss() }
@@ -69,7 +66,9 @@ struct AndroidDialog<Content: View>: View {
                         if let heightRatio {
                             content.frame(width: width, height: available * heightRatio)
                         } else {
-                            content.frame(width: width).frame(maxHeight: available)
+                            // 不能在这里加 frame(maxHeight:)：带 maxHeight 的 frame 会把自己的
+                            // 提案高度传给内容，ScrollView / 撑满型内容就会把整张白卡拉满屏。
+                            content.frame(width: width)
                         }
                     }
                     .background(background)
@@ -78,8 +77,7 @@ struct AndroidDialog<Content: View>: View {
                     .overlay(RoundedRectangle(cornerRadius: cornerRadius).stroke(QXColor.edge, lineWidth: 1))
                     .padding(.bottom, placement == .bottom ? 10 : 0)
                 }
-                .frame(width: geo.size.width, height: available, alignment: .top)
-                .padding(.top, topInset)
+                .frame(width: geo.size.width, height: available)
             }
             .frame(width: geo.size.width, height: geo.size.height)
         }
