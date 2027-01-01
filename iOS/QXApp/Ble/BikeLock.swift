@@ -127,6 +127,13 @@ final class BikeLock: NSObject, ObservableObject {
         }
         // 与 Android BikeBle.missBike 一致：扫不到的车号 60 秒内不再重复占射频
         if missBikeNo == bikeNo, Date().timeIntervalSince(missBikeAt) < 60 { return false }
+        // 与 Android openBle 一致：先直连上次成功用的车锁地址，连不上再扫描找当前地址。
+        // iOS 拿不到 MAC，这个键里存的是「外设 UUID|车号」，车号不符就不直连，
+        // 等价于 Android 的 macOwnerMismatch 归属校验，避免把帧写进别人的锁。
+        if let remembered = rememberedPeripheral(for: bikeNo),
+           await connect(peripheral: remembered, bikeNo: bikeNo, timeout: timeout) {
+            return true
+        }
         if let device = devices.first(where: { $0.bikeNo == bikeNo }),
            let peripheral = cachedPeripheral(device.id) {
             return await connect(peripheral: peripheral, bikeNo: bikeNo, timeout: timeout)
@@ -175,6 +182,19 @@ final class BikeLock: NSObject, ObservableObject {
     private func cachedPeripheral(_ id: UUID) -> CBPeripheral? {
         if let cached = peripheralCache[id] { return cached }
         return central.retrievePeripherals(withIdentifiers: [id]).first
+    }
+
+    /// 与 Android Prefs 的 bt_mac 同键：值是「外设 UUID|车号」，
+    /// 只有车号对得上才拿来直连（iOS 没有 MAC，用 UUID 代替）。
+    private func rememberedPeripheral(for bikeNo: String) -> CBPeripheral? {
+        let parts = Settings.string("bt_mac").split(separator: "|", maxSplits: 1).map(String.init)
+        guard parts.count == 2, parts[1] == bikeNo, let id = UUID(uuidString: parts[0]) else { return nil }
+        return cachedPeripheral(id)
+    }
+
+    /// 连接成功后记下这次用的外设，供下次直连（对应 Android 写 bt_mac）
+    private func rememberPeripheral(_ peripheral: CBPeripheral, bikeNo: String) {
+        Settings.set("bt_mac", "\(peripheral.identifier.uuidString)|\(bikeNo)")
     }
 
     private func connect(peripheral: CBPeripheral, bikeNo: String, timeout: TimeInterval) async -> Bool {
@@ -239,7 +259,16 @@ final class BikeLock: NSObject, ObservableObject {
         writeRunning = true
         defer { writeRunning = false }
         let generation = connectionGeneration
-        let maxWrite = peripheral.maximumWriteValueLength(for: .withResponse)
+        // 与 Android 一致：连接刚建立时 MTU 协商可能还没落地，最多等 600ms；
+        // 等不到就按 20 字节分片继续，不再空等。
+        var maxWrite = peripheral.maximumWriteValueLength(for: .withResponse)
+        var waited = 0
+        while maxWrite <= 20, waited < 12 {
+            try? await Task.sleep(nanoseconds: 50_000_000)
+            guard generation == connectionGeneration else { return false }
+            maxWrite = peripheral.maximumWriteValueLength(for: .withResponse)
+            waited += 1
+        }
         // Android 的 MTU 是「ATT 头部 + 有效载荷」，这里反推出等效 MTU 供分片函数复用
         let mtu = max(23, maxWrite + 3)
         for chunk in BleProtocol.chunks(frame: frame, mtu: mtu) {
@@ -296,10 +325,16 @@ final class BikeLock: NSObject, ObservableObject {
         connectContinuation = nil
         connectAttempt = nil
         connectedBikeNo = targetBikeNo
+        rememberPeripheral(peripheral, bikeNo: targetBikeNo)
         // 上一连接的回调在断连、重连和服务发现期间已经有机会排空；不能把旧配额带进本次首次写入。
         lateWriteCallbacksToDiscard = 0
         stopScan()
-        pending.resume(returning: true)
+        // 与 Android 一致：订阅已由回调确认，再等 60ms 让协议栈落定后放行写帧
+        let generation = connectionGeneration
+        Task { @MainActor in
+            try? await Task.sleep(nanoseconds: 60_000_000)
+            pending.resume(returning: generation == self.connectionGeneration)
+        }
     }
 
     func refreshBatteries() {

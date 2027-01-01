@@ -36,17 +36,16 @@ enum BikeAdvertisement {
             }
         }
 
-        let looksLikeMobike = isMeituanOrHello(name: name, manufacturerData: manufacturerData)
-        if looksLikeMobike {
-            for data in serviceData {
-                if let id = findLoose81([UInt8](data)) {
-                    return Result(bikeNo: id, brand: "美团")
-                }
-            }
-            if let deviceName = name, !deviceName.isEmpty,
-               let id = findLoose81([UInt8](deviceName.utf8)) {
+        // 与 Android bikeNoOf 一致：Service Data、设备名这两步是无条件兜底，
+        // 不先判断像不像美团车锁（否则有的批次广播会被整条丢掉）。
+        for data in serviceData {
+            if let id = findLoose81([UInt8](data)) {
                 return Result(bikeNo: id, brand: "美团")
             }
+        }
+        if let deviceName = name, !deviceName.isEmpty,
+           let id = findLoose81([UInt8](deviceName.utf8)) {
+            return Result(bikeNo: id, brand: "美团")
         }
         return nil
     }
@@ -150,23 +149,5 @@ enum BikeAdvertisement {
 
     private static func isMeituanCompanyId(_ cid: Int) -> Bool {
         [0x04B3, 0x0022, 0x002B, 0x0036, 0x0045, 0x0049, 0x0054, 0x0069, 0x0021].contains(cid)
-    }
-
-    private static func isMeituanOrHello(name: String?, manufacturerData: [Data]) -> Bool {
-        if let deviceName = name?.lowercased() {
-            if deviceName.contains("mobike") || deviceName.contains("meituan") || deviceName.contains("mtbike") {
-                return true
-            }
-        }
-        if let deviceName = name, deviceName.count == 12, deviceName.hasPrefix("HB"),
-           String(deviceName.dropFirst(2)).isASCIIDigits {
-            return true
-        }
-        for raw in manufacturerData {
-            guard raw.count >= 2 else { continue }
-            let cid = Int(raw[raw.startIndex]) | (Int(raw[raw.index(after: raw.startIndex)]) << 8)
-            if isMeituanCompanyId(cid) { return true }
-        }
-        return false
     }
 }
