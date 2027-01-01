@@ -523,7 +523,7 @@ struct MainView: View {
             if panelCollapsed {
                 HStack {
                     Spacer()
-                    gpsButton
+                    gpsButtons
                 }
                 .padding(.horizontal, 16)
                 .padding(.bottom, 12)
@@ -532,7 +532,7 @@ struct MainView: View {
             } else {
                 HStack {
                     Spacer()
-                    gpsButton
+                    gpsButtons
                 }
                 .padding(.horizontal, 16)
                 .padding(.bottom, 12)
@@ -565,6 +565,33 @@ struct MainView: View {
             }
         })
         .accessibilityLabel(panelCollapsed ? "展开车辆卡片" : "收起车辆卡片")
+    }
+
+    private var gpsButtons: some View {
+        VStack(spacing: 8) {
+            gpsButton
+            lastBikeButton
+        }
+    }
+
+    /// 定位上一个车辆：列表 / 列表搜索 / 扫码 / 蓝牙 / 准星自动贴车 定位过的最后一辆车，
+    /// 再走一次服务端编号直查并跳到它。
+    private var lastBikeButton: some View {
+        Button {
+            Haptics.tap()
+            Task { await model.locateLastBike() }
+        } label: {
+            Image(systemName: "bicycle")
+                .font(.system(size: 21, weight: .semibold))
+                .foregroundColor(QXColor.text)
+                .frame(width: 48, height: 48)
+                .background(Color.white, in: RoundedRectangle(cornerRadius: 16))
+                .qxEdge(16)
+        }
+        .buttonStyle(.plain)
+        .disabled(!account.hasLocalAccount || model.lastBikeNo.isEmpty)
+        .opacity(account.hasLocalAccount && !model.lastBikeNo.isEmpty ? 1 : 0.45)
+        .accessibilityLabel("定位上一个车辆")
     }
 
     private var gpsButton: some View {

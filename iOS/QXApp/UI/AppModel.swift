@@ -46,6 +46,9 @@ final class AppModel: ObservableObject {
     @Published var statusText = ""
     /// 底部气泡（Android Fx.toast）：放状态灯装不下的长文案
     @Published var toast: QXToast?
+    /// 上一个定位/选中的车辆编号：列表、列表搜索、扫码、蓝牙、准星自动贴车都会记录，
+    /// 供地图右侧「定位上一个车辆」按钮一键重新定位。
+    @Published private(set) var lastBikeNo = ""
     @Published var mapStateText = "地图：初始化"
     @Published var busy = false
     @Published var ridingSeconds: Int = 0
@@ -925,6 +928,9 @@ final class AppModel: ObservableObject {
             inputBikeNo = bike.bikeNo
             Settings.set("pinned_bike", bike.bikeNo)
         }
+        // 记下这一辆，供「定位上一个车辆」按钮再次定位
+        let remembered = bike.bikeNo.isEmpty ? DistIdDecoder.decode(bike.distId) : bike.bikeNo
+        if remembered.count == 10, remembered.isASCIIDigits { lastBikeNo = remembered }
         if moveMap {
             focusFollowGPS = false
             focusPoint = GeoPoint(lat: bike.lat, lng: bike.lng)
@@ -1570,6 +1576,15 @@ final class AppModel: ObservableObject {
     }
 
     /// 完整十位编号直查服务端位置，只新增目标车，不清空现有地图车辆。
+    /// 地图右侧「定位上一个车辆」：把上一辆定位/选中过的车再走一次编号直查并跳过去
+    func locateLastBike() async {
+        guard lastBikeNo.count == 10 else {
+            showToast("还没定位过车辆，先在地图、列表、扫码或蓝牙里选一辆")
+            return
+        }
+        _ = await locateBike(number: lastBikeNo)
+    }
+
     @discardableResult
     func locateBike(number rawNumber: String) async -> BikePin? {
         let number = rawNumber.trimmingCharacters(in: .whitespacesAndNewlines)
