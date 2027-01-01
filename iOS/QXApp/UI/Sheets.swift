@@ -481,6 +481,8 @@ struct LoginSheet: View {
     @State private var countdownTask: Task<Void, Never>?
     /// 内容真实高度：竖屏贴合内容（与安卓 sizeDialog 竖屏 WRAP_CONTENT 一致）
     @State private var contentHeight: CGFloat = 0
+    /// 卡片最多能占多高（扣掉状态栏与键盘），展开网页后键盘弹起也不会冒到屏幕外
+    @StateObject private var keyboard = QXKeyboardObserver()
 
     var body: some View {
         // 与 Android sizeDialog 一致：竖屏 WRAP_CONTENT，只有横屏才占屏幕 88%。
@@ -569,9 +571,7 @@ struct LoginSheet: View {
                     Color.clear.preference(key: QXContentHeightKey.self, value: geo.size.height)
                 })
             }
-            .frame(maxHeight: contentHeight > 0
-                   ? min(contentHeight, UIScreen.main.bounds.height * 0.78)
-                   : nil)
+            .frame(maxHeight: contentHeight > 0 ? min(contentHeight, contentCap) : nil)
             .onPreferenceChange(QXContentHeightKey.self) { contentHeight = $0 }
         }
         .overlay {
@@ -594,6 +594,13 @@ struct LoginSheet: View {
             }
         }
         .onDisappear { countdownTask?.cancel() }
+    }
+
+    /// 卡片最高能到多少：窗口高 - 状态栏 - 键盘 - 一点余量。
+    /// Android 是窗口 ADJUST_RESIZE 后 ScrollView 自己滚，这里用同样的思路给上限。
+    private var contentCap: CGFloat {
+        let window = QXScreenInsets.windowHeight > 0 ? QXScreenInsets.windowHeight : UIScreen.main.bounds.height
+        return max(240, window - QXScreenInsets.top - keyboard.height - 20)
     }
 
     /// 与 Android LoginDialog.webHeight() 完全一致：
