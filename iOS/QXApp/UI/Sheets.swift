@@ -1032,11 +1032,16 @@ struct BikeListSheet: View {
         query.isEmpty ? sortedBikes : sortedBikes.filter { $0.bikeNo.hasSuffix(query) }
     }
 
+
     var body: some View {
+        // 一次算好：原来 sortedBikes/filteredBikes 是计算属性，body 里被引用 4 次，
+        // 上千辆车时每敲一个字符要排序 4 遍，列表输入会明显卡。
+        let all = sortedBikes
+        let list = query.isEmpty ? all : all.filter { $0.bikeNo.hasSuffix(query) }
         ZStack {
             AndroidDialog(widthRatio: 0.94, placement: .bottom, dim: 0.25, landscapeRatio: 0.94) {
                 VStack(spacing: 0) {
-                    DialogHeader(title: "附近车辆 · \(sortedBikes.count) 辆", subtitle: "以橘色准星为中心，从近到远排列", titleSize: 17)
+                    DialogHeader(title: "附近车辆 · \(all.count) 辆", subtitle: "以橘色准星为中心，从近到远排列", titleSize: 17)
                     HStack(spacing: 8) {
                         TextField("10位编号直查，或后四位筛选", text: $query)
                             .keyboardType(.numberPad).font(.system(size: 14)).foregroundColor(QXColor.text)
@@ -1056,10 +1061,10 @@ struct BikeListSheet: View {
                     ZStack {
                         ScrollView {
                             LazyVStack(spacing: 8) {
-                                ForEach(filteredBikes) { bike in bikeRow(bike) }
+                                ForEach(list) { bike in bikeRow(bike) }
                             }
                         }
-                        if filteredBikes.isEmpty {
+                        if list.isEmpty {
                             Text(query.isEmpty ? "准星附近暂无车辆，拖动地图再试" : "没有匹配「\(query)」的车辆")
                                 .font(.system(size: 12)).foregroundColor(QXColor.sub)
                                 .multilineTextAlignment(.center).padding(.vertical, 30)
