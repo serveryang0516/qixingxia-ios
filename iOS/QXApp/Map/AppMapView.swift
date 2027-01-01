@@ -203,7 +203,10 @@ struct AMapBikeMapView: UIViewRepresentable {
         private var dropLocked = true
         private var dropInParking = false
         private var dropDragging = false
-        private var dropPanGesture: UIPanGestureRecognizer?
+        /// 本次按下是否真的移动过（纯点一下红点不算拖动）
+        private var dropMoved = false
+        private var dropStartPoint: CGPoint = .zero
+        private var dropDragGesture: UILongPressGestureRecognizer?
         private var currentFences: [Fence] = []
 
         private var lastBikesSignature: Int?
@@ -772,43 +775,51 @@ struct AMapBikeMapView: UIViewRepresentable {
             pinch.cancelsTouchesInView = false
             pinch.delegate = self
             map.addGestureRecognizer(pinch)
-            // 与 Android installDropDrag 一致：手指落在红点附近就进入拖动，
-            // 不依赖高德 SDK 的长按拖动（长按判定慢，且和地图手势抢事件）。
-            let dropPan = UIPanGestureRecognizer(target: self, action: #selector(handleDropPan(_:)))
-            dropPan.cancelsTouchesInView = false
-            dropPan.delegate = self
-            map.addGestureRecognizer(dropPan)
-            dropPanGesture = dropPan
+            // 与 Android installDropDrag 一致：手指按在红点上立刻进入拖动。
+            // 这里用 minimumPressDuration = 0 的长按手势代替 pan：
+            // pan 要移动约 10pt 才识别，这段时间地图手势会先跑，表现为
+            // 「要按住一会才拖得动」「拖动只走一点点就停」。
+            let dropDrag = UILongPressGestureRecognizer(target: self, action: #selector(handleDropDrag(_:)))
+            dropDrag.minimumPressDuration = 0
+            dropDrag.allowableMovement = .greatestFiniteMagnitude
+            dropDrag.cancelsTouchesInView = false
+            dropDrag.delegate = self
+            map.addGestureRecognizer(dropDrag)
+            dropDragGesture = dropDrag
         }
 
         @objc private func handleMapGesture() {
             userMovedMap = true
         }
 
-        @objc private func handleDropPan(_ gesture: UIPanGestureRecognizer) {
+        @MainActor
+        @objc private func handleDropDrag(_ gesture: UILongPressGestureRecognizer) {
             guard let mapView, let drop = dropAnnotation else { return }
             let location = gesture.location(in: mapView)
             switch gesture.state {
             case .began:
-                // 只允许单指拖红点：双指是缩放，绝不能拿它拖红点
+                // 只允许单指拖红点：双指是缩放，绝不拿它拖红点
                 guard !dropLocked, gesture.numberOfTouches == 1,
-                      dropHit(mapView: mapView, drop: drop, at: location) else {
-                    if !mapView.isScrollEnabled { mapView.isScrollEnabled = true }
-                    if !mapView.isZoomEnabled { mapView.isZoomEnabled = true }
-                    return
-                }
+                      dropHit(mapView: mapView, drop: drop, at: location) else { return }
                 dropDragging = true
-                // 拖动期间同时停掉平移与缩放，手指带着红点走，地图不动
+                dropMoved = false
+                dropStartPoint = location
+                // 按下的瞬间就停掉平移和缩放：红点不会被地图带着跑
                 mapView.isScrollEnabled = false
                 mapView.isZoomEnabled = false
+                // 抓住红点的提示
+                Haptics.tap()
             case .changed:
                 guard dropDragging else { return }
                 // 中途多了一根手指（想缩放）就立刻放弃拖动，恢复地图手势
                 guard gesture.numberOfTouches == 1 else {
-                    dropDragging = false
-                    mapView.isScrollEnabled = true
-                    mapView.isZoomEnabled = true
+                    finishDropDrag(mapView: mapView, commit: false)
                     return
+                }
+                // 手指要真的动过才算拖动，纯点一下不算
+                if !dropMoved,
+                   hypot(location.x - dropStartPoint.x, location.y - dropStartPoint.y) > 2 {
+                    dropMoved = true
                 }
                 let coordinate = mapView.convert(location, toCoordinateFrom: mapView)
                 drop.coordinate = coordinate
@@ -819,19 +830,31 @@ struct AMapBikeMapView: UIViewRepresentable {
                 if inParking != dropInParking {
                     dropInParking = inParking
                     mapView.view(for: drop)?.image = MapArt.drop(locked: dropLocked, inParking: dropInParking)
+                    // 进/出 P 点给一次轻反馈
+                    Haptics.tap()
                 }
             case .ended, .cancelled, .failed:
-                let wasDragging = dropDragging
-                dropDragging = false
-                // 无论是否真的拖过都要恢复，否则点一下红点地图就再也不能平移/缩放
-                if !mapView.isScrollEnabled { mapView.isScrollEnabled = true }
-                if !mapView.isZoomEnabled { mapView.isZoomEnabled = true }
-                guard wasDragging else { return }
-                let coordinate = drop.coordinate
-                onDropMoved(GeoPoint(lat: coordinate.latitude, lng: coordinate.longitude))
+                finishDropDrag(mapView: mapView, commit: gesture.state == .ended)
             default:
                 break
             }
+        }
+
+        /// 结束拖动：恢复地图手势，真的拖动过才回写坐标
+        @MainActor
+        private func finishDropDrag(mapView: MAMapView, commit: Bool) {
+            let wasDragging = dropDragging
+            let moved = dropMoved
+            dropDragging = false
+            dropMoved = false
+            // 无论是否真的拖过都要恢复，否则点一下红点地图就再也不能平移/缩放
+            if !mapView.isScrollEnabled { mapView.isScrollEnabled = true }
+            if !mapView.isZoomEnabled { mapView.isZoomEnabled = true }
+            guard wasDragging, moved, commit, let drop = dropAnnotation else { return }
+            let coordinate = drop.coordinate
+            onDropMoved(GeoPoint(lat: coordinate.latitude, lng: coordinate.longitude))
+            // 落点确认
+            Haptics.strong()
         }
 
         /// 只有按在红点图标本体上且未锁定时才让 dropPan 参与手势：
@@ -839,7 +862,7 @@ struct AMapBikeMapView: UIViewRepresentable {
         func gestureRecognizer(_ gestureRecognizer: UIGestureRecognizer,
                                shouldReceive touch: UITouch) -> Bool {
             // 其它手势（地图移动/缩放的监视者）照常接收，否则 userMovedMap 永远收不到
-            guard gestureRecognizer === dropPanGesture else { return true }
+            guard gestureRecognizer === dropDragGesture else { return true }
             guard let mapView, let drop = dropAnnotation, !dropLocked else { return false }
             return dropHit(mapView: mapView, drop: drop, at: touch.location(in: mapView))
         }
