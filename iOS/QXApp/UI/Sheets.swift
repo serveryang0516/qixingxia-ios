@@ -1109,25 +1109,13 @@ struct BikeListSheet: View {
 
     private func bikeRow(_ bike: BikePin) -> some View {
         HStack(spacing: 7) {
-            Button {
-                // 与 Android 一致：列表点击走服务端编号直查，返回真实停放位置。
-                guard bike.bikeNo.count == 10 else {
-                    model.statusText = "该车没有可用于直查的 10 位编号"
-                    return
-                }
-                model.addSearchHistory(bike.bikeNo)
-                dismiss()
-                Task { await model.locateBike(number: bike.bikeNo) }
-            } label: {
-                VStack(alignment: .leading, spacing: 4) {
-                    Text("编号 " + (bike.bikeNo.isEmpty ? bike.distId : bike.bikeNo))
-                        .font(.system(size: 15, weight: .bold)).foregroundColor(QXColor.text)
-                    Text("续航 " + rangeText(bike.remainMileage))
-                        .font(.system(size: 11)).foregroundColor(QXColor.sub)
-                }
-                .frame(maxWidth: .infinity, alignment: .leading)
+            VStack(alignment: .leading, spacing: 4) {
+                Text("编号 " + (bike.bikeNo.isEmpty ? bike.distId : bike.bikeNo))
+                    .font(.system(size: 15, weight: .bold)).foregroundColor(QXColor.text)
+                Text("续航 " + rangeText(bike.remainMileage))
+                    .font(.system(size: 11)).foregroundColor(QXColor.sub)
             }
-            .buttonStyle(.plain)
+            .frame(maxWidth: .infinity, alignment: .leading)
             if let reference {
                 Text(distanceText(GeoGeometry.distanceMeters(reference, GeoPoint(lat: bike.lat, lng: bike.lng))))
                     .font(.system(size: 13, weight: .bold)).foregroundColor(QXColor.text)
@@ -1170,7 +1158,23 @@ struct BikeListSheet: View {
         }
         .padding(.horizontal, 12).padding(.vertical, 10)
         .background(QXColor.row, in: RoundedRectangle(cornerRadius: 12)).qxEdge(12)
+        // 与 Android 列表行一致：整行（编号、续航、距离、左右留白）都可点，
+        // 右侧图标按钮各自独立；点击后走服务端编号直查，跳到该车真实停放位置。
+        .contentShape(Rectangle())
+        .onTapGesture { locateBike(bike) }
+        .accessibilityAddTraits(.isButton)
+        .accessibilityAction { locateBike(bike) }
         .onAppear { Task { await model.loadRange(for: bike) } }
+    }
+
+    private func locateBike(_ bike: BikePin) {
+        guard bike.bikeNo.count == 10 else {
+            model.statusText = "该车没有可用于直查的 10 位编号"
+            return
+        }
+        model.addSearchHistory(bike.bikeNo)
+        dismiss()
+        Task { await model.locateBike(number: bike.bikeNo) }
     }
 
     private func rangeText(_ value: Double) -> String {
