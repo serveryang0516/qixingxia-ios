@@ -29,6 +29,7 @@ struct AndroidDialog<Content: View>: View {
     let dismissOnDim: Bool
     let background: AnyView
     let content: Content
+    @StateObject private var keyboard = QXKeyboardObserver()
 
     init(widthRatio: CGFloat = 0.9, heightRatio: CGFloat? = nil,
          placement: QXDialogPlacement = .center, dim: Double = 0.5,
@@ -49,34 +50,68 @@ struct AndroidDialog<Content: View>: View {
 
     var body: some View {
         GeometryReader { geo in
-            let landscape = geo.size.width > geo.size.height
+            // 键盘弹起时让出高度：弹窗跟着变矮/上移，长内容由内部 ScrollView 滚动，
+            // 不再出现「卡片下半截被键盘盖住、输入框点不到」。
+            // 顶部再留 48，避免卡片被顶到状态栏下面。
+            let topInset: CGFloat = 48
+            let available = max(240, geo.size.height - keyboard.height - topInset)
+            let landscape = geo.size.width > available
             let width = landscape
                 ? min(geo.size.width * landscapeRatio, 560)
                 : geo.size.width * widthRatio
-            ZStack(alignment: placement == .bottom ? .bottom : .center) {
+            ZStack {
+                // 遮罩单独一层，铺满整屏（含状态栏），不受下面卡片让位影响
                 Color.black.opacity(dim).ignoresSafeArea().onTapGesture {
                     if dismissOnDim { dismiss() }
                 }
-                Group {
-                    if let heightRatio {
-                        content.frame(width: width, height: geo.size.height * heightRatio)
-                    } else {
-                        content.frame(width: width)
+                ZStack(alignment: placement == .bottom ? .bottom : .center) {
+                    Group {
+                        if let heightRatio {
+                            content.frame(width: width, height: available * heightRatio)
+                        } else {
+                            content.frame(width: width).frame(maxHeight: available)
+                        }
                     }
+                    .background(background)
+                    .clipShape(RoundedRectangle(cornerRadius: cornerRadius))
+                    // 与 Android Fx.edge 一致：所有弹窗卡片统一 1dp 浅灰描边
+                    .overlay(RoundedRectangle(cornerRadius: cornerRadius).stroke(QXColor.edge, lineWidth: 1))
+                    .padding(.bottom, placement == .bottom ? 10 : 0)
                 }
-                .background(background)
-                .clipShape(RoundedRectangle(cornerRadius: cornerRadius))
-                // 与 Android Fx.edge 一致：所有弹窗卡片统一 1dp 浅灰描边
-                .overlay(RoundedRectangle(cornerRadius: cornerRadius).stroke(QXColor.edge, lineWidth: 1))
-                .padding(.bottom, placement == .bottom ? 10 : 0)
+                .frame(width: geo.size.width, height: available, alignment: .top)
+                .padding(.top, topInset)
             }
             .frame(width: geo.size.width, height: geo.size.height)
         }
-        // 只忽略容器安全区，不忽略键盘：键盘弹出时 geo 高度会缩小，
-        // 居中对话框随之上移，底部提示不再被输入法遮住。
+        // 只忽略容器安全区，键盘高度由 QXKeyboardObserver 自己量
         .ignoresSafeArea(.container)
         .background(QXClearBackground())
     }
+}
+
+/// 键盘高度（含第三方键盘、外接键盘），供弹窗让位使用
+final class QXKeyboardObserver: ObservableObject {
+    @Published var height: CGFloat = 0
+    private var tokens: [NSObjectProtocol] = []
+
+    init() {
+        let center = NotificationCenter.default
+        let handler: (Notification) -> Void = { [weak self] note in
+            guard let self else { return }
+            guard let frame = (note.userInfo?[UIResponder.keyboardFrameEndUserInfoKey] as? NSValue)?.cgRectValue
+            else { return }
+            let overlap = max(0, UIScreen.main.bounds.height - frame.minY)
+            if abs(overlap - self.height) > 0.5 { self.height = overlap }
+        }
+        tokens.append(center.addObserver(forName: UIResponder.keyboardWillChangeFrameNotification,
+                                         object: nil, queue: .main, using: handler))
+        tokens.append(center.addObserver(forName: UIResponder.keyboardWillHideNotification,
+                                         object: nil, queue: .main) { [weak self] _ in
+            self?.height = 0
+        })
+    }
+
+    deinit { tokens.forEach { NotificationCenter.default.removeObserver($0) } }
 }
 
 struct DialogHeader: View {

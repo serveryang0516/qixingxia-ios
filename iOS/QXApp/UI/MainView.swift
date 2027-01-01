@@ -1207,6 +1207,7 @@ struct BikeInputDialog: View {
     @State private var value = ""
     @State private var error = ""
     @FocusState private var focused: Bool
+    @StateObject private var keyboard = QXKeyboardObserver()
 
     var body: some View {
         ZStack {
@@ -1269,6 +1270,9 @@ struct BikeInputDialog: View {
             .padding(.bottom, 16)
             .background(Color.white, in: RoundedRectangle(cornerRadius: 20)).qxEdge(20)
             .frame(width: UIScreen.main.bounds.width * 0.86)
+            // 键盘弹起时整体上移，避免「收起键盘」和按钮被盖住
+            .offset(y: -keyboard.height / 2)
+            .animation(.easeOut(duration: 0.2), value: keyboard.height)
         }
         .onAppear {
             value = initialValue
