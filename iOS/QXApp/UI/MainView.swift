@@ -41,6 +41,7 @@ struct MainView: View {
     @State private var notice: QXNotice?
     @State private var pendingAccountLogin = false
     @State private var headerAutoHideTask: DispatchWorkItem?
+    @State private var topBarHeight: CGFloat = 64
 
     var body: some View {
         ZStack {
@@ -99,20 +100,27 @@ struct MainView: View {
             .accessibilityLabel("选择准星附近车辆")
 
             VStack(spacing: 0) {
-                if !headerHidden {
-                    topBar
+                Group {
+                    if !headerHidden {
+                        topBar
+                            .padding(.top, 6)
+                            .transition(.move(edge: .top).combined(with: .opacity))
+                    } else {
+                        Button { showHeaderTemporarily() } label: {
+                            Capsule()
+                                .fill(Color(red: 0xB4 / 255, green: 0xBA / 255, blue: 0xC4 / 255))
+                                .frame(width: 40, height: 5)
+                                .frame(width: 64, height: 26)
+                        }
                         .padding(.top, 6)
-                        .transition(.move(edge: .top).combined(with: .opacity))
-                } else {
-                    Button { showHeaderTemporarily() } label: {
-                        Capsule()
-                            .fill(Color(red: 0xB4 / 255, green: 0xBA / 255, blue: 0xC4 / 255))
-                            .frame(width: 40, height: 5)
-                            .frame(width: 64, height: 26)
+                        .gesture(headerPullGesture)
                     }
-                    .padding(.top, 6)
-                    .gesture(headerPullGesture)
                 }
+                // 顶部黄卡高度会随文案换行变化，量出来给右侧菜单栏留位，避免两者重叠
+                .background(GeometryReader { proxy in
+                    Color.clear.preference(key: TopEdgeHeightKey.self, value: proxy.size.height)
+                })
+                .onPreferenceChange(TopEdgeHeightKey.self) { topBarHeight = $0 }
                 Spacer()
             }
 
@@ -122,7 +130,7 @@ struct MainView: View {
                     Spacer()
                     mapRail
                 }
-                .padding(.top, 70)
+                .padding(.top, max(70, topBarHeight + 10))
                 Spacer()
             }
             .padding(.horizontal, 12)
@@ -1029,6 +1037,14 @@ struct UpdatePromptDialog: View {
             .background(Color.white, in: RoundedRectangle(cornerRadius: 20)).qxEdge(20)
             .frame(width: UIScreen.main.bounds.width * 0.86)
         }
+    }
+}
+
+/// 顶部卡片（或收起后的小把手）实际高度，用于给右侧菜单栏让位
+private struct TopEdgeHeightKey: PreferenceKey {
+    static var defaultValue: CGFloat = 0
+    static func reduce(value: inout CGFloat, nextValue: () -> CGFloat) {
+        value = max(value, nextValue())
     }
 }
 
