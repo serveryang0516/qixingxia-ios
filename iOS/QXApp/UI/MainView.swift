@@ -583,9 +583,9 @@ struct MainView: View {
             railDivider
             lastBikeButton
         }
-        .padding(.horizontal, 4)
-        .padding(.vertical, 5)
-        .frame(width: 58)
+        .padding(.horizontal, 5)
+        .padding(.vertical, 4)
+        .frame(width: 50)
         .background(Color.white.opacity(0.97), in: RoundedRectangle(cornerRadius: 22))
         .qxEdge(22)
     }
@@ -597,10 +597,8 @@ struct MainView: View {
             Haptics.tap()
             Task { await model.locateLastBike() }
         } label: {
-            Image(systemName: "bicycle")
-                .font(.system(size: 21, weight: .semibold))
-                .foregroundColor(QXColor.text)
-                .frame(width: 48, height: 48)
+            SimpleBikeGlyph()
+                .frame(width: 40, height: 40)
                 .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
@@ -615,7 +613,8 @@ struct MainView: View {
             model.focusOnUser()
         } label: {
             GPSTargetIcon()
-                .frame(width: 48, height: 48)
+                .scaleEffect(0.82)
+                .frame(width: 40, height: 40)
                 .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
@@ -1045,6 +1044,23 @@ private struct TopEdgeHeightKey: PreferenceKey {
     static var defaultValue: CGFloat = 0
     static func reduce(value: inout CGFloat, nextValue: () -> CGFloat) {
         value = max(value, nextValue())
+    }
+}
+
+/// 极简单车图标：两个轮子 + 一根横梁 + 两根立管，
+/// 比 SF Symbol 的 bicycle（带牙盘、链条、车把）干净，小尺寸下更清楚。
+struct SimpleBikeGlyph: View {
+    private let ink = QXColor.text
+
+    var body: some View {
+        ZStack {
+            Circle().stroke(ink, lineWidth: 1.7).frame(width: 10, height: 10).offset(x: -6, y: 2)
+            Circle().stroke(ink, lineWidth: 1.7).frame(width: 10, height: 10).offset(x: 6, y: 2)
+            Capsule().fill(ink).frame(width: 13, height: 1.7).offset(y: -5)
+            Capsule().fill(ink).frame(width: 1.7, height: 8).offset(x: -3, y: -1.5)
+            Capsule().fill(ink).frame(width: 1.7, height: 8).offset(x: 3, y: -1.5)
+        }
+        .frame(width: 22, height: 22)
     }
 }
 
