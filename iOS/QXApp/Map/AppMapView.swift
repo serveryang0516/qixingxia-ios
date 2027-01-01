@@ -593,8 +593,11 @@ struct AMapBikeMapView: UIViewRepresentable {
             // 红点单独走自己的视图：拖动由视图上的手势处理，车辆再多也抢不走
             if let drop = dropAnnotation, annotation === drop {
                 let dropId = "qx-drop"
-                let view = (mapView.dequeueReusableAnnotationView(withIdentifier: dropId) as? DropAnnotationView)
-                    ?? DropAnnotationView(annotation: annotation, reuseIdentifier: dropId)
+                var maybeView = mapView.dequeueReusableAnnotationView(withIdentifier: dropId) as? DropAnnotationView
+                if maybeView == nil {
+                    maybeView = DropAnnotationView(annotation: annotation, reuseIdentifier: dropId)
+                }
+                guard let view = maybeView else { return nil }
                 view.annotation = annotation
                 view.canShowCallout = false
                 view.isDraggable = false
@@ -612,9 +615,7 @@ struct AMapBikeMapView: UIViewRepresentable {
                 return view
             }
             let identifier: String
-            if let drop = dropAnnotation, annotation === drop {
-                identifier = "qx-drop"
-            } else if let me = meAnnotation, annotation === me {
+            if let me = meAnnotation, annotation === me {
                 identifier = "qx-me"
             } else if parkingIds.contains(ObjectIdentifier(annotation)) {
                 identifier = "qx-parking"
