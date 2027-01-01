@@ -64,8 +64,10 @@ struct AndroidDialog<Content: View>: View {
 
     var body: some View {
         GeometryReader { geo in
-            // 键盘弹起时把可用区域变矮，卡片自然上移，不再被输入法盖住
-            let available = max(240, geo.size.height - keyboard.height)
+            // 键盘弹起时把可用区域变矮，卡片自然上移，不再被输入法盖住；
+            // 再让出状态栏高度，否则竖屏时卡片顶边会钻到时间下面。
+            let topInset = QXScreenInsets.top
+            let available = max(240, geo.size.height - keyboard.height - topInset)
             let landscape = geo.size.width > geo.size.height
             let width = landscape
                 ? min(geo.size.width * landscapeRatio, 560)
@@ -93,6 +95,7 @@ struct AndroidDialog<Content: View>: View {
                     .padding(.bottom, placement == .bottom ? 10 : 0)
                 }
                 .frame(width: geo.size.width, height: available)
+                .padding(.top, topInset)
             }
             .frame(width: geo.size.width, height: geo.size.height)
         }
@@ -102,41 +105,83 @@ struct AndroidDialog<Content: View>: View {
     }
 }
 
-/// 键盘高度（含第三方键盘、外接键盘），供弹窗让位使用
+/// 当前窗口的安全区顶端高度（状态栏/刘海）
+enum QXScreenInsets {
+    static var top: CGFloat {
+        UIApplication.shared.connectedScenes
+            .compactMap { $0 as? UIWindowScene }
+            .flatMap { $0.windows }
+            .first { $0.isKeyWindow }?.safeAreaInsets.top ?? 0
+    }
+}
+
+/// 键盘遮挡高度（含第三方键盘、外接键盘、网页输入框的“上一项/完成”附件条），供弹窗让位使用。
+/// 注意：附件条挂在系统 UITextEffectsWindow 上，出现时不会再发键盘通知，
+/// 只信通知里的 frame 会少算一条附件条，弹窗下半截仍会被键盘压住。
 final class QXKeyboardObserver: ObservableObject {
     @Published var height: CGFloat = 0
     private var tokens: [NSObjectProtocol] = []
+    private var ticker: Timer?
+    private var ticks = 0
 
     init() {
         let center = NotificationCenter.default
-        let handler: (Notification) -> Void = { [weak self] note in
+        let show: (Notification) -> Void = { [weak self] _ in
             guard let self else { return }
-            guard let frame = (note.userInfo?[UIResponder.keyboardFrameEndUserInfoKey] as? NSValue)?.cgRectValue
-            else { return }
-            // 键盘 frame 是屏幕坐标，而 UIScreen.main.bounds 在横屏时仍是竖屏尺寸，
-            // 直接用它会算出几百点的假遮挡（弹窗被压成 240 高）。统一换算到 key window 再算。
-            let window = UIApplication.shared.connectedScenes
-                .compactMap { $0 as? UIWindowScene }
-                .flatMap { $0.windows }
-                .first { $0.isKeyWindow }
-            let overlap: CGFloat
-            if let window {
-                let inWindow = window.convert(frame, from: nil)
-                overlap = max(0, window.bounds.maxY - inWindow.minY)
-            } else {
-                overlap = frame.height
-            }
-            if abs(overlap - self.height) > 0.5 { self.height = overlap }
+            self.refresh()
+            self.startPolling()
         }
+        tokens.append(center.addObserver(forName: UIResponder.keyboardWillShowNotification,
+                                         object: nil, queue: .main, using: show))
         tokens.append(center.addObserver(forName: UIResponder.keyboardWillChangeFrameNotification,
-                                         object: nil, queue: .main, using: handler))
+                                         object: nil, queue: .main, using: show))
         tokens.append(center.addObserver(forName: UIResponder.keyboardWillHideNotification,
                                          object: nil, queue: .main) { [weak self] _ in
+            self?.stopPolling()
             self?.height = 0
         })
     }
 
-    deinit { tokens.forEach { NotificationCenter.default.removeObserver($0) } }
+    deinit {
+        ticker?.invalidate()
+        tokens.forEach { NotificationCenter.default.removeObserver($0) }
+    }
+
+    /// 键盘弹出后短时间内轮询，捕捉附件条/候选栏的二次长高
+    private func startPolling() {
+        guard ticker == nil else { return }
+        ticks = 0
+        ticker = Timer.scheduledTimer(withTimeInterval: 0.15, repeats: true) { [weak self] timer in
+            guard let self else { timer.invalidate(); return }
+            self.refresh()
+            self.ticks += 1
+            if self.ticks > 20 || self.height == 0 {
+                timer.invalidate()
+                self.ticker = nil
+            }
+        }
+    }
+
+    private func stopPolling() {
+        ticker?.invalidate()
+        ticker = nil
+    }
+
+    private func refresh() {
+        let windows = UIApplication.shared.connectedScenes
+            .compactMap { $0 as? UIWindowScene }
+            .flatMap { $0.windows }
+        guard let window = windows.first(where: { $0.isKeyWindow }) else { return }
+        // 键盘（含附件条、候选栏）都渲染在这个窗口里，它的高度就是真实遮挡高度
+        let effects = windows.first { String(describing: type(of: $0)).contains("TextEffects") }
+        let overlap: CGFloat
+        if let effects, effects.frame.height > 1 {
+            overlap = max(0, window.bounds.maxY - effects.frame.minY)
+        } else {
+            overlap = 0
+        }
+        if abs(overlap - height) > 0.5 { height = overlap }
+    }
 }
 
 struct DialogHeader: View {
