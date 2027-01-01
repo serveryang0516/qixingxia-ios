@@ -494,34 +494,34 @@ struct MainView: View {
     private var compassCard: some View {
         VStack(spacing: 0) {
             HStack {
-                Text("罗盘找车").font(.system(size: 14, weight: .bold))
+                Text("罗盘找车").font(.system(size: 12, weight: .bold))
                 Spacer()
                 Button { model.clearFindTarget() } label: {
-                    Text("✕").font(.system(size: 13)).foregroundColor(QXColor.sub)
-                        .frame(width: 26, height: 26)
+                    Text("✕").font(.system(size: 12)).foregroundColor(QXColor.sub)
+                        .frame(width: 22, height: 22)
                 }
                 .accessibilityLabel("关闭罗盘")
             }
             CompassDial(angle: model.findTargetAngle,
                         heading: model.location.heading ?? 0)
-                .frame(width: 120, height: 120)
+                .frame(width: 92, height: 92)
                 .padding(.top, 2)
             Text(model.findTargetDistance.map { formatDistance($0) } ?? "等待定位")
-                .font(.system(size: 22, weight: .bold))
-            Text("距当前位置").font(.system(size: 10)).foregroundColor(QXColor.sub)
+                .font(.system(size: 18, weight: .bold))
+            Text("距当前位置").font(.system(size: 9)).foregroundColor(QXColor.sub)
             Text(compassInfo)
-                .font(.system(size: 11))
+                .font(.system(size: 10))
                 .multilineTextAlignment(.center)
                 .lineLimit(2)
-                .padding(.top, 4)
+                .padding(.top, 3)
         }
         .foregroundColor(QXColor.text)
-        .padding(.horizontal, 10)
-        .padding(.top, 8)
-        .padding(.bottom, 10)
-        .frame(width: 158)
-        .background(Color.white.opacity(0.98), in: RoundedRectangle(cornerRadius: 18))
-        .qxEdge(18)
+        .padding(.horizontal, 8)
+        .padding(.top, 6)
+        .padding(.bottom, 8)
+        .frame(width: 128)
+        .background(Color.white.opacity(0.98), in: RoundedRectangle(cornerRadius: 16))
+        .qxEdge(16)
     }
 
     private var bottomOverlay: some View {
@@ -1163,11 +1163,11 @@ struct CompassDial: View {
             let names = ["N", "E", "S", "W"]
             for (index, name) in names.enumerated() {
                 let radians = (Double(index) * 90 - actualHeading - 90) * .pi / 180
-                let textRadius = radius - 21
+                let textRadius = radius - 14
                 let point = CGPoint(x: center.x + CGFloat(cos(radians)) * textRadius,
                                     y: center.y + CGFloat(sin(radians)) * textRadius)
                 context.draw(Text(name)
-                    .font(.system(size: 11, weight: index == 0 ? .bold : .regular))
+                    .font(.system(size: 9, weight: index == 0 ? .bold : .regular))
                     .foregroundColor(index == 0
                                      ? Color(red: 0xE6 / 255, green: 0x4A / 255, blue: 0x19 / 255)
                                      : QXColor.sub),
@@ -1199,10 +1199,10 @@ struct CompassDial: View {
             }
 
             // 中心：深色圆点 + 白色小点
-            context.fill(Path(ellipseIn: CGRect(x: center.x - 7, y: center.y - 7,
-                                                 width: 14, height: 14)), with: .color(QXColor.text))
-            context.fill(Path(ellipseIn: CGRect(x: center.x - 2, y: center.y - 2,
-                                                 width: 4, height: 4)), with: .color(.white))
+            context.fill(Path(ellipseIn: CGRect(x: center.x - 5, y: center.y - 5,
+                                                 width: 10, height: 10)), with: .color(QXColor.text))
+            context.fill(Path(ellipseIn: CGRect(x: center.x - 1.5, y: center.y - 1.5,
+                                                 width: 3, height: 3)), with: .color(.white))
         }
     }
 }
