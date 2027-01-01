@@ -1234,8 +1234,11 @@ final class AppModel: ObservableObject {
                 markLocalBillsPaidWhileRiding()
                 statusText = "开锁订单已确认 · \(String(confirmedOrder.suffix(6)))"
                 Haptics.success()
-                    log("query   订单已建立，等待车锁执行")
-                await refreshFences()
+                log("query   订单已建立，等待车锁执行")
+                // 与 Android 一致：围栏在后台 loadFences，不阻塞开锁收尾。
+                // 这里原来 await 了一整轮栅格扫描（中心 2 个 + 周边 16 个串行请求），
+                // 开锁确认后按钮还要空等好几秒才恢复。
+                Task { await self.refreshFences() }
                 return
             }
             if handleTokenExpiry(query, expectedToken: token) {
@@ -1885,8 +1888,25 @@ final class AppModel: ObservableObject {
         }
 
         statusText = "正在校验还车点"
-        await refreshFences(at: point, force: true)
+        // 与 Android 还车前的围栏刷新一致：只发一次 fenceQuery（带 bikeId/orderId）再合并缓存。
+        // 这里原来跑的是 refreshFences 的全量栅格扫描（中心 2 个 + 周边 16 个串行请求），
+        // 日志里能看到 19:29:55 点还车、19:30:01 才拿到停车点，整整 6 秒空等；
+        // 全量扫描仍然保留给开锁后的后台刷新。
+        let fencePoint = dropPoint ?? point
+        let fenceRaw = await api.queryFences(token: token,
+                                             lat: String(format: "%.7f", fencePoint.lat),
+                                             lng: String(format: "%.7f", fencePoint.lng),
+                                             bikeSession: bikeSession, uuid: "",
+                                             bike: bike, orderId: order)
         guard token == meituanToken else { return }
+        if !fenceRaw.hasPrefix("ERR"), fenceRaw.contains("fenceData") {
+            let freshFences = MeituanApi.parseFences(fenceRaw)
+            if !freshFences.isEmpty {
+                fences = GeoGeometry.mergeFences(old: fences, fresh: freshFences, center: fencePoint)
+                saveFenceCache()
+                saveNoParkFences(fences)
+            }
+        }
         if GeoGeometry.isInNoPark(point, fences: fences) {
             log("还车中止：最新围栏显示还车坐标位于禁停区2(103)内")
             statusText = "禁停区无法还车，请先骑出禁停区"
