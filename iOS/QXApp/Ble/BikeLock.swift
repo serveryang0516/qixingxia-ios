@@ -33,6 +33,8 @@ final class BikeLock: NSObject, ObservableObject {
     var onObserved: ((String, String) -> Void)?
     /// 从 AppModel.bikes 查询电量，未知返回 -1；BikeLock 本身不发起网络请求。
     var batteryProvider: ((String) -> Int)?
+    /// 运行日志回调（对应 Android 的 log 输出，便于在「设置 → 运行日志」里核对蓝牙链路）
+    var onLog: ((String) -> Void)?
 
     private var central: CBCentralManager!
     private var scanTimer: Timer?
@@ -147,6 +149,9 @@ final class BikeLock: NSObject, ObservableObject {
         }
         if let device = devices.first(where: { matches($0, bikeNo: bikeNo, hintMac: hintMac) }),
            let peripheral = cachedPeripheral(device.id) {
+            if device.bikeNo != bikeNo {
+                onLog?("蓝牙：按服务端地址 \(hintMac) 命中 \(bikeNo) 的车锁")
+            }
             return await connect(peripheral: peripheral, bikeNo: bikeNo, timeout: timeout)
         }
         // 与 Android BikeBle.resolveMacByBike 一致：先做一次限时定向扫描，扫不到就放弃。
@@ -477,9 +482,15 @@ extension BikeLock: CBCentralManagerDelegate {
         Task { @MainActor in
             // 与 Android macOwnerMismatch 一致：广播内嵌 MAC 已归属别的车号，这条广播不认
             if !advertisement.mac.isEmpty,
-               self.macOwnerConflict?(advertisement.bikeNo, advertisement.mac) == true { return }
+               self.macOwnerConflict?(advertisement.bikeNo, advertisement.mac) == true {
+                self.onLog?("蓝牙：广播 \(advertisement.bikeNo) 的内嵌 MAC \(advertisement.mac) 已归属其他车号，已丢弃")
+                return
+            }
             // 与 Android macEquals(内嵌 MAC, 设备自身 MAC) 等价的绑定校验
-            guard self.advertisementTrusted(advertisement, peripheral: peripheral) else { return }
+            guard self.advertisementTrusted(advertisement, peripheral: peripheral) else {
+                self.onLog?("蓝牙：\(advertisement.bikeNo) 的广播与外设绑定不一致，已丢弃")
+                return
+            }
             self.peripheralCache[peripheral.identifier] = peripheral
             if self.missBikeNo == advertisement.bikeNo { self.missBikeNo = "" }
             self.upsert(from: advertisement, name: name, peripheral: peripheral, rssi: RSSI.intValue)

@@ -276,6 +276,7 @@ final class AppModel: ObservableObject {
             restoreDropIfNeeded(at: GeoPoint(lat: fix.lat, lng: fix.lng))
         }
         // 与 Android macOwnerMismatch 一致：广播内嵌 MAC 已归属别的车号时丢弃这条广播
+        lock.onLog = { [weak self] text in self?.log(text) }
         lock.macOwnerConflict = { [weak self] bikeNo, mac in
             guard let self else { return false }
             let owner = self.bleMap.bikeOfMac(mac)
