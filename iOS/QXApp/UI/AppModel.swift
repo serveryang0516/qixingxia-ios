@@ -2230,8 +2230,10 @@ final class AppModel: ObservableObject {
         let uuidHeader = uuid
         for start in stride(from: 0, to: points.count, by: 4) {
             let end = min(start + 4, points.count)
-            let responses = await withTaskGroup(of: (Int, String).self,
-                                                returning: [(Int, String)].self) { group in
+            // 与 Android lockCheckAll 一致：一批探针并发发出，一旦本批出现「服务端认可的点」
+            // 且它前面的槽位都有结果，就不再等剩下的请求；整批最多等 5 秒。
+            // 之前是死等全部返回，一个探针卡满 8 秒读超时就把整次还车拖住。
+            await withTaskGroup(of: (Int, String).self) { group in
                 for index in start..<end {
                     group.addTask {
                         let candidate = points[index]
@@ -2243,11 +2245,21 @@ final class AppModel: ObservableObject {
                         return (index, response)
                     }
                 }
-                var values: [(Int, String)] = []
-                for await value in group { values.append(value) }
-                return values
+                // 超时哨兵：槽位 <0 表示本批到点了，不再等
+                group.addTask {
+                    try? await Task.sleep(nanoseconds: 5_000_000_000)
+                    return (-1, "")
+                }
+                while let (index, response) = await group.next() {
+                    if index < 0 { break }
+                    output[index] = response
+                    if MeituanApi.isLockCheckAccepted(response),
+                       (start..<index).allSatisfy({ output[$0] != nil }) {
+                        break
+                    }
+                }
+                group.cancelAll()
             }
-            for (index, response) in responses { output[index] = response }
         }
         return output
     }
