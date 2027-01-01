@@ -131,19 +131,45 @@ final class BikeLock: NSObject, ObservableObject {
            let peripheral = cachedPeripheral(device.id) {
             return await connect(peripheral: peripheral, bikeNo: bikeNo, timeout: timeout)
         }
-        startScan()
-        let deadline = Date().addingTimeInterval(timeout)
-        while Date() < deadline {
-            if let device = devices.first(where: { $0.bikeNo == bikeNo }),
-               let peripheral = cachedPeripheral(device.id) {
-                let remaining = max(1, min(10, deadline.timeIntervalSinceNow))
-                return await connect(peripheral: peripheral, bikeNo: bikeNo, timeout: remaining)
-            }
-            try? await Task.sleep(nanoseconds: 300_000_000)
+        // 与 Android BikeBle.resolveMacByBike 一致：先做一次限时定向扫描，扫不到就放弃。
+        // 扫描和连接是两段独立超时（Android 扫描 1200/2500ms，连接至少 2500ms）。
+        guard let scanned = await scanForBike(bikeNo: bikeNo, timeout: timeout) else {
+            missBikeNo = bikeNo
+            missBikeAt = Date()
+            return false
         }
-        missBikeNo = bikeNo
-        missBikeAt = Date()
-        return false
+        // 与 Android 一致：扫到了就清掉「扫不到」记录
+        missBikeNo = ""
+        missBikeAt = .distantPast
+        return await connect(peripheral: scanned, bikeNo: bikeNo, timeout: max(2.5, timeout))
+    }
+
+    /// 定向扫描：只为这一台车的广播等 timeout 秒，扫到立刻停、超时也停。
+    /// 不再借用蓝牙面板的滚动扫描（20 秒重启 + 1 秒刷新），否则连接结束后射频一直被占着。
+    private func scanForBike(bikeNo: String, timeout: TimeInterval) async -> CBPeripheral? {
+        guard bluetoothReady else {
+            scanStatus = bluetoothStateMessage
+            return nil
+        }
+        // 面板正开着扫描时直接复用它的结果，避免两边互相 stopScan 打断对方
+        let reusePanelScan = scanRequested
+        if !reusePanelScan {
+            central.scanForPeripherals(
+                withServices: nil,
+                options: [CBCentralManagerScanOptionAllowDuplicatesKey: false]
+            )
+        }
+        defer { if !reusePanelScan { central.stopScan() } }
+        let deadline = Date().addingTimeInterval(max(0.2, timeout))
+        while Date() < deadline {
+            if let device = devices.first(where: {
+                $0.bikeNo == bikeNo && Date().timeIntervalSince($0.lastSeen) <= 10
+            }), let peripheral = cachedPeripheral(device.id) {
+                return peripheral
+            }
+            try? await Task.sleep(nanoseconds: 150_000_000)
+        }
+        return nil
     }
 
     private func cachedPeripheral(_ id: UUID) -> CBPeripheral? {
