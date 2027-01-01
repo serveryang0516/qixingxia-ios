@@ -23,6 +23,11 @@ final class ScanController: NSObject, ObservableObject {
     var onCode: ((String) -> Void)?
 
     let session = AVCaptureSession()
+    /// 与 Android MlKitScanner 一致：不只二维码，同样这 7 种码制都识别，
+    /// 有些车型车身上贴的不是 QR，只认 QR 会扫不出来。
+    private static let symbologies: [VNBarcodeSymbology] = [
+        .qr, .code128, .code39, .dataMatrix, .pdf417, .aztec, .ean13
+    ]
     private var output = AVCaptureVideoDataOutput()
     private let queue = DispatchQueue(label: "qx.scan.frames")
     private let sessionQueue = DispatchQueue(label: "qx.scan.session")
@@ -99,11 +104,11 @@ final class ScanController: NSObject, ObservableObject {
         return await Task.detached(priority: .userInitiated) {
             for orientation in attempts {
                 let request = VNDetectBarcodesRequest()
-                request.symbologies = [.qr]
+                request.symbologies = Self.symbologies
                 let handler = VNImageRequestHandler(cgImage: cgImage, orientation: orientation, options: [:])
                 guard let _ = try? handler.perform([request]) else { continue }
-                if let code = request.results?.first(where: { $0.symbology == .qr })?.payloadStringValue,
-                   !code.isEmpty {
+                if let code = request.results?.first(where: { ($0.payloadStringValue ?? "").isEmpty == false })?
+                    .payloadStringValue, !code.isEmpty {
                     return code
                 }
             }
@@ -145,7 +150,7 @@ final class ScanController: NSObject, ObservableObject {
     private func handle(codes: [VNBarcodeObservation]) {
         guard running, analysisEnabled else { return }
         var sawOutsideFrame = false
-        for item in codes where item.symbology == .qr {
+        for item in codes {
             guard let code = item.payloadStringValue, !code.isEmpty else { continue }
             // 与 Android 一致：只认美团单车车身二维码直链
             guard BikePayloadParser.isMobikeLink(code) else { continue }
@@ -182,7 +187,7 @@ extension ScanController: AVCaptureVideoDataOutputSampleBufferDelegate {
         guard now - lastAttemptTime > 0.15 else { return }
         lastAttemptTime = now
         let request = VNDetectBarcodesRequest()
-        request.symbologies = [.qr]
+        request.symbologies = Self.symbologies
         let handler = VNImageRequestHandler(cvPixelBuffer: pixelBuffer, orientation: .right, options: [:])
         do {
             try handler.perform([request])
