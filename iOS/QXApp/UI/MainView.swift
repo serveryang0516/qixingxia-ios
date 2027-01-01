@@ -42,6 +42,9 @@ struct MainView: View {
     @State private var pendingAccountLogin = false
     @State private var headerAutoHideTask: DispatchWorkItem?
     @State private var topBarHeight: CGFloat = 64
+    /// 横屏（iPhone 旋转后高度紧凑）走一套更省空间的间距
+    @Environment(\.verticalSizeClass) private var verticalSizeClass
+    private var compactHeight: Bool { verticalSizeClass == .compact }
 
     var body: some View {
         ZStack {
@@ -103,7 +106,7 @@ struct MainView: View {
                 Group {
                     if !headerHidden {
                         topBar
-                            .padding(.top, 6)
+                            .padding(.top, compactHeight ? 2 : 6)
                             .transition(.move(edge: .top).combined(with: .opacity))
                     } else {
                         Button { showHeaderTemporarily() } label: {
@@ -112,7 +115,7 @@ struct MainView: View {
                                 .frame(width: 40, height: 5)
                                 .frame(width: 64, height: 26)
                         }
-                        .padding(.top, 6)
+                        .padding(.top, compactHeight ? 2 : 6)
                         .gesture(headerPullGesture)
                     }
                 }
@@ -130,10 +133,11 @@ struct MainView: View {
                     Spacer()
                     mapRail
                 }
-                .padding(.top, max(70, topBarHeight + 10))
+                .padding(.top, compactHeight ? max(56, topBarHeight + 6)
+                                           : max(70, topBarHeight + 10))
                 Spacer()
             }
-            .padding(.horizontal, 12)
+            .padding(.horizontal, compactHeight ? 8 : 12)
 
             // 与 Android 一致：卡片底边距屏幕物理底边 10dp（cardLp.bottomMargin = dp(10)）。
             // 不忽略底部安全区时，卡片会被 home indicator 那 34pt 顶上去，看起来整体偏上。
@@ -548,8 +552,10 @@ struct MainView: View {
                     bottomCard
                     foldHandle
                 }
-                .padding(.horizontal, 12)
-                .padding(.bottom, 10)
+                // 横屏时屏幕高度只有 300 多，卡片限宽靠右，左边留出地图
+                .frame(maxWidth: compactHeight ? 460 : .infinity, alignment: .trailing)
+                .padding(.horizontal, compactHeight ? 12 : 12)
+                .padding(.bottom, compactHeight ? 6 : 10)
                 .transition(.move(edge: .bottom))
             }
         }
@@ -583,11 +589,11 @@ struct MainView: View {
             railDivider
             lastBikeButton
         }
-        .padding(.horizontal, 4)
+        .padding(.horizontal, 3)
         .padding(.vertical, 3)
-        .frame(width: 46)
-        .background(Color.white.opacity(0.97), in: RoundedRectangle(cornerRadius: 22))
-        .qxEdge(22)
+        .frame(width: 42)
+        .background(Color.white.opacity(0.97), in: RoundedRectangle(cornerRadius: 18))
+        .qxEdge(18)
     }
 
     /// 定位上一个车辆：列表 / 列表搜索 / 扫码 / 蓝牙 / 准星自动贴车 定位过的最后一辆车，
@@ -598,7 +604,8 @@ struct MainView: View {
             Task { await model.locateLastBike() }
         } label: {
             SimpleBikeGlyph()
-                .frame(width: 36, height: 36)
+                .scaleEffect(0.82)
+                .frame(width: 32, height: 32)
                 .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
@@ -613,8 +620,8 @@ struct MainView: View {
             model.focusOnUser()
         } label: {
             GPSTargetIcon()
-                .scaleEffect(0.76)
-                .frame(width: 36, height: 36)
+                .scaleEffect(0.62)
+                .frame(width: 32, height: 32)
                 .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
@@ -979,7 +986,7 @@ struct MeituanConfirmDialog: View {
             }
             .padding(.horizontal, 22).padding(.top, 22).padding(.bottom, 18)
             .background(Color.white, in: RoundedRectangle(cornerRadius: 20)).qxEdge(20)
-            .frame(width: UIScreen.main.bounds.width * 0.86)
+            .frame(width: min(UIScreen.main.bounds.width * 0.86, 380))
         }
     }
 }
@@ -1034,7 +1041,7 @@ struct UpdatePromptDialog: View {
             }
             .padding(.horizontal, 22).padding(.top, 22).padding(.bottom, 18)
             .background(Color.white, in: RoundedRectangle(cornerRadius: 20)).qxEdge(20)
-            .frame(width: UIScreen.main.bounds.width * 0.86)
+            .frame(width: min(UIScreen.main.bounds.width * 0.86, 380))
         }
     }
 }
@@ -1060,7 +1067,7 @@ struct SimpleBikeGlyph: View {
             Capsule().fill(ink).frame(width: 1.7, height: 8).offset(x: -3, y: -1.5)
             Capsule().fill(ink).frame(width: 1.7, height: 8).offset(x: 3, y: -1.5)
         }
-        .frame(width: 20, height: 20)
+        .frame(width: 22, height: 22)
     }
 }
 
@@ -1269,7 +1276,7 @@ struct BikeInputDialog: View {
             .padding(.top, 20)
             .padding(.bottom, 16)
             .background(Color.white, in: RoundedRectangle(cornerRadius: 20)).qxEdge(20)
-            .frame(width: UIScreen.main.bounds.width * 0.86)
+            .frame(width: min(UIScreen.main.bounds.width * 0.86, 380))
             // 键盘弹起时整体上移，避免「收起键盘」和按钮被盖住
             .offset(y: -keyboard.height / 2)
             .animation(.easeOut(duration: 0.2), value: keyboard.height)
