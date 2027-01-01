@@ -1113,6 +1113,27 @@ final class CoreTests: XCTestCase {
     }
 
 
+    func testRideStartFallsBackToAndroidRegexKeys() {
+        let now: Int64 = 1_700_000_000_000
+        // 固定 key 列表没命中时，key 名里带 start/begin/rent/create + time/date 的字段也要能解析
+        let millisAgo = now - 7 * 60_000
+        XCTAssertEqual(MeituanApi.rideStartMillis(
+            "HTTP200 {\"code\":0,\"orderId\":\"O1\",\"rideBeginTimestamp\":\"\(millisAgo)\"}", now: now
+        ), millisAgo)
+        XCTAssertEqual(MeituanApi.rideStartMillis(
+            "HTTP200 {\"code\":0,\"orderId\":\"O1\",\"orderRentBeginTime\":\"\(millisAgo)\"}", now: now
+        ), millisAgo)
+        XCTAssertEqual(MeituanApi.rideStartMillis(
+            "HTTP200 {\"code\":0,\"orderId\":\"O1\",\"rentBeginTime\":\"2023-11-15 03:00:00\"}", now: now
+        ), 1_699_988_400_000)
+        // 超出 6 小时窗口的候选值要跳过，继续找下一个
+        let tooOld = now - 8 * 3_600_000
+        XCTAssertEqual(MeituanApi.rideStartMillis(
+            "HTTP200 {\"code\":0,\"orderId\":\"O1\",\"createTime\":\"\(tooOld)\",\"rentBeginTime\":\"\(millisAgo)\"}",
+            now: now
+        ), millisAgo)
+    }
+
     func testBillListAcceptsH5SuccessCode200() {
         let raw = #"HTTP200 {"code":200,"data":[{"orderId":"O1","originFee":300,"actualFee":300,"ridingPayStatus":"1"}]}"#
         XCTAssertTrue(MeituanApi.isBillListSuccess(raw))

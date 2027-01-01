@@ -820,6 +820,19 @@ public final class MeituanApi {
             let millis = parseTimeMillis(value, now: now)
             if plausibleStart(millis, now: now) { return millis }
         }
+        // 与 Android rideStartFromState 的通用兜底一致：固定 key 没命中时，
+        // 扫所有 key 名里带 start/begin/rent/create + time/date 的字段再解析。
+        // 少了这一层，服务端换了字段名就会解析成 0，计时只能退回本地时间，
+        // 显示出来就比美团少一截。这里比安卓多允许大小写混写（安卓只认全小写），
+        // 否则 rideBeginTimestamp 这类驼峰字段会被漏掉；取值范围仍受 plausibleStart 约束。
+        if let regex = try? NSRegularExpression(
+            pattern: "(?i)\"([a-zA-Z_]*(?:start|begin|rent|create)[a-zA-Z_]*(?:time|date)[a-zA-Z_]*)\"\\s*:\\s*\"?([^,\"}]+)") {
+            for match in regex.matches(in: text, range: NSRange(text.startIndex..., in: text)) {
+                guard let range = Range(match.range(at: 2), in: text) else { continue }
+                let millis = parseTimeMillis(String(text[range]), now: now)
+                if plausibleStart(millis, now: now) { return millis }
+            }
+        }
         // 秒字段只接受整数字符串，不能把 -1 或 12.5 过滤字符后误读成正值。
         for key in ["rideTime", "duration", "orderDuration", "rideDuration", "useTime", "ridingTime"] {
             let value = JsonScan.findField(text, key).trimmingCharacters(in: .whitespaces)

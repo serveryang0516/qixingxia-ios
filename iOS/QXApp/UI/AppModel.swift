@@ -153,6 +153,8 @@ final class AppModel: ObservableObject {
     private var bleBatteryTries: [String: Int] = [:]
     private var bleBatteryRetryAt: [String: Date] = [:]
     private var lastRideSnapshot = ""
+    /// 已记录过「订单状态不带开始时间」的订单号，避免每 15 秒刷一条日志
+    private var noStartLoggedOrder = ""
     private var selectionGuardUntil = Date.distantPast
     private var cancellables: Set<AnyCancellable> = []
 
@@ -584,16 +586,32 @@ final class AppModel: ObservableObject {
                 ? Date(timeIntervalSince1970: state.startedAt / 1000)
                 : storedRideStart() ?? Date()
             startRideTimer(at: start)
+            if state.startedAt > 0 {
+                log("计时起点取服务端订单开始时间：\(Int(Date().timeIntervalSince(start)))s")
+            } else if noStartLoggedOrder != state.orderId {
+                noStartLoggedOrder = state.orderId
+                log("订单状态未带可解析的开始时间（订单 \(state.orderId.suffix(6))），计时按本地时间")
+                log("订单状态原文：\(String(raw.prefix(200)))")
+            }
         } else if state.startedAt > 0 {
             // 与 Android startRideTimerAt 一致：拿到服务端订单开始时间后重新对齐。
             // 开锁瞬间用的是本地时间，订单号不变时上面的分支不会触发，
             // 这里保证计时与服务端真正对齐（偏差超过 1.5 秒才重设）。
             let serverStart = Date(timeIntervalSince1970: state.startedAt / 1000)
+            // 与 Android startRideTimerAt 一致：只接受已经过去的开始时间，
+            // 服务端时钟略快时不要把自己推到未来（否则会卡在 00:00 不走）。
             if let current = rideStartedAt,
+               serverStart < Date().addingTimeInterval(-1.5),
                abs(current.timeIntervalSince(serverStart)) > 1.5 {
                 startRideTimer(at: serverStart)
                 log("计时对齐订单开始时间：\(Int(Date().timeIntervalSince(serverStart)))s")
             }
+        } else if noStartLoggedOrder != state.orderId {
+            // 订单响应里一个开始时间都没解析出来，计时只能按本地起算；
+            // 这条日志用来确认是服务端字段变了还是解析漏了。
+            noStartLoggedOrder = state.orderId
+            log("订单状态未带可解析的开始时间（订单 \(state.orderId.suffix(6))），计时按本地时间")
+            log("订单状态原文：\(String(raw.prefix(200)))")
         }
         if previousOrder != state.orderId {
             if !tempLocked { Settings.set("temp_lock_oid", "") }
