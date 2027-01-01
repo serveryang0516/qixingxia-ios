@@ -11,6 +11,10 @@ enum BikeAdvertisement {
         var bikeNo: String
         /// 美团 / 哈啰
         var brand: String
+        /// 广播厂商数据里内嵌的车锁 MAC（AA:BB:CC:DD:EE:FF），拿不到为空。
+        /// iOS 读不到「设备本机 MAC」，但这一段内嵌 MAC 可以完整读出来，
+        /// 用来做 Android byMac 命中与归属于别的车号时的拒绝。
+        var mac: String
     }
 
     /// manufacturerData：CBAdvertisementDataManufacturerDataKey 的值，前 2 字节为小端公司 ID
@@ -19,7 +23,7 @@ enum BikeAdvertisement {
         if let deviceName = name, deviceName.count == 12, deviceName.hasPrefix("HB") {
             let digits = deviceName.dropFirst(2)
             if String(digits).isASCIIDigits {
-                return Result(bikeNo: String(digits), brand: "哈啰")
+                return Result(bikeNo: String(digits), brand: "哈啰", mac: "")
             }
         }
 
@@ -29,10 +33,10 @@ enum BikeAdvertisement {
             let payload = [UInt8](raw.dropFirst(2))
             // 完整结构：02 ?? MAC[6] ID[5] 03 00 00
             if let id = decodeMeituanMSD(cid: cid, payload: payload) {
-                return Result(bikeNo: id, brand: "美团")
+                return Result(bikeNo: id, brand: "美团", mac: embeddedMac(payload))
             }
             if isMeituanCompanyId(cid), let id = findLoose81(payload) {
-                return Result(bikeNo: id, brand: "美团")
+                return Result(bikeNo: id, brand: "美团", mac: embeddedMac(payload))
             }
         }
 
@@ -40,17 +44,23 @@ enum BikeAdvertisement {
         // 不先判断像不像美团车锁（否则有的批次广播会被整条丢掉）。
         for data in serviceData {
             if let id = findLoose81([UInt8](data)) {
-                return Result(bikeNo: id, brand: "美团")
+                return Result(bikeNo: id, brand: "美团", mac: "")
             }
         }
         if let deviceName = name, !deviceName.isEmpty,
            let id = findLoose81([UInt8](deviceName.utf8)) {
-            return Result(bikeNo: id, brand: "美团")
+            return Result(bikeNo: id, brand: "美团", mac: "")
         }
         return nil
     }
 
     // MARK: - 结构解析
+
+    /// 厂商数据里第 2~7 字节就是车锁 MAC，格式与 Android macEquals 比对的一致（AA:BB:…:FF）
+    private static func embeddedMac(_ payload: [UInt8]) -> String {
+        guard payload.count >= 8 else { return "" }
+        return (2..<8).map { String(format: "%02X", payload[$0]) }.joined(separator: ":")
+    }
 
     private static func decodeMeituanMSD(cid: Int, payload: [UInt8]) -> String? {
         guard payload.count >= 16,

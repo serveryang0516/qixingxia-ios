@@ -18,6 +18,8 @@ final class BikeLock: NSObject, ObservableObject {
         var rssi: Int
         var battery: Int = -1
         var lastSeen: Date
+        /// 广播厂商数据里内嵌的车锁 MAC（iOS 拿不到设备本机 MAC，用这个代替）
+        var mac: String = ""
     }
 
     @Published private(set) var devices: [LockDevice] = []
@@ -27,7 +29,8 @@ final class BikeLock: NSObject, ObservableObject {
     @Published private(set) var scanStatus = "准备扫描…"
 
     /// 每次可靠解出车号时回调；iOS 无 MAC，由调用方以空地址记录观察证据。
-    var onObserved: ((String) -> Void)?
+    /// 扫到一台车：bikeNo + 广播内嵌 MAC（与 Android BleMap.putObserved 的编号/地址一致）
+    var onObserved: ((String, String) -> Void)?
     /// 从 AppModel.bikes 查询电量，未知返回 -1；BikeLock 本身不发起网络请求。
     var batteryProvider: ((String) -> Int)?
 
@@ -53,6 +56,9 @@ final class BikeLock: NSObject, ObservableObject {
     private var lateWriteCallbacksToDiscard = 0
     /// 与 Android 一致：只有蓝牙面板或连接车锁时才扫描，App 空闲不常驻扫描。
     private var scanRequested = false
+    /// 与 Android macOwnerMismatch 一致：该 MAC 在本地映射里已归属别的车号时返回 true，
+    /// 这条广播直接丢弃，避免把帧写进别人的锁。
+    var macOwnerConflict: ((String, String) -> Bool)?
 
     override init() {
         super.init()
@@ -119,8 +125,9 @@ final class BikeLock: NSObject, ObservableObject {
         )
     }
 
-    /// 按车号找锁并连接；超时返回 false
-    func connect(bikeNo: String, timeout: TimeInterval = 12) async -> Bool {
+    /// 按车号找锁并连接；超时返回 false。
+    /// hintMac 对应 Android resolveMacByBike 的 hintMac：广播内嵌 MAC 与它一致时也算命中。
+    func connect(bikeNo: String, hintMac: String = "", timeout: TimeInterval = 12) async -> Bool {
         // 与 Android 一致：同一把锁已连接时直接复用，重复连接会让车锁返回 status=22
         if connectedBikeNo == bikeNo, target?.state == .connected, writeCharacteristic != nil {
             return true
@@ -134,13 +141,13 @@ final class BikeLock: NSObject, ObservableObject {
            await connect(peripheral: remembered, bikeNo: bikeNo, timeout: timeout) {
             return true
         }
-        if let device = devices.first(where: { $0.bikeNo == bikeNo }),
+        if let device = devices.first(where: { matches($0, bikeNo: bikeNo, hintMac: hintMac) }),
            let peripheral = cachedPeripheral(device.id) {
             return await connect(peripheral: peripheral, bikeNo: bikeNo, timeout: timeout)
         }
         // 与 Android BikeBle.resolveMacByBike 一致：先做一次限时定向扫描，扫不到就放弃。
         // 扫描和连接是两段独立超时（Android 扫描 1200/2500ms，连接至少 2500ms）。
-        guard let scanned = await scanForBike(bikeNo: bikeNo, timeout: timeout) else {
+        guard let scanned = await scanForBike(bikeNo: bikeNo, hintMac: hintMac, timeout: timeout) else {
             missBikeNo = bikeNo
             missBikeAt = Date()
             return false
@@ -151,9 +158,16 @@ final class BikeLock: NSObject, ObservableObject {
         return await connect(peripheral: scanned, bikeNo: bikeNo, timeout: max(2.5, timeout))
     }
 
+    /// 与 Android resolveMacByBike 的命中条件一致：车号相同，或广播内嵌 MAC 等于服务端下发的地址
+    private func matches(_ device: LockDevice, bikeNo: String, hintMac: String) -> Bool {
+        if device.bikeNo == bikeNo { return true }
+        guard hintMac.count >= 17, !device.mac.isEmpty else { return false }
+        return device.mac.caseInsensitiveCompare(hintMac) == .orderedSame
+    }
+
     /// 定向扫描：只为这一台车的广播等 timeout 秒，扫到立刻停、超时也停。
     /// 不再借用蓝牙面板的滚动扫描（20 秒重启 + 1 秒刷新），否则连接结束后射频一直被占着。
-    private func scanForBike(bikeNo: String, timeout: TimeInterval) async -> CBPeripheral? {
+    private func scanForBike(bikeNo: String, hintMac: String, timeout: TimeInterval) async -> CBPeripheral? {
         guard bluetoothReady else {
             scanStatus = bluetoothStateMessage
             return nil
@@ -170,7 +184,7 @@ final class BikeLock: NSObject, ObservableObject {
         let deadline = Date().addingTimeInterval(max(0.2, timeout))
         while Date() < deadline {
             if let device = devices.first(where: {
-                $0.bikeNo == bikeNo && Date().timeIntervalSince($0.lastSeen) <= 10
+                matches($0, bikeNo: bikeNo, hintMac: hintMac) && Date().timeIntervalSince($0.lastSeen) <= 10
             }), let peripheral = cachedPeripheral(device.id) {
                 return peripheral
             }
@@ -356,6 +370,7 @@ final class BikeLock: NSObject, ObservableObject {
             devices[index].lastSeen = now
             devices[index].name = name.isEmpty ? devices[index].name : name
             devices[index].battery = battery
+            if !advertisement.mac.isEmpty { devices[index].mac = advertisement.mac }
         } else {
             devices.append(LockDevice(
                 id: peripheral.identifier,
@@ -364,10 +379,11 @@ final class BikeLock: NSObject, ObservableObject {
                 name: name,
                 rssi: rssi,
                 battery: battery,
-                lastSeen: now
+                lastSeen: now,
+                mac: advertisement.mac
             ))
         }
-        onObserved?(advertisement.bikeNo)
+        onObserved?(advertisement.bikeNo, advertisement.mac)
         refreshDevices(now: now)
     }
 
@@ -439,6 +455,9 @@ extension BikeLock: CBCentralManagerDelegate {
         )
         guard let advertisement = parsed else { return }
         Task { @MainActor in
+            // 与 Android macOwnerMismatch 一致：广播内嵌 MAC 已归属别的车号，这条广播不认
+            if !advertisement.mac.isEmpty,
+               self.macOwnerConflict?(advertisement.bikeNo, advertisement.mac) == true { return }
             self.peripheralCache[peripheral.identifier] = peripheral
             if self.missBikeNo == advertisement.bikeNo { self.missBikeNo = "" }
             self.upsert(from: advertisement, name: name, peripheral: peripheral, rssi: RSSI.intValue)

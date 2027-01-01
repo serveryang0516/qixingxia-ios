@@ -275,9 +275,15 @@ final class AppModel: ObservableObject {
         if dropPoint == nil, let fix = location.gcj {
             restoreDropIfNeeded(at: GeoPoint(lat: fix.lat, lng: fix.lng))
         }
-        lock.onObserved = { [weak self] bikeNo in
+        // 与 Android macOwnerMismatch 一致：广播内嵌 MAC 已归属别的车号时丢弃这条广播
+        lock.macOwnerConflict = { [weak self] bikeNo, mac in
+            guard let self else { return false }
+            let owner = self.bleMap.bikeOfMac(mac)
+            return !owner.isEmpty && owner != bikeNo
+        }
+        lock.onObserved = { [weak self] bikeNo, mac in
             guard let self else { return }
-            self.bleMap.putObserved(bikeNo: bikeNo, mac: "")
+            self.bleMap.putObserved(bikeNo: bikeNo, mac: mac)
             self.refreshBleVisibility()
             // 与 Android 一致：新扫到的车辆没有电量时，2.5 秒节流补拉附近接口。
             if self.bleBatteries[bikeNo] == nil,
@@ -1352,7 +1358,7 @@ final class AppModel: ObservableObject {
         if !mac.isEmpty, !owner.isEmpty, owner != bikeNo { return }
         statusText = "正在连接车锁蓝牙…"
         // Android resolveMacByBike 用 1200ms 探测，扫不到就回退远程
-        let connected = await lock.connect(bikeNo: bikeNo, timeout: 1.2)
+        let connected = await lock.connect(bikeNo: bikeNo, hintMac: mac, timeout: 1.2)
         guard expectedToken == meituanToken else { return }
         guard connected else {
             // 与 Android 一致：本机没有该车 MAC 记录且扫不到，按「未发现广播」提示
@@ -2282,7 +2288,8 @@ final class AppModel: ObservableObject {
                 log("蓝牙未开启，直接远程关锁")
                 return (false, "")
             }
-            guard await lock.connect(bikeNo: bleBike, timeout: 4) else { return (false, "") }
+            guard await lock.connect(bikeNo: bleBike, hintMac: bleMap.macOfBike(bleBike), timeout: 4)
+            else { return (false, "") }
             guard expectedToken == meituanToken else { return (false, "") }
         }
         try? await Task.sleep(nanoseconds: 120_000_000)
@@ -2339,7 +2346,7 @@ final class AppModel: ObservableObject {
         let owner = bleMap.bikeOfMac(mac)
         if !mac.isEmpty, mac != "null", !owner.isEmpty, owner != bleBike { return false }
         if lock.connectedBikeNo != bleBike {
-            guard await lock.connect(bikeNo: bleBike, timeout: 4) else {
+            guard await lock.connect(bikeNo: bleBike, hintMac: bleMap.macOfBike(bleBike), timeout: 4) else {
                 log(bleMap.macOfBike(bleBike).isEmpty
                     ? "未发现车锁蓝牙广播，改远程关锁" : "未连上车锁蓝牙，改远程关锁")
                 return false
