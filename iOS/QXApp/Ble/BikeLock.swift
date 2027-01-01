@@ -59,6 +59,10 @@ final class BikeLock: NSObject, ObservableObject {
     /// 与 Android macOwnerMismatch 一致：该 MAC 在本地映射里已归属别的车号时返回 true，
     /// 这条广播直接丢弃，避免把帧写进别人的锁。
     var macOwnerConflict: ((String, String) -> Bool)?
+    /// iOS 拿不到设备自身 MAC，用「外设 identifier ↔ 广播内嵌 MAC」的绑定做等价校验：
+    /// 同一台外设换了内嵌 MAC，或同一个 MAC 出现在另一台外设上，都视为不可信广播。
+    private var deviceMacBindings: [UUID: String] = [:]
+    private var macIdentifiers: [String: UUID] = [:]
 
     override init() {
         super.init()
@@ -209,6 +213,22 @@ final class BikeLock: NSObject, ObservableObject {
     /// 连接成功后记下这次用的外设，供下次直连（对应 Android 写 bt_mac）
     private func rememberPeripheral(_ peripheral: CBPeripheral, bikeNo: String) {
         Settings.set("bt_mac", "\(peripheral.identifier.uuidString)|\(bikeNo)")
+    }
+
+    /// Android 的 macEquals 校验的是「广播内嵌 MAC == 广播来源设备的 MAC」，
+    /// iOS 读不到设备 MAC，这里用绑定关系达到同样目的：
+    /// - 同一台外设（identifier 不变）广播内嵌 MAC 却变了 → 不是同一把锁，丢弃；
+    /// - 同一个内嵌 MAC 出现在另一台外设上 → 有人复制广播，丢弃。
+    /// 没有内嵌 MAC 的布局（Service Data / 设备名兜底）不参与这条校验。
+    private func advertisementTrusted(_ advertisement: BikeAdvertisement.Result,
+                                      peripheral: CBPeripheral) -> Bool {
+        let mac = advertisement.mac
+        guard !mac.isEmpty else { return true }
+        if let bound = deviceMacBindings[peripheral.identifier], bound != mac { return false }
+        if let owner = macIdentifiers[mac], owner != peripheral.identifier { return false }
+        deviceMacBindings[peripheral.identifier] = mac
+        macIdentifiers[mac] = peripheral.identifier
+        return true
     }
 
     private func connect(peripheral: CBPeripheral, bikeNo: String, timeout: TimeInterval) async -> Bool {
@@ -458,6 +478,8 @@ extension BikeLock: CBCentralManagerDelegate {
             // 与 Android macOwnerMismatch 一致：广播内嵌 MAC 已归属别的车号，这条广播不认
             if !advertisement.mac.isEmpty,
                self.macOwnerConflict?(advertisement.bikeNo, advertisement.mac) == true { return }
+            // 与 Android macEquals(内嵌 MAC, 设备自身 MAC) 等价的绑定校验
+            guard self.advertisementTrusted(advertisement, peripheral: peripheral) else { return }
             self.peripheralCache[peripheral.identifier] = peripheral
             if self.missBikeNo == advertisement.bikeNo { self.missBikeNo = "" }
             self.upsert(from: advertisement, name: name, peripheral: peripheral, rssi: RSSI.intValue)
