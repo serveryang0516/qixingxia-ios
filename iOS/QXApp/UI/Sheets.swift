@@ -66,8 +66,11 @@ struct AndroidDialog<Content: View>: View {
         GeometryReader { geo in
             // 键盘弹起时把可用区域变矮，卡片自然上移，不再被输入法盖住；
             // 再让出状态栏高度，否则竖屏时卡片顶边会钻到时间下面。
+            // fullScreenCover 里系统有时已按键盘收缩过几何高度，那种情况不能再扣一次，
+            // 否则弹窗会被压成只剩一条（用几何高度是否已小于窗口高度来判断）。
             let topInset = QXScreenInsets.top
-            let available = max(240, geo.size.height - keyboard.height - topInset)
+            let shrunkBySystem = geo.size.height < QXScreenInsets.windowHeight - 1
+            let available = max(240, geo.size.height - (shrunkBySystem ? 0 : keyboard.height) - topInset)
             let landscape = geo.size.width > geo.size.height
             let width = landscape
                 ? min(geo.size.width * landscapeRatio, 560)
@@ -105,83 +108,47 @@ struct AndroidDialog<Content: View>: View {
     }
 }
 
-/// 当前窗口的安全区顶端高度（状态栏/刘海）
+/// 当前窗口的安全区尺寸
 enum QXScreenInsets {
-    static var top: CGFloat {
+    static var window: UIWindow? {
         UIApplication.shared.connectedScenes
             .compactMap { $0 as? UIWindowScene }
             .flatMap { $0.windows }
-            .first { $0.isKeyWindow }?.safeAreaInsets.top ?? 0
+            .first { $0.isKeyWindow }
     }
+
+    static var top: CGFloat { window?.safeAreaInsets.top ?? 0 }
+
+    static var windowHeight: CGFloat { window?.bounds.height ?? 0 }
 }
 
-/// 键盘遮挡高度（含第三方键盘、外接键盘、网页输入框的“上一项/完成”附件条），供弹窗让位使用。
-/// 注意：附件条挂在系统 UITextEffectsWindow 上，出现时不会再发键盘通知，
-/// 只信通知里的 frame 会少算一条附件条，弹窗下半截仍会被键盘压住。
+/// 键盘遮挡高度：把通知里的键盘 frame 换算到 key window 后再算，横竖屏都准。
 final class QXKeyboardObserver: ObservableObject {
     @Published var height: CGFloat = 0
     private var tokens: [NSObjectProtocol] = []
-    private var ticker: Timer?
-    private var ticks = 0
 
     init() {
         let center = NotificationCenter.default
-        let show: (Notification) -> Void = { [weak self] _ in
+        let update: (Notification) -> Void = { [weak self] note in
             guard let self else { return }
-            self.refresh()
-            self.startPolling()
+            guard let frame = (note.userInfo?[UIResponder.keyboardFrameEndUserInfoKey] as? NSValue)?.cgRectValue
+            else { return }
+            guard let window = QXScreenInsets.window else { return }
+            let inWindow = window.convert(frame, from: nil)
+            let overlap = max(0, window.bounds.maxY - inWindow.minY)
+            if abs(overlap - self.height) > 0.5 { self.height = overlap }
         }
         tokens.append(center.addObserver(forName: UIResponder.keyboardWillShowNotification,
-                                         object: nil, queue: .main, using: show))
+                                         object: nil, queue: .main, using: update))
         tokens.append(center.addObserver(forName: UIResponder.keyboardWillChangeFrameNotification,
-                                         object: nil, queue: .main, using: show))
+                                         object: nil, queue: .main, using: update))
         tokens.append(center.addObserver(forName: UIResponder.keyboardWillHideNotification,
                                          object: nil, queue: .main) { [weak self] _ in
-            self?.stopPolling()
             self?.height = 0
         })
     }
 
-    deinit {
-        ticker?.invalidate()
-        tokens.forEach { NotificationCenter.default.removeObserver($0) }
-    }
-
-    /// 键盘弹出后短时间内轮询，捕捉附件条/候选栏的二次长高
-    private func startPolling() {
-        guard ticker == nil else { return }
-        ticks = 0
-        ticker = Timer.scheduledTimer(withTimeInterval: 0.15, repeats: true) { [weak self] timer in
-            guard let self else { timer.invalidate(); return }
-            self.refresh()
-            self.ticks += 1
-            if self.ticks > 20 || self.height == 0 {
-                timer.invalidate()
-                self.ticker = nil
-            }
-        }
-    }
-
-    private func stopPolling() {
-        ticker?.invalidate()
-        ticker = nil
-    }
-
-    private func refresh() {
-        let windows = UIApplication.shared.connectedScenes
-            .compactMap { $0 as? UIWindowScene }
-            .flatMap { $0.windows }
-        guard let window = windows.first(where: { $0.isKeyWindow }) else { return }
-        // 键盘（含附件条、候选栏）都渲染在这个窗口里，它的高度就是真实遮挡高度
-        let effects = windows.first { String(describing: type(of: $0)).contains("TextEffects") }
-        let overlap: CGFloat
-        if let effects, effects.frame.height > 1 {
-            overlap = max(0, window.bounds.maxY - effects.frame.minY)
-        } else {
-            overlap = 0
-        }
-        if abs(overlap - height) > 0.5 { height = overlap }
-    }
+    deinit { tokens.forEach { NotificationCenter.default.removeObserver($0) } }
 }
 
 struct DialogHeader: View {
@@ -787,6 +754,8 @@ struct MeituanLoginView: UIViewRepresentable {
         let webView = WKWebView(frame: .zero, configuration: config)
         webView.customUserAgent = MeituanLoginView.loginUserAgent
         webView.navigationDelegate = context.coordinator
+        // window.open / target=_blank 需要 UIDelegate 接住，否则新窗口被丢弃、页面空白
+        webView.uiDelegate = context.coordinator
         // 交给面板执行业务脚本（发送验证码 / 提交登录）
         controller?.webView = webView
         if let url = URL(string: "https://i.meituan.com/mttouch/page/login") {
@@ -818,7 +787,7 @@ struct MeituanLoginView: UIViewRepresentable {
         }
     }
 
-    final class Coordinator: NSObject, WKNavigationDelegate {
+    final class Coordinator: NSObject, WKNavigationDelegate, WKUIDelegate {
         private let onCookie: (String) -> Void
         private let onLog: (String) -> Void
         private var monitor: Timer?
@@ -865,6 +834,26 @@ struct MeituanLoginView: UIViewRepresentable {
 
         func webView(_ webView: WKWebView, didFailProvisionalNavigation navigation: WKNavigation!, withError error: Error) {
             onLog("美团登录页无法连接：\(error.localizedDescription)")
+        }
+
+        /// 美团风控页/登录回跳会用 window.open 开新窗口。没有实现 UIDelegate 的
+        /// createWebViewWith 时，WebKit 会直接把新窗口请求丢掉，页面就停在空白一片。
+        /// 这里把新窗口请求改成在当前 webview 里打开。
+        func webView(_ webView: WKWebView, createWebViewWith configuration: WKWebViewConfiguration,
+                     for navigationAction: WKNavigationAction,
+                     windowFeatures: WKWindowFeatures) -> WKWebView? {
+            if navigationAction.targetFrame == nil || navigationAction.targetFrame?.isMainFrame == false {
+                onLog("美团登录页申请新窗口，改为当前页打开")
+                webView.load(navigationAction.request)
+            }
+            return nil
+        }
+
+        /// 车上千辆时内存紧张，WebKit 的网页进程会被系统回收，页面只剩一片白，
+        /// 而且不会走任何加载失败回调，这里重新加载一次。
+        func webViewWebContentProcessDidTerminate(_ webView: WKWebView) {
+            onLog("美团登录页进程被系统回收，正在重新加载")
+            webView.reload()
         }
 
         func stopMonitoring() {
