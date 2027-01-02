@@ -952,15 +952,16 @@ final class AppModel: ObservableObject {
         func byDistance(_ bike: BikePin) -> Double {
             GeoGeometry.distanceMeters(point, GeoPoint(lat: bike.lat, lng: bike.lng))
         }
-        // 与 Android GridSampler.flush 一致：累积全集超过 3000 时按距离裁剪到 2000。
-        if bikeInventory.count > 3000 {
-            let keep = bikeInventory.values.sorted { byDistance($0) < byDistance($1) }.prefix(2000)
+        // 与 Android GridSampler.flush 一致：累积全集超过上限时按距离裁剪。
+        // 上限 10000：屏幕范围内的车一辆不少（视野外的车标由地图层裁剪，不影响帧率）。
+        if bikeInventory.count > 12_000 {
+            let keep = bikeInventory.values.sorted { byDistance($0) < byDistance($1) }.prefix(10_000)
             bikeInventory = Dictionary(uniqueKeysWithValues: keep.map { ($0.distId, $0) })
             // Android 裁剪后会重建 coordSeen
             coordSeen = Set(keep.map { Self.coordKey($0.lat, $0.lng) })
         }
-        // 地图最多显示最近 2000 辆。
-        let sorted = bikeInventory.values.sorted { byDistance($0) < byDistance($1) }.prefix(2000).map { $0 }
+        // 地图最多显示最近 10000 辆。
+        let sorted = bikeInventory.values.sorted { byDistance($0) < byDistance($1) }.prefix(10_000).map { $0 }
         // 内容没变就不要重新赋值：@Published 每次写入都会让主界面整体重算，
         // 车辆多的时候（2000 辆）会让拖动明显发卡。
         if sorted != bikes { bikes = sorted }

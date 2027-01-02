@@ -131,6 +131,19 @@ enum QXScreenInsets {
     static var windowHeight: CGFloat { window?.bounds.height ?? 0 }
 }
 
+/// 账单弹窗的列表高（与 Android BillsDialog:79 一致）：min(360, max(150, 屏高-190))，
+/// 横竖屏同一套算法。附近车辆、蓝牙两个列表弹窗都以它为基准。
+func qxBillListHeight() -> CGFloat {
+    min(360, max(150, UIScreen.main.bounds.height - 190))
+}
+
+/// 账单弹窗的内容总高 = 列表高 + 标题栏 30 + 两个 10 间距 + 按钮 42 + 上下内边距 30。
+/// 附近车辆、蓝牙两个列表弹窗把内容撑到这个高度，三个窗口看起来才一样大
+/// （之前各自按自己的固定部件累加，差值几十点，肉眼一看就不齐）。
+func qxBillDialogHeight() -> CGFloat {
+    qxBillListHeight() + 122
+}
+
 /// 键盘遮挡高度：把通知里的键盘 frame 换算到 key window 后再算，横竖屏都准。
 final class QXKeyboardObserver: ObservableObject {
     @Published var height: CGFloat = 0
@@ -1170,10 +1183,11 @@ struct BleSheet: View {
                             .background(Color.white)
                     }
                 }
-                // 与 Android BleDialog:245 一致：列表高 = 屏高 *（横屏 0.42 / 竖屏 0.36）
-                .frame(height: listHeight)
+                // 列表撑满剩余空间：整个弹窗固定成账单的总高，和账单窗口一样大
+                .frame(maxHeight: .infinity)
             }
             .padding(.horizontal, 16).padding(.top, 14).padding(.bottom, 12)
+            .frame(height: qxBillDialogHeight())
         }
         .onAppear { model.lock.refreshBatteries(); model.lock.startScan() }
         .task {
@@ -1184,17 +1198,6 @@ struct BleSheet: View {
             }
         }
         .onDisappear { model.lock.stopScan() }
-    }
-
-    /// 列表高 = 账单列表高 + 40：账单窗口在列表下面还有一个「刷新账单」按钮（42+10）
-    /// 和更大的上下内边距，蓝牙面板没有这些部件。把差额补进列表，两个弹窗整体高度一致
-    /// （需求是与账单窗口一样大，而不是只有列表一样高）。
-    private var listHeight: CGFloat {
-        let screen = UIScreen.main.bounds
-        let base = screen.width > screen.height
-            ? screen.height * 0.42
-            : min(360, max(150, screen.height - 190))
-        return base + 40
     }
 
     /// 与 Android BleDialog:311 一致：权限未授予时提示关闭并重开面板
@@ -1359,12 +1362,6 @@ struct QrGlyph: View {
 struct BikeListSheet: View {
     @EnvironmentObject private var model: AppModel
     @Environment(\.dismiss) private var dismiss
-    /// 可用高度自己算：AndroidDialog 注入的 @Environment(\.qxDialogMaxHeight)
-    /// 只对它内联的 content 生效，本弹窗是在别处挂上去的，读到的永远是 0。
-    @StateObject private var keyboard = QXKeyboardObserver()
-    private var dialogMaxHeight: CGFloat {
-        max(240, QXScreenInsets.windowHeight - QXScreenInsets.top - keyboard.height)
-    }
     @State private var query = ""
     @State private var locating = false
     @State private var showQR = false
@@ -1420,10 +1417,13 @@ struct BikeListSheet: View {
                                 .frame(maxWidth: .infinity, maxHeight: .infinity).background(Color.white)
                         }
                     }
-                    .frame(height: listHeight)
+                    // 列表撑满剩余空间：整个弹窗固定成账单的总高，三个窗口一样大。
+                    // 之前各自套一个固定列表高，标题/输入行/历史行的差额没算进去，窗口矮一截。
+                    .frame(maxHeight: .infinity)
                     .padding(.top, 10)
                 }
                 .padding(.horizontal, 16).padding(.top, 14).padding(.bottom, 12)
+                .frame(height: qxBillDialogHeight())
             }
             // 用覆盖层而不是嵌套 fullScreenCover：嵌套 cover 在列表页里会被吞掉，
             // 表现就是点二维码按钮没有任何反应。
@@ -1432,16 +1432,6 @@ struct BikeListSheet: View {
             }
         }
         .task { model.resetRangeRequests() }
-    }
-
-    /// 与 Android BillsDialog:79 一致：min(360, max(150, 屏高-190))。
-    /// 附近车辆 / 蓝牙 / 账单三个列表类弹窗统一用同一个列表高，窗口大小才一致。
-    private var listHeight: CGFloat {
-        let screen = UIScreen.main.bounds
-        if screen.width > screen.height {
-            return max(80, (dialogMaxHeight > 0 ? dialogMaxHeight : screen.height) - 210)
-        }
-        return min(360, max(150, screen.height - 190))
     }
 
     private var historyRow: some View {
@@ -1627,7 +1617,7 @@ struct BillsSheet: View {
                     }
                 }
                 // 与 Android BillsDialog:79 一致：min(360, max(150, 屏高-190))，横竖屏同一套算法
-                .frame(height: min(360, max(150, UIScreen.main.bounds.height - 190)))
+                .frame(height: qxBillListHeight())
                 .padding(.top, 10)
                 Button { Task { await model.loadBills(showBusy: false, pageSize: 50, force: true, manual: true) } } label: {
                     Text(model.billsRefreshing ? "刷新中…" : "刷新账单")
