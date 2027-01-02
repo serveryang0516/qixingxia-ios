@@ -181,6 +181,9 @@ final class AppModel: ObservableObject {
     private var bleBatteryTries: [String: Int] = [:]
     private var bleBatteryRetryAt: [String: Date] = [:]
     private var lastRideSnapshot = ""
+    /// 与 Android cachedFeeJson 一致：还车 command 回包里带 marketDescModel 时留作费用快照，
+    /// 结算时 rideState 与 endPage 都拿不到金额就用它兜底。
+    private var cachedFeeJson = ""
     /// 已记录过「订单状态不带开始时间」的订单号，避免每 15 秒刷一条日志
     private var noStartLoggedOrder = ""
     private var selectionGuardUntil = Date.distantPast
@@ -2366,6 +2369,11 @@ final class AppModel: ObservableObject {
                 }
             }
         }
+        // 与 Android MainActivity:6933-6938 一致：command 回包里带 marketDescModel 时留作费用快照
+        if frameSource.contains("marketDescModel") {
+            cachedFeeJson = frameSource
+            log("订单 \(order.isEmpty ? "未取到" : "已确认")，已记录费用快照")
+        }
         if !commandAccepted, accepted {
             let prepared = await sendPreparedLockFrames(bike: bike, bleBike: bleBike, order: order,
                                                         lat: lat, lng: lng,
@@ -2812,6 +2820,13 @@ final class AppModel: ObservableObject {
         var sourceRaw = raw
         var bill = MeituanApi.parseSettlement(raw, orderId: orderId, bikeNo: bikeNo,
                                               startMs: startMs, endMs: endMs)
+        // 与 Android showFee 一致：rideState 里没有结算字段时，先用还车 command 的费用快照兜底
+        if bill == nil, !cachedFeeJson.isEmpty, cachedFeeJson != raw {
+            sourceRaw = cachedFeeJson
+            bill = MeituanApi.parseSettlement(cachedFeeJson, orderId: orderId, bikeNo: bikeNo,
+                                              startMs: startMs, endMs: endMs)
+            if bill != nil { cachedFeeJson = "" }
+        }
         if bill == nil {
             let endRaw = await api.endPage(token: token, orderId: orderId, bike: bikeNo,
                                            bikeSession: bikeSession, uuid: uuid)
