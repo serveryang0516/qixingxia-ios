@@ -70,8 +70,12 @@ final class BikeRenderLayer: UIView {
     /// 与地图同步大小，并保证整层比地图大一圈（给拖动留余量）
     func layout(in mapView: MAMapView) {
         self.mapView = mapView
-        let bounds = mapView.bounds
-        guard bounds.width > 8, bounds.height > 8 else { return }
+        var bounds = mapView.bounds
+        // 首帧地图还没完成布局时 bounds 是 0，直接用会让整层变成 0×0、一辆车都画不出来
+        // （日志里就是「车辆层 0x0，图标 0 个」）。这里先用屏幕尺寸兜底，真实尺寸到了再重排。
+        if bounds.width < 8 || bounds.height < 8 {
+            bounds = CGRect(origin: .zero, size: UIScreen.main.bounds.size)
+        }
         let mx = bounds.width * 0.28
         let my = bounds.height * 0.28
         let target = CGRect(x: bounds.midX - bounds.width / 2 - mx,

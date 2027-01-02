@@ -872,10 +872,10 @@ final class AppModel: ObservableObject {
         let metersPerPixel = 156543.03392 * cosLat / pow(2, mapZoom)
         let span = max(width, height) * metersPerPixel
         // 两段式采样：先用 16×16 的粗网格，一两秒内把整屏铺上一层车（滑动后马上能看到），
-        // 再按 120 米点距补细网格。接口每个点只回包附近十几辆，密集区只能靠加密捞全，
-        // 但一轮细网格要十几秒，不能让它挡住第一次上屏。
+        // 再按 150 米点距补细网格。点数不能一味加密：一轮请求太多会被服务端限流，
+        // 实测 1744 个点只回包 1152 条、去重后 113 辆，绝大多数请求是被拒的。
         // 下限 16：放大后视野变小、点数不能跟着缩到 10 以内，否则点距还是原来那么稀。
-        let maxN = min(40, max(16, Int(ceil(span / 120)) + 1))
+        let maxN = min(28, max(14, Int(ceil(span / 150)) + 1))
         let coarse = await samplePass(count: min(16, maxN), point: point,
                                       width: width, height: height,
                                       metersPerPixel: metersPerPixel, cosLat: cosLat,
@@ -886,7 +886,8 @@ final class AppModel: ObservableObject {
                                         width: width, height: height,
                                         metersPerPixel: metersPerPixel, cosLat: cosLat,
                                         loginGeneration: loginGeneration)
-            result = (coarse.points + fine.points, coarse.raw + fine.raw)
+            result = (coarse.points + fine.points, coarse.raw + fine.raw,
+                      coarse.failed + fine.failed)
         }
         // 带上耗时和请求数：用户反馈「挪一下要等很久」时，可直接从日志判断
         // 时间花在网络上还是排在队列里，不必再猜。
@@ -894,7 +895,7 @@ final class AppModel: ObservableObject {
         // 「回包条数」与「累计」分开打：前者是服务端到底给了多少，
         // 后者是去重后留下多少，能直接看出是接口给得少还是网格太稀重复太多。
         log("采样完成：显示 \(bikes.count) 辆，累计 \(bikeInventory.count) 辆，"
-            + "回包 \(result.raw) 条 / \(result.points) 个点，耗时 \(cost) 秒")
+            + "回包 \(result.raw) 条 / \(result.points) 个点（失败 \(result.failed) 个），耗时 \(cost) 秒")
         lock.refreshBatteries()
     }
 
@@ -910,7 +911,7 @@ final class AppModel: ObservableObject {
     /// 返回（点数, 回包条数），供外层日志统计。
     private func samplePass(count: Int, point: GeoPoint, width: Double, height: Double,
                             metersPerPixel: Double, cosLat: Double,
-                            loginGeneration: Int) async -> (points: Int, raw: Int) {
+                            loginGeneration: Int) async -> (points: Int, raw: Int, failed: Int) {
         let half = count / 2
         let lo = -half, hi = count - 1 - half
         let denominator = Double(max(1, count - 1))
@@ -927,12 +928,13 @@ final class AppModel: ObservableObject {
         // 只请求还没采过的点：拖动后新增的往往只有边缘一条，几十个请求就能补上，
         // 而不是每次都把整屏 1600 个点重打一遍。
         points = points.filter { !sampledKeys.contains(Self.gridKey($0)) }
-        guard !points.isEmpty else { return (0, 0) }
+        guard !points.isEmpty else { return (0, 0, 0) }
         for p in points { sampledKeys.insert(Self.gridKey(p)) }
 
         let api = self.api
-        // 48 路并发滑动窗口（HttpTransport 8 个 session × 6 条连接）
-        let maxConcurrent = 48
+        // 28 路并发滑动窗口（HttpTransport 8 个 session × 4 条连接）：
+        // 并发打到 48 时整批请求大面积失败，回包几乎为空。
+        let maxConcurrent = 28
         var values = [String](repeating: "", count: points.count)
         var nextIndex = 0
         await withTaskGroup(of: (Int, String).self) { group in
@@ -964,8 +966,10 @@ final class AppModel: ObservableObject {
         let responses = values
         guard loginGeneration == meituanLoginGeneration else {
             log("登录状态已变化，丢弃旧地图采样结果")
-            return (points.count, 0)
+            return (points.count, 0, points.count)
         }
+        // 失败请求数：回包太少时要能一眼看出是「服务端没车」还是「请求被拒」。
+        let failed = responses.reduce(0) { $0 + ($1.contains("\"bike\"") ? 0 : 1) }
         // 采不到车时打印一次状态分布：区分网络错误、WAF 限流（403/429）还是服务端确实返回空。
         if !responses.contains(where: { $0.contains("\"bike\"") }) {
             var counts: [String: Int] = [:]
@@ -1022,7 +1026,7 @@ final class AppModel: ObservableObject {
             Task.detached(priority: .utility) { store.putMany(pairs) }
         }
         setMapState("地图：显示 \(bikes.count) / 累计 \(bikeInventory.count) 辆")
-        return (points.count, parsed.reduce(0) { $0 + $1.1.count })
+        return (points.count, parsed.reduce(0) { $0 + $1.1.count }, failed)
     }
 
     @discardableResult
