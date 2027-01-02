@@ -2615,9 +2615,16 @@ final class AppModel: ObservableObject {
             log("支付页已取到")
         }
         let encoded = orderId.addingPercentEncoding(withAllowedCharacters: .urlQueryAllowed) ?? ""
-        let route = encoded.isEmpty ? "imeituan://www.meituan.com/bike/order_page"
-            : "imeituan://www.meituan.com/bike/order_page?orderId=\(encoded)"
-        if let url = URL(string: route) { candidates.append(url) }
+        // 与 Android Bills.openPay 一致：订单页路由优先带订单号，失败再退普通入口，
+        // 再退 tab 路由，最后退美团首页。
+        for base in ["imeituan://www.meituan.com/bike/order_page",
+                     "imeituan://www.meituan.com/bike/tab"] {
+            if !encoded.isEmpty, let url = URL(string: "\(base)?orderId=\(encoded)") {
+                candidates.append(url)
+            }
+            if let url = URL(string: base) { candidates.append(url) }
+        }
+        if let url = URL(string: "imeituan://www.meituan.com/") { candidates.append(url) }
         openPaymentCandidates(candidates, index: 0)
     }
 
