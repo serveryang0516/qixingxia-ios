@@ -892,6 +892,8 @@ struct MainView: View {
             if model.ridingSeconds > 0 { return String(format: "预估 %.1f 元", model.estimatedFee) }
             return "已开锁 \(displayedBikeNo)"
         }
+        // 与 Android tvSubtitle 一致：还车结算后先显示「骑行结束」，8 秒后切「还车完成」
+        if !model.settlementSubtitle.isEmpty { return model.settlementSubtitle }
         // 终态优先沿用 AppModel 状态文案，状态被后续刷新覆盖时才回落到结算标记
         let state = model.statusText
         if state.contains("还车成功") || state.contains("还车完成") { return "还车完成" }

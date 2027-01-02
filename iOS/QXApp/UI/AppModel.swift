@@ -2556,11 +2556,13 @@ final class AppModel: ObservableObject {
         let token = expectedToken ?? meituanToken
         let startMs = (rideStartedAt?.timeIntervalSince1970 ?? 0) * 1000
         let endMs = Date().timeIntervalSince1970 * 1000
+        var sourceRaw = raw
         var bill = MeituanApi.parseSettlement(raw, orderId: orderId, bikeNo: bikeNo,
                                               startMs: startMs, endMs: endMs)
         if bill == nil {
             let endRaw = await api.endPage(token: token, orderId: orderId, bike: bikeNo,
                                            bikeSession: bikeSession, uuid: uuid)
+            sourceRaw = endRaw
             bill = MeituanApi.parseSettlement(endRaw, orderId: orderId, bikeNo: bikeNo,
                                               startMs: startMs, endMs: endMs)
         }
@@ -2573,8 +2575,20 @@ final class AppModel: ObservableObject {
             bill.payUrl = bills.first(where: { $0.orderId == orderId })?.payUrl ?? ""
         }
         lastSettlement = bill
-        // 与 Android 结算页一致：结算完成后副标题显示「骑行结束」
+        // 与 Android showFee 一致：结算原文与金额核算写日志，便于和美团侧对账
+        log("结算原文: " + String((sourceRaw ?? "").prefix(1200)))
+        log("结算核算: 应付 \(String(format: "%.2f", bill.fee))"
+            + " 实付 \(String(format: "%.2f", bill.actualPay))"
+            + " 待付 \(String(format: "%.2f", bill.due))"
+            + (bill.payUrl.isEmpty ? "" : " 支付页已取到"))
+        // 与 Android stopRideTimer 一致：结算完成副标题先显示「骑行结束」，
+        // 8 秒后切「还车完成」（整行在无订单/无欠费时本就隐藏）。
         settlementSubtitle = "骑行结束"
+        Task { [weak self] in
+            try? await Task.sleep(nanoseconds: 8_000_000_000)
+            guard let self, !self.hasActiveOrder else { return }
+            self.settlementSubtitle = "还车完成"
+        }
         upsertBill(bill)
         log("已记录服务端结算：\(bill.orderId)" + (bill.paid ? "（已付清）" : "（待支付）"))
     }
