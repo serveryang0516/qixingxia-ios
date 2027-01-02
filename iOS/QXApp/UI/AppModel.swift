@@ -102,7 +102,15 @@ final class AppModel: ObservableObject {
             Settings.set("ble_upload_on", bleUploadEnabled)
             // 与 Android SettingsDialog 一致：切换后立即提示，开启时补传当天数据
             statusText = bleUploadEnabled ? "已开启自动上传" : "已关闭自动上传"
-            if bleUploadEnabled { Task { await self.uploadBleSeen(manual: false) } }
+            // 与 Android setBleUploadEnabled 一致：开关本身也写运行日志
+            log(bleUploadEnabled ? "蓝牙数据自动上传已开启" : "蓝牙数据自动上传已关闭")
+            if bleUploadEnabled {
+                Task { await self.uploadBleSeen(manual: false) }
+                scheduleBleMidnightUpload()
+            } else {
+                bleMidnightTimer?.invalidate()
+                bleMidnightTimer = nil
+            }
         }
     }
 
@@ -126,6 +134,8 @@ final class AppModel: ObservableObject {
     private var billsContentVersion = 0
     private var rideStateSyncing = false
     private var bleUploadRunning = false
+    /// 与 Android bleMidnightUpload 一致：运行期间每天 00:00:05 上传一次本机扫描记录
+    private var bleMidnightTimer: Timer?
     private var bleDetailRunning = false
     private var fenceRefreshing = false
     private var meituanLoginGeneration = 0
@@ -370,6 +380,7 @@ final class AppModel: ObservableObject {
             // 与 Android verifyStoredToken 一致：登录态确认后把节流清零，立刻拉一次账单
             await loadBills(showBusy: false, force: true)
             await uploadBleSeen(manual: false)
+            scheduleBleMidnightUpload()
         }
     }
 
@@ -387,6 +398,7 @@ final class AppModel: ObservableObject {
             await refreshNearby(force: false)
             await loadBills(showBusy: false)
             await uploadBleSeen(manual: false)
+            scheduleBleMidnightUpload()
         }
     }
 
@@ -2744,6 +2756,7 @@ final class AppModel: ObservableObject {
             return
         }
         statusText = "正在从云端更新蓝牙车辆数据…"
+        log("开始从云端更新蓝牙车辆数据")
         if !account.hasValidSession {
             let result = await account.validate()
             guard result.ok else {
@@ -2770,6 +2783,27 @@ final class AppModel: ObservableObject {
             let added = bleMap.mergeCloud(lines)
             statusText = lines.isEmpty ? "云端暂无蓝牙车辆数据" : "云端共 \(lines.count) 条，本次新增 \(added) 条"
             log("蓝牙车辆数据更新完成：云端 \(lines.count) 条，新增 \(added) 条")
+        }
+    }
+
+    /// 与 Android scheduleBleMidnightUpload 一致：每天 00:00:05 上传一次；
+    /// App 不在运行时由「当天是否已上传」的日期判断在下次回前台补传。
+    private func scheduleBleMidnightUpload() {
+        bleMidnightTimer?.invalidate()
+        bleMidnightTimer = nil
+        guard bleUploadEnabled, account.hasLocalAccount else { return }
+        let calendar = Calendar.current
+        var next = calendar.date(bySettingHour: 0, minute: 0, second: 5, of: Date()) ?? Date()
+        if next <= Date() {
+            next = calendar.date(byAdding: .day, value: 1, to: next) ?? Date()
+        }
+        bleMidnightTimer = Timer.scheduledTimer(withTimeInterval: max(1, next.timeIntervalSinceNow),
+                                                repeats: false) { [weak self] _ in
+            Task { @MainActor in
+                guard let self else { return }
+                await self.uploadBleSeen(manual: false)
+                self.scheduleBleMidnightUpload()
+            }
         }
     }
 
