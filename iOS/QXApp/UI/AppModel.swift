@@ -2871,12 +2871,14 @@ final class AppModel: ObservableObject {
         let endMs = Date().timeIntervalSince1970 * 1000
         var sourceRaw = raw
         var bill = MeituanApi.parseSettlement(raw, orderId: orderId, bikeNo: bikeNo,
-                                              startMs: startMs, endMs: endMs)
+                                              startMs: startMs, endMs: endMs,
+                                              external: !localReturn)
         // 与 Android showFee 一致：rideState 里没有结算字段时，先用还车 command 的费用快照兜底
         if bill == nil, !cachedFeeJson.isEmpty, cachedFeeJson != raw {
             sourceRaw = cachedFeeJson
             bill = MeituanApi.parseSettlement(cachedFeeJson, orderId: orderId, bikeNo: bikeNo,
-                                              startMs: startMs, endMs: endMs)
+                                              startMs: startMs, endMs: endMs,
+                                              external: !localReturn)
             if bill != nil { cachedFeeJson = "" }
         }
         if bill == nil {
@@ -2884,7 +2886,8 @@ final class AppModel: ObservableObject {
                                            bikeSession: bikeSession, uuid: uuid)
             sourceRaw = endRaw
             bill = MeituanApi.parseSettlement(endRaw, orderId: orderId, bikeNo: bikeNo,
-                                              startMs: startMs, endMs: endMs)
+                                              startMs: startMs, endMs: endMs,
+                                              external: !localReturn)
         }
         guard var bill else {
             // 与 Android showFee 一致：本地还车没拿到账单时副标题显示本地估算金额，

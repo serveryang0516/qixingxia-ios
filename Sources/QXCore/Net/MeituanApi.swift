@@ -1278,8 +1278,11 @@ public final class MeituanApi {
     }
 
     /// 从还车、endPage 或 riding/status 响应中生成真实结算账单；缺应付字段时不编造账单。
+    /// `external` 为 true 时按 Android fetchExternalBill 的记账口径（实付 = realPay + 抵扣），
+    /// false 时按 Android showFee 的口径。
     public static func parseSettlement(_ raw: String?, orderId: String, bikeNo: String,
-                                       startMs: Double, endMs: Double) -> Bill? {
+                                       startMs: Double, endMs: Double,
+                                       external: Bool = false) -> Bill? {
         guard let raw, hasSuccessfulTransportStatus(raw) else { return nil }
         let code = responseCode(raw)
         guard code.isEmpty || code == "0" || code == "102200" else { return nil }
@@ -1291,9 +1294,16 @@ public final class MeituanApi {
             "actualPay", "realPay", "paidAmount", "payAmount"
         ])) ?? 0
         let discount = settlementDiscount(root)
-        // 与 MainActivity.showFee 一致：有骑行卡/券抵扣时，actualPay 是折后金额，
-        // 不能再按「应付 - 实付 - 优惠」重复扣除。
-        let due = max(0, discount > 0 ? should - discount : should - actual)
+        let due: Double
+        if external {
+            // 与 MainActivity.fetchExternalBill:4860 一致：实付 = realPay + 抵扣，
+            // 待付 = 应付 - 实付 = 应付 - realPay - 抵扣。
+            due = max(0, should - actual - discount)
+        } else {
+            // 与 MainActivity.showFee:5069 一致：有骑行卡/券抵扣时，actualPay 是折后金额，
+            // 只按「应付 - 优惠」计算。
+            due = max(0, discount > 0 ? should - discount : should - actual)
+        }
 
         var bill = Bill()
         let responseOrderId = textValue(firstJSONValue(root, keys: ["orderId", "orderid"]))
