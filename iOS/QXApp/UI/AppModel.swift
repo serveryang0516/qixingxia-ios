@@ -899,6 +899,14 @@ final class AppModel: ObservableObject {
         lock.refreshBatteries()
     }
 
+    /// 判断一次回包是不是正常的业务响应：
+    /// 空串、ERR、以及不含任何业务 JSON 的（被 WAF/限流挡掉）都算失败，需要补采；
+    /// 正常返回但车辆列表为空的（那片确实没车）不算失败，不重复请求。
+    private static func looksLikeBikeResponse(_ raw: String) -> Bool {
+        if raw.isEmpty || raw.hasPrefix("ERR") { return false }
+        return raw.contains("distId") || raw.contains("bikeList") || raw.contains("\"code\"")
+    }
+
     /// 采样点去重用的 key：经纬度按约 60 米取整再哈希，同一格只请求一次。
     private static func gridKey(_ point: GeoPoint) -> Int {
         let perDegree = 111_320.0
@@ -935,32 +943,43 @@ final class AppModel: ObservableObject {
         // 48 路并发滑动窗口（HttpTransport 8 个 session × 6 条连接）
         let maxConcurrent = 48
         var values = [String](repeating: "", count: points.count)
-        var nextIndex = 0
-        await withTaskGroup(of: (Int, String).self) { group in
-            for _ in 0..<min(maxConcurrent, points.count) {
-                let index = nextIndex
-                nextIndex += 1
-                let sample = points[index]
-                group.addTask {
-                    let raw = await api.nearbyBikesRaw(token: "",
-                                                       lat: String(format: "%.6f", sample.lat),
-                                                       lng: String(format: "%.6f", sample.lng))
-                    return (index, raw)
+        // 3 轮补采：服务端对同一批并发请求会间歇性返回空/错误（同一区域连续两轮
+        // 会出现 1159 条和 3684 条两种回包），失败的点隔 300 毫秒再补一次就能捡回来。
+        // 只补「响应不像正常业务回包」的点，确实没车的点不会重复请求。
+        var pending = Array(points.indices)
+        for attempt in 0..<3 {
+            guard !pending.isEmpty else { break }
+            if attempt > 0 { try? await Task.sleep(nanoseconds: 300_000_000) }
+            let queue = pending
+            await withTaskGroup(of: (Int, String).self) { group in
+                var cursor = 0
+                for _ in 0..<min(maxConcurrent, queue.count) {
+                    let index = queue[cursor]
+                    cursor += 1
+                    let sample = points[index]
+                    group.addTask {
+                        let raw = await api.nearbyBikesRaw(token: "",
+                                                           lat: String(format: "%.6f", sample.lat),
+                                                           lng: String(format: "%.6f", sample.lng))
+                        return (index, raw)
+                    }
+                }
+                var added = cursor
+                for await (index, raw) in group {
+                    values[index] = raw
+                    guard added < queue.count else { continue }
+                    let next = queue[added]
+                    added += 1
+                    let sample = points[next]
+                    group.addTask {
+                        let raw = await api.nearbyBikesRaw(token: "",
+                                                           lat: String(format: "%.6f", sample.lat),
+                                                           lng: String(format: "%.6f", sample.lng))
+                        return (next, raw)
+                    }
                 }
             }
-            for await (index, raw) in group {
-                values[index] = raw
-                guard nextIndex < points.count else { continue }
-                let next = nextIndex
-                nextIndex += 1
-                let sample = points[next]
-                group.addTask {
-                    let raw = await api.nearbyBikesRaw(token: "",
-                                                       lat: String(format: "%.6f", sample.lat),
-                                                       lng: String(format: "%.6f", sample.lng))
-                    return (next, raw)
-                }
-            }
+            pending = pending.filter { !Self.looksLikeBikeResponse(values[$0]) }
         }
         let responses = values
         guard loginGeneration == meituanLoginGeneration else {
@@ -968,7 +987,10 @@ final class AppModel: ObservableObject {
             return (points.count, 0, points.count)
         }
         // 失败请求数：回包太少时要能一眼看出是「服务端没车」还是「请求被拒」。
-        let failed = responses.reduce(0) { $0 + ($1.contains("\"bike\"") ? 0 : 1) }
+        let failed = responses.reduce(0) { $0 + (Self.looksLikeBikeResponse($1) ? 0 : 1) }
+        if failed > 0, let sample = responses.first(where: { !Self.looksLikeBikeResponse($0) }) {
+            log("请求失败 \(failed)/\(points.count) 个，样本：\(sample.prefix(80))")
+        }
         // 采不到车时打印一次状态分布：区分网络错误、WAF 限流（403/429）还是服务端确实返回空。
         if !responses.contains(where: { $0.contains("\"bike\"") }) {
             var counts: [String: Int] = [:]
