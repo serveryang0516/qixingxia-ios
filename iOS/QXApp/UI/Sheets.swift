@@ -281,9 +281,10 @@ struct AccountLoginSheet: View {
                             .frame(maxWidth: .infinity).padding(.top, 8)
                     }
                 }
-                // 与 Android AuthActivity 脚注一致（11 号 `#979AA3`、上距 18）
+                // 与 Android AuthActivity:125-133 脚注一致（11 号 `#979AA3`、行距 3、上距 18）
                 Text("注册成功后不会自动登录，请等待管理员开通。断网、账号到期或停用时无法使用。")
                     .font(.system(size: 11)).foregroundColor(Color(red: 0x97 / 255, green: 0x9A / 255, blue: 0xA3 / 255))
+                    .lineSpacing(3)
                     .multilineTextAlignment(.center).frame(maxWidth: .infinity).padding(.top, 18)
                 }
                 .padding(.horizontal, 22).padding(.top, 20).padding(.bottom, 16)
