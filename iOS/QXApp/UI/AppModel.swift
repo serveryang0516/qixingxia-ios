@@ -877,7 +877,11 @@ final class AppModel: ObservableObject {
                 fresh.append(contentsOf: MeituanApi.parseFences(response))
             }
         }
-        guard !fresh.isEmpty else { return false }
+        guard !fresh.isEmpty else {
+            // 与 Android loadFences 一致：解析为空时保留现有围栏
+            log("围栏解析为空，保留现有 \(fences.count) 个")
+            return false
+        }
         guard token == meituanToken, loginGeneration == meituanLoginGeneration else { return false }
         fences = GeoGeometry.mergeFences(old: fences, fresh: fresh, center: queryPoint)
         saveFenceCache()
