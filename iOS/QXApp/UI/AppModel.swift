@@ -1232,8 +1232,12 @@ final class AppModel: ObservableObject {
             if mac.count < 17 {
                 // 与 Android 一致：有帧但没有车锁 MAC，只走远程
                 bleTip("未下发车锁蓝牙地址，走远程开锁")
+            } else if !lock.bluetoothReady {
+                // 与 Android MainActivity:6105-6106 一致：有帧、有 MAC 但蓝牙没开
+                bleTip("蓝牙未开启，直接远程开锁")
             } else {
                 // 与 Android 一致：蓝牙补发在独立线程执行，查询轮询立即开始，不等蓝牙
+                log("蓝牙已开启，正在主动尝试蓝牙开锁")
                 Task { await self.sendRideCommandFrame(btCommand, bikeNo: bikeNo, mac: mac, expectedToken: token) }
             }
         } else {
