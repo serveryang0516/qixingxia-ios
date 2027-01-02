@@ -217,15 +217,9 @@ final class AppModel: ObservableObject {
     private var rejectedProbeTokens = Set<String>()
     private var bikeInventory: [String: BikePin] = [:]
     private var lastGridCenter: GeoPoint?
-    /// 与 Android GridSampler 的固定 32 线程池等价：多轮采样共享 32 路并发，
-    /// 拖动地图时新一轮直接开始，不必等上一轮跑完。
-    private let sampleSlots = AsyncSlots(limit: 32)
-    /// 采样轮次号。新一轮开始就 +1，旧轮还没发出的点位据此作废，
-    /// 对应 Android fetchOne 入队后复查 paused 的语义。
-    private var sampleGeneration = 0
-    /// 节流窗口内又收到的新中心点：窗口结束时立刻补跑一轮，避免丢弃导致车辆停在旧位置。
+    private var gridSampling = false
+    /// 采样期间又收到的新中心点：本轮结束后立刻补跑，避免丢弃导致车辆停在旧位置。
     private var pendingNearbyPoint: GeoPoint?
-    private var pendingSampleTask: Task<Void, Never>?
     private var loggedFirstFix = false
     /// 靠近车辆只提醒一次，离开 150 米后复位（与 Android nearbyNotified 一致）
     private var nearbyNotified = false
@@ -509,10 +503,7 @@ final class AppModel: ObservableObject {
         rideSyncTask?.cancel(); rideSyncTask = nil
         accountRecheckTask?.cancel(); accountRecheckTask = nil
         mapMoveTask?.cancel(); mapMoveTask = nil
-        pendingSampleTask?.cancel(); pendingSampleTask = nil
         pendingNearbyPoint = nil
-        // 与 Android onPause 里 gridSampler.setPaused 一致：在途轮次的剩余点位直接作废
-        sampleGeneration &+= 1
         log("退到后台：已暂停订单轮询与地图采样")
     }
 
@@ -808,50 +799,38 @@ final class AppModel: ObservableObject {
         // 不限频就会一轮未完又来一轮，把网络和主线程都压死。
         // 与 Android GridSampler 的 THROTTLE_MS=700 保持一致。
         let minInterval: TimeInterval = 0.7
-        let elapsed = Date().timeIntervalSince(lastNearbyAt)
-        if elapsed < minInterval {
-            // 节流窗内的请求不能直接丢：拖动落点正好撞在窗里就再也没有新一轮了。
-            // 记下最新中心，等窗口结束立刻补跑。
+        if Date().timeIntervalSince(lastNearbyAt) < minInterval {
             pendingNearbyPoint = point
-            schedulePendingSample(after: minInterval - elapsed)
+            return
+        }
+        // 正在采样时只记住最新目标，本轮结束后立刻补跑，
+        // 直接丢弃会让拖动地图后的车辆长时间停在旧位置。
+        if gridSampling {
+            pendingNearbyPoint = point
             return
         }
         lastNearbyAt = Date()
-        // 与 Android 把点位直接丢进固定 32 线程池一致：新一轮立刻发请求，不等上一轮结束。
-        // 原来用 gridSampling 串行，拖一次地图要「等上一轮跑完 + 再跑一轮」，
-        // 表现就是拖动后长时间空白、车辆只补上一部分。
-        sampleGeneration &+= 1
-        let generation = sampleGeneration
-        pendingSampleTask?.cancel()
-        pendingSampleTask = nil
-        // 新一轮已经覆盖更新后的视野，之前攒下的旧中心点不再需要补跑
-        pendingNearbyPoint = nil
+        gridSampling = true
         // 关键：采样放进独立任务。地图防抖任务（mapMoveTask）一 cancel，
         // 正在等待的 URLSession 请求会全部变成 -999「已取消」，整轮采样报废。
         let worker = Task { @MainActor [weak self] in
             guard let self else { return }
-            await self.performNearbySample(at: point, generation: generation)
+            await self.performNearbySample(at: point)
+            self.gridSampling = false
+            if let next = self.pendingNearbyPoint {
+                self.pendingNearbyPoint = nil
+                await self.refreshNearby(force: true, at: next)
+            }
         }
         await worker.value
     }
 
-    /// 节流窗口内攒下的中心点：窗口结束时补跑一轮。
-    private func schedulePendingSample(after delay: TimeInterval) {
-        pendingSampleTask?.cancel()
-        pendingSampleTask = Task { @MainActor [weak self] in
-            try? await Task.sleep(nanoseconds: UInt64(max(0, delay) * 1_000_000_000))
-            guard !Task.isCancelled, let self, let next = self.pendingNearbyPoint else { return }
-            self.pendingNearbyPoint = nil
-            await self.refreshNearby(force: true, at: next)
-        }
-    }
-
-    /// 与 Android GridSampler:179 的 coordKey 一致：坐标按 6 位小数作去重键
+    /// 与 Android GridSampler 的 coordKey 一致：坐标按 1e-5 取整（约 1 米），同格只留第一台车
     private static func coordKey(_ lat: Double, _ lng: Double) -> String {
-        String(format: "%.6f,%.6f", lat, lng)
+        "\(Int((lat * 100_000).rounded()))_\(Int((lng * 100_000).rounded()))"
     }
 
-    private func performNearbySample(at point: GeoPoint, generation: Int) async {
+    private func performNearbySample(at point: GeoPoint) async {
         // Android fetchOne 入队后还会复查 paused，这里同样再判一次
         guard !busy else { return }
         let startedAt = Date()
@@ -893,42 +872,33 @@ final class AppModel: ObservableObject {
         }
 
         let api = self.api
-        let slots = sampleSlots
-        // 与 Android GridSampler 的 FETCH_MAX=32 一致：每轮 32 路并发滑动窗口，
-        // 多轮之间再共享同一个 32 路闸门（sampleSlots），总并发不会翻倍。
+        // 与 Android GridSampler 的 FETCH_MAX=32 一致：32 路并发滑动窗口。
         let maxConcurrent = 32
         var values = [String](repeating: "", count: points.count)
-        var submitted = 0
+        var nextIndex = 0
         await withTaskGroup(of: (Int, String).self) { group in
-            while submitted < min(maxConcurrent, points.count) {
-                let index = submitted
-                submitted += 1
+            for _ in 0..<min(maxConcurrent, points.count) {
+                let index = nextIndex
+                nextIndex += 1
                 let sample = points[index]
                 group.addTask {
-                    await slots.acquire()
                     let raw = await api.nearbyBikesRaw(token: "",
                                                        lat: String(format: "%.6f", sample.lat),
                                                        lng: String(format: "%.6f", sample.lng))
-                    await slots.release()
                     return (index, raw)
                 }
             }
-            for await (done, raw) in group {
-                values[done] = raw
-                // 新一轮已经开始（用户又拖了地图）：本轮还没发出的点位直接作废，
-                // 与 Android fetchOne 里的 paused 复查同一语义，把 32 路并发让给新视野。
-                guard generation == sampleGeneration else { continue }
-                guard submitted < points.count else { continue }
-                let index = submitted
-                submitted += 1
-                let sample = points[index]
+            for await (index, raw) in group {
+                values[index] = raw
+                guard nextIndex < points.count else { continue }
+                let next = nextIndex
+                nextIndex += 1
+                let sample = points[next]
                 group.addTask {
-                    await slots.acquire()
                     let raw = await api.nearbyBikesRaw(token: "",
                                                        lat: String(format: "%.6f", sample.lat),
                                                        lng: String(format: "%.6f", sample.lng))
-                    await slots.release()
-                    return (index, raw)
+                    return (next, raw)
                 }
             }
         }
@@ -937,12 +907,9 @@ final class AppModel: ObservableObject {
             log("登录状态已变化，丢弃旧地图采样结果")
             return
         }
-        // 本轮是否已被新一轮取代：被取代时只合并数据，不再刷状态行和日志，
-        // 免得同一时刻两条日志互相覆盖。
-        let superseded = generation != sampleGeneration
         // 采不到车时打印一次状态分布：区分网络错误、WAF 限流（403/429）还是服务端确实返回空，
         // 否则界面只会显示「0 辆」，无法判断问题在哪一层。
-        if !superseded, !responses.contains(where: { $0.contains("\"bike\"") }) {
+        if !responses.contains(where: { $0.contains("\"bike\"") }) {
             var counts: [String: Int] = [:]
             for item in responses {
                 let status = item.split(separator: " ", maxSplits: 1).first.map(String.init) ?? "空"
@@ -966,7 +933,7 @@ final class AppModel: ObservableObject {
                 guard !pin.distId.isEmpty else { continue }
                 // 与 Android GridSampler.fetchOne 一致：distId 已存在就直接覆盖并登记坐标；
                 // 新 distId 若坐标已出现过则跳过，避免同一位置重复上屏。
-                // 与 Android GridSampler:179 的 coordKey 一致：坐标键用 "%.6f,%.6f"
+                // 与 Android GridSampler.coordKey 一致：坐标按 1e-5 取整，同格只留第一台车
                 let coordinateKey = Self.coordKey(pin.lat, pin.lng)
                 if let old = bikeInventory[pin.distId] {
                     var updated = pin
@@ -982,23 +949,18 @@ final class AppModel: ObservableObject {
                 newPins.append(pin)
             }
         }
-        // 与 Android GridSampler.flush 一致：先把距离算好存起来，比较器只读这个数。
-        // 原来比较器里每比一次都重新算一遍球面距离（3000 辆要算十几万次三角函数），
-        // 这一整段又跑在主线程上，采样一上屏就是明显的卡顿。
-        var keyed = bikeInventory.values.map {
-            (distance: GeoGeometry.distanceMeters(point, GeoPoint(lat: $0.lat, lng: $0.lng)), bike: $0)
+        func byDistance(_ bike: BikePin) -> Double {
+            GeoGeometry.distanceMeters(point, GeoPoint(lat: bike.lat, lng: bike.lng))
         }
-        keyed.sort { $0.distance < $1.distance }
         // 与 Android GridSampler.flush 一致：累积全集超过 3000 时按距离裁剪到 2000。
         if bikeInventory.count > 3000 {
-            let keep = keyed.prefix(2000)
-            bikeInventory = Dictionary(uniqueKeysWithValues: keep.map { ($0.bike.distId, $0.bike) })
+            let keep = bikeInventory.values.sorted { byDistance($0) < byDistance($1) }.prefix(2000)
+            bikeInventory = Dictionary(uniqueKeysWithValues: keep.map { ($0.distId, $0) })
             // Android 裁剪后会重建 coordSeen
-            coordSeen = Set(keep.map { Self.coordKey($0.bike.lat, $0.bike.lng) })
+            coordSeen = Set(keep.map { Self.coordKey($0.lat, $0.lng) })
         }
         // 地图最多显示最近 2000 辆。
-        let sorted = keyed.prefix(2000).map { $0.bike }
-
+        let sorted = bikeInventory.values.sorted { byDistance($0) < byDistance($1) }.prefix(2000).map { $0 }
         // 内容没变就不要重新赋值：@Published 每次写入都会让主界面整体重算，
         // 车辆多的时候（2000 辆）会让拖动明显发卡。
         if sorted != bikes { bikes = sorted }
@@ -1016,7 +978,7 @@ final class AppModel: ObservableObject {
         // 时间花在网络上还是排在队列里，不必再猜。
         let cost = String(format: "%.1f", Date().timeIntervalSince(startedAt))
         log("采样完成：显示 \(bikes.count) 辆，累计 \(bikeInventory.count) 辆，"
-            + "耗时 \(cost) 秒 / \(points.count) 个点" + (superseded ? "（已被新一轮取代）" : ""))
+            + "耗时 \(cost) 秒 / \(points.count) 个点")
         lock.refreshBatteries()
     }
 
@@ -3377,34 +3339,6 @@ final class AppModel: ObservableObject {
         Settings.set("tok", "")
         log("已退出登录，Token 已清除")
         setStatus("美团登录已清除", .normal)
-    }
-}
-
-/// 最小异步信号量（FIFO）。作用与 Android `Executors.newFixedThreadPool(32)` 一致：
-/// 多轮网格采样共享固定的 32 路并发，新一轮不用等上一轮跑完才能发请求。
-actor AsyncSlots {
-
-    private let limit: Int
-    private var busy = 0
-    private var waiters: [CheckedContinuation<Void, Never>] = []
-
-    init(limit: Int) { self.limit = limit }
-
-    func acquire() async {
-        if busy < limit {
-            busy += 1
-            return
-        }
-        await withCheckedContinuation { waiters.append($0) }
-    }
-
-    func release() {
-        // 有人排队就把名额直接转交，busy 保持不变，避免插队
-        if waiters.isEmpty {
-            busy = max(0, busy - 1)
-        } else {
-            waiters.removeFirst().resume()
-        }
     }
 }
 

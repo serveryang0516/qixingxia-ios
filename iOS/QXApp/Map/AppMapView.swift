@@ -206,8 +206,6 @@ struct AMapBikeMapView: UIViewRepresentable {
         private var labelIDs: Set<ObjectIdentifier> = []
         /// 每辆车当前图标外观的指纹，外观没变就不重设 image（上千辆车时是主要卡顿来源）
         private var bikeAppearance: [ObjectIdentifier: String] = [:]
-        /// 本轮是否是一批上屏（几十上百辆新车）：批量时不做淡入动画
-        private var bulkInsert = false
 
         static func appearanceKey(bike: BikePin, selected: Bool, flagged: Bool, count: Int) -> String {
             let suffix = bike.bikeNo.count >= 4 ? String(bike.bikeNo.suffix(4)) : ""
@@ -411,11 +409,6 @@ struct AMapBikeMapView: UIViewRepresentable {
                 }
             }
 
-            // 一批上屏几十上百辆新车时不做淡入：几百个 UIView 动画挤在同一帧里，
-            // 表现就是「车辆刚加载出来那一下地图卡住」。只有少量新车才逐个淡入。
-            let newMarkerCount = wanted.keys.reduce(0) { $0 + (bikeAnnotations[$1] == nil ? 1 : 0) }
-            bulkInsert = newMarkerCount > 60
-
             for (key, bike) in wanted {
                 let coordinate = CLLocationCoordinate2D(latitude: bike.lat, longitude: bike.lng)
                 let isCluster = max(1, bike.count) > 1
@@ -492,8 +485,6 @@ struct AMapBikeMapView: UIViewRepresentable {
                     mapView.addAnnotation(label)
                 }
             }
-
-            bulkInsert = false
 
             // 与 Android 相机变化后 900/1800/3000ms 的三次补判一致：车是采样回来才上屏的，
             // 手势结束时准星下面可能还没有图标，车辆数据到位后再判一次才是真正的「压到即选中」。
@@ -598,18 +589,11 @@ struct AMapBikeMapView: UIViewRepresentable {
                                    pad: CGFloat = 12) {
             guard mapView.bounds.width > 0, mapView.bounds.height > 0 else { return }
             let center = CGPoint(x: mapView.bounds.midX, y: mapView.bounds.midY)
-            // 上千辆车逐个坐标投影（convert）是主线程的大头，每轮采样上屏都要做一次。
-            // 先用可视范围做经纬度粗筛，屏幕外的车直接跳过，投影次数降到屏幕内的百来辆。
-            let bounds = Self.visibleBounds(mapView)
             var best: (key: String, pin: BikePin)?
             var bestDistance = CGFloat.greatestFiniteMagnitude
             for (key, annotation) in bikeAnnotations {
                 guard let model = bikeModels[ObjectIdentifier(annotation)], model.count <= 1 else { continue }
-                let coordinate = annotation.coordinate
-                guard coordinate.latitude >= bounds.minLat, coordinate.latitude <= bounds.maxLat,
-                      coordinate.longitude >= bounds.minLng, coordinate.longitude <= bounds.maxLng
-                else { continue }
-                let point = mapView.convert(coordinate, toPointTo: mapView)
+                let point = mapView.convert(annotation.coordinate, toPointTo: mapView)
                 let halfWidth: CGFloat = 16
                 let height: CGFloat = 43
                 if center.x < point.x - halfWidth - pad || center.x > point.x + halfWidth + pad { continue }
@@ -677,7 +661,7 @@ struct AMapBikeMapView: UIViewRepresentable {
                 view.isUserInteractionEnabled = false
                 // 高于所有车标（选中车圆标是 20），编码牌永远完整可见。
                 view.zIndex = 60
-                appear(view)
+                fadeIn(view)
             } else if let model = bikeModels[ObjectIdentifier(annotation)] {
                 let image = MapArt.bike(pin: model.pin, selected: model.selected,
                                         count: model.count, ble: model.ble)
@@ -688,19 +672,9 @@ struct AMapBikeMapView: UIViewRepresentable {
                 // 选中的车压在其它车上面，否则被周围的黄标盖住，看不出选中的是哪一辆。
                 // zIndex 只在 viewForAnnotation / didAddAnnotationViews 里设置有效。
                 view.zIndex = model.selected ? 20 : 0
-                appear(view)
-            }
-            return view
-        }
-
-        /// 新建 marker 的出场：一两个时淡入；整批上屏（几十上百辆）时直接显示，
-        /// 不然几百个 UIView 动画挤在同一帧里，加载完那一下会明显卡住。
-        private func appear(_ view: MAAnnotationView) {
-            if bulkInsert {
-                view.alpha = 1
-            } else {
                 fadeIn(view)
             }
+            return view
         }
 
         /// 车辆标识淡入：新建 marker 时 alpha 0 → 1，避免成片「刷」地一下出现。
@@ -799,23 +773,13 @@ struct AMapBikeMapView: UIViewRepresentable {
             let size = mapView.bounds.size
             // 布局完成前 bounds 为 0，上报 0 会让采样网格退化成 6×6 个点。
             guard size.width > 1, size.height > 1 else { return }
-            // 上报给采样器的 zoom 必须和 AppModel 的“像素”换算一致。
-            // 原来用 region.span.latitudeDelta 反推：高德的 region 是估值，和真实可视范围
-            // 有偏差，算出来的范围偏小时采样网格就只盖住屏幕一部分（拖动后只有半屏有车）。
-            // 这里直接用 SDK 的投影实测：把中心点和它北侧 0.01 度的点投到屏幕上量像素距离，
-            // 得到的就是屏幕真实比例，和 Android camera.zoom 同一口径。
-            let probe = CLLocationCoordinate2D(latitude: center.latitude + 0.01,
-                                               longitude: center.longitude)
-            let centerPoint = mapView.convert(
-                CLLocationCoordinate2D(latitude: center.latitude, longitude: center.longitude),
-                toPointTo: mapView)
-            let northPoint = mapView.convert(probe, toPointTo: mapView)
-            let pixelsPerProbe = abs(centerPoint.y - northPoint.y)
+            let span = mapView.region.span
+            // 上报给采样器的 zoom 必须和 AppModel 的“像素”换算一致：
+            // bounds 是 point，先除以屏幕 scale 得到每像素米数，否则采样网格会比屏幕大 3 倍。
             let scale = max(1.0, Double(UIScreen.main.scale))
+            let metersPerPixel = span.latitudeDelta * 111_320.0
+                / Double(max(1, size.height)) / scale
             let cosLat = max(0.01, cos(center.latitude * Double.pi / 180))
-            let metersPerPixel = pixelsPerProbe > 1
-                ? 0.01 * 111_320.0 / Double(pixelsPerProbe) / scale
-                : 156_543.03392 * cosLat / pow(2, 16)
             let zoom = metersPerPixel > 0
                 ? log2(156_543.03392 * cosLat / metersPerPixel)
                 : 16
@@ -972,18 +936,6 @@ struct AMapBikeMapView: UIViewRepresentable {
         func gestureRecognizer(_ gestureRecognizer: UIGestureRecognizer,
                                shouldRecognizeSimultaneouslyWith otherGestureRecognizer: UIGestureRecognizer) -> Bool {
             true
-        }
-
-        /// 地图当前可视范围的经纬度包围盒（外扩 10%）。只用于把屏幕外的车从准星判定里剔掉，
-        /// 精度要求不高，所以直接用 region 的估值，不额外投影。
-        private static func visibleBounds(_ mapView: MAMapView)
-            -> (minLat: Double, maxLat: Double, minLng: Double, maxLng: Double) {
-            let region = mapView.region
-            let halfLat = abs(region.span.latitudeDelta) * 0.55
-            let halfLng = abs(region.span.longitudeDelta) * 0.55
-            let lat = region.center.latitude
-            let lng = region.center.longitude
-            return (lat - halfLat, lat + halfLat, lng - halfLng, lng + halfLng)
         }
 
         /// 与 Android MapHelper.keyOf 一致：坐标按 5 位小数（约 1 米）取整做 Marker key。

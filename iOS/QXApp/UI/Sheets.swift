@@ -1181,11 +1181,15 @@ struct BleSheet: View {
         .onDisappear { model.lock.stopScan() }
     }
 
-    /// 与 Android BillsDialog:79 一致：min(360, max(150, 屏高-190))，与账单/车辆列表窗口同高
+    /// 列表高 = 账单列表高 + 40：账单窗口在列表下面还有一个「刷新账单」按钮（42+10）
+    /// 和更大的上下内边距，蓝牙面板没有这些部件。把差额补进列表，两个弹窗整体高度一致
+    /// （需求是与账单窗口一样大，而不是只有列表一样高）。
     private var listHeight: CGFloat {
         let screen = UIScreen.main.bounds
-        if screen.width > screen.height { return screen.height * 0.42 }
-        return min(360, max(150, screen.height - 190))
+        let base = screen.width > screen.height
+            ? screen.height * 0.42
+            : min(360, max(150, screen.height - 190))
+        return base + 40
     }
 
     /// 与 Android BleDialog:311 一致：权限未授予时提示关闭并重开面板
@@ -2182,13 +2186,14 @@ struct QrCodeSheet: View {
                     // 图片（680×770，含「美团 编号」）按内宽等比铺满。
                     // 这里直接算出宽高固定下来：用 maxHeight 的弹性 frame 时，
                     // 父级把可用高度整个提案下来，图片框会被拉成一大片空白。
+                    // 白底卡片跟着图片尺寸走（不铺满整行），预览被键盘压小时不会出现大片留白。
                     Image(uiImage: image).interpolation(.none).resizable()
                         .frame(width: previewSize.width, height: previewSize.height)
-                        .frame(maxWidth: .infinity)
-                        .padding(.top, 12)
                         // Android pbg.setStroke(dp(1), 0xFFEFF0F2)（比通用描边浅）
                         .background(Color.white, in: RoundedRectangle(cornerRadius: 14))
                         .overlay(RoundedRectangle(cornerRadius: 14).stroke(QXColor.line, lineWidth: 1))
+                        .frame(maxWidth: .infinity)
+                        .padding(.top, 12)
                 }
                 Text(tip)
                     .font(.system(size: 11)).foregroundColor(QXColor.sub).multilineTextAlignment(.center)
@@ -2245,18 +2250,35 @@ struct QrCodeSheet: View {
     }
 
     /// 二维码预览的固定尺寸：宽度取弹窗内宽，高度按 680:770 等比。
-    /// 只按屏幕算、不看键盘：键盘弹起时由外层 ScrollView 滚动，
-    /// 否则二维码会被压成一条，与安卓「窗口缩小 + 内容滚动」不一致。
+    /// 键盘弹起后可用高度只剩 300 多，按内宽铺满的话「提示 + 生成/保存按钮」会被挤到
+    /// 卡片之外（要滚动才点得到，看起来就是被键盘盖住）。所以这里按可用高度反推预览高度，
+    /// 保证输入框、二维码、提示、两个按钮全部落在键盘上方。
     private var previewSize: CGSize {
         let screen = UIScreen.main.bounds
         let landscape = screen.width > screen.height
         let dialogWidth = landscape ? min(screen.width * 0.72, 560) : screen.width * 0.88
         let inner = max(120, dialogWidth - 36)
+        // 宽度优先：与安卓一样按内宽等比铺满
         var height = inner * 770 / 680
-        if landscape, dialogMaxHeight > 0 {
-            height = min(height, max(120, dialogMaxHeight - 200))
+        if dialogMaxHeight > 0 {
+            height = min(height, max(120, dialogMaxHeight - fixedChrome))
         }
         return CGSize(width: height * 680 / 770, height: height)
+    }
+
+    /// 预览之外那些固定高度的部件：上下内边距、标题、输入框（含收起键盘）、
+    /// 预览上方间距、提示两行、按钮行。键盘弹起时用它算预览还能占多高。
+    private var fixedChrome: CGFloat {
+        var fixed: CGFloat = 32            // 卡片上下内边距
+        fixed += 30                        // 标题行
+        if !direct {
+            fixed += 60                    // 输入框 48 + 上方间距 12
+            if inputFocused { fixed += 21 } // 「收起键盘」
+        }
+        fixed += 12                        // 预览上方间距
+        fixed += 38                        // 提示两行 + 间距
+        fixed += 62                        // 按钮 48 + 上方间距 14
+        return fixed
     }
 
     private func generate() {
