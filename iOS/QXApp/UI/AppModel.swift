@@ -856,8 +856,10 @@ final class AppModel: ObservableObject {
         let cosLat = max(0.01, cos(point.lat * .pi / 180))
         let metersPerPixel = 156543.03392 * cosLat / pow(2, mapZoom)
         let span = max(width, height) * metersPerPixel
-        // 与 Android GridSampler 完全一致：GRID_STEP_M=90、GRID_N=18
-        let n = min(18, max(6, Int(ceil(span / 90)) + 1))
+        // 采样网格按 170 米铺满整个可视范围，最多 28×28 个点。
+        // 每个采样点接口只返回附近十几辆，点太稀就只能捞到其中一小部分，
+        // 屏幕里的车自然显示不全（旧口径 90 米 / 最多 18×18，实际点距 280 米）。
+        let n = min(28, max(8, Int(ceil(span / 170)) + 1))
         let half = n / 2
         let lo = -half, hi = n - 1 - half
         let denominator = Double(max(1, n - 1))
@@ -952,17 +954,10 @@ final class AppModel: ObservableObject {
         func byDistance(_ bike: BikePin) -> Double {
             GeoGeometry.distanceMeters(point, GeoPoint(lat: bike.lat, lng: bike.lng))
         }
-        // 与 Android GridSampler.flush 一致：累积全集超过 3000 时按距离裁剪到 2000。
-        if bikeInventory.count > 3000 {
-            let keep = bikeInventory.values.sorted { byDistance($0) < byDistance($1) }.prefix(2000)
-            bikeInventory = Dictionary(uniqueKeysWithValues: keep.map { ($0.distId, $0) })
-            // Android 裁剪后会重建 coordSeen
-            coordSeen = Set(keep.map { Self.coordKey($0.lat, $0.lng) })
-        }
-        // 地图最多显示最近 2000 辆。
-        let sorted = bikeInventory.values.sorted { byDistance($0) < byDistance($1) }.prefix(2000).map { $0 }
-        // 内容没变就不要重新赋值：@Published 每次写入都会让主界面整体重算，
-        // 车辆多的时候（2000 辆）会让拖动明显发卡。
+        // 不再按数量裁剪：屏幕里的车一辆都不能少，也不设上限。
+        // 上屏由 BikeRenderLayer 整层批量绘制，车辆数不再影响拖动帧率与内存。
+        let sorted = bikeInventory.values.sorted { byDistance($0) < byDistance($1) }
+        // 内容没变就不要重新赋值：@Published 每次写入都会让主界面整体重算
         if sorted != bikes { bikes = sorted }
         // 只把本轮新出现、且还没记录过的车辆写进蓝牙映射表。
         // 之前每轮都把 2000 辆全量写盘，采样一多就一直在后台 IO。

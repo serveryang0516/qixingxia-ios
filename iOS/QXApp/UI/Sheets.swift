@@ -131,6 +131,27 @@ enum QXScreenInsets {
     static var windowHeight: CGFloat { window?.bounds.height ?? 0 }
 }
 
+/// 弹窗真正可用的高度：屏高 - 顶部安全区 - 键盘高度。
+/// 注意不能用 AndroidDialog 注入的 qxDialogMaxHeight：`.environment()` 只对它自己的
+/// 内容子树生效，而各弹窗视图自身的 @Environment 是在被插入的位置求值的，读到的恒为 0，
+/// 所有「按可用高度封顶」的分支都会掉进兜底（键盘弹起时不缩、横屏时算错）。
+/// 弹窗需要可用高度时统一调这个函数，配合各自的 @StateObject QXKeyboardObserver。
+func qxDialogAvailableHeight(keyboard: CGFloat) -> CGFloat {
+    let screen = UIScreen.main.bounds
+    let screenHeight = screen.width > screen.height
+        ? min(screen.width, screen.height) : max(screen.width, screen.height)
+    return max(240, screenHeight - QXScreenInsets.top - keyboard)
+}
+
+/// 账单列表高：三个列表类弹窗统一以账单窗口为基准，
+/// 标高定死在这一个公式上，其它两个按「窗口总高相同」反推列表高。
+func qxBillsListHeight() -> CGFloat {
+    let screen = UIScreen.main.bounds
+    let screenHeight = screen.width > screen.height
+        ? min(screen.width, screen.height) : max(screen.width, screen.height)
+    return min(360, max(150, screenHeight - 190))
+}
+
 /// 键盘遮挡高度：把通知里的键盘 frame 换算到 key window 后再算，横竖屏都准。
 final class QXKeyboardObserver: ObservableObject {
     @Published var height: CGFloat = 0
@@ -225,7 +246,8 @@ struct AccountLoginSheet: View {
     @State private var busy = false
     @State private var registered = false
     @State private var showUpdate = false
-    @Environment(\.qxDialogMaxHeight) private var dialogMaxHeight
+    /// 键盘高度：自己观察（AndroidDialog 注入的 qxDialogMaxHeight 在本视图里恒为 0）
+    @StateObject private var keyboard = QXKeyboardObserver()
     /// 与 Android AccountLoginDialog 一致：内容装在 ScrollView 里，横屏放不下时可滚动
     @State private var contentHeight: CGFloat = 0
     private enum Field { case user, password }
@@ -294,11 +316,9 @@ struct AccountLoginSheet: View {
                     Color.clear.preference(key: QXContentHeightKey.self, value: proxy.size.height)
                 })
             }
-            // 竖屏贴合内容（Android WRAP_CONTENT），横屏超出可用高度时内部滚动
+            // 竖屏贴合内容（Android WRAP_CONTENT），横屏/键盘弹起超出可用高度时内部滚动
             .frame(maxHeight: contentHeight > 0
-                   ? min(contentHeight,
-                         dialogMaxHeight > 0 ? max(200, dialogMaxHeight - 20)
-                                             : UIScreen.main.bounds.height * 0.78)
+                   ? min(contentHeight, max(200, qxDialogAvailableHeight(keyboard: keyboard.height) - 20))
                    : nil)
             .onPreferenceChange(QXContentHeightKey.self) { contentHeight = $0 }
         }
@@ -1181,15 +1201,11 @@ struct BleSheet: View {
         .onDisappear { model.lock.stopScan() }
     }
 
-    /// 列表高 = 账单列表高 + 40：账单窗口在列表下面还有一个「刷新账单」按钮（42+10）
+    /// 列表高 = 账单列表高 + 32：账单窗口在列表下面还有一个「刷新账单」按钮（42+10）
     /// 和更大的上下内边距，蓝牙面板没有这些部件。把差额补进列表，两个弹窗整体高度一致
     /// （需求是与账单窗口一样大，而不是只有列表一样高）。
     private var listHeight: CGFloat {
-        let screen = UIScreen.main.bounds
-        let base = screen.width > screen.height
-            ? screen.height * 0.42
-            : min(360, max(150, screen.height - 190))
-        return base + 40
+        qxBillsListHeight() + 32
     }
 
     /// 与 Android BleDialog:311 一致：权限未授予时提示关闭并重开面板
@@ -1354,7 +1370,8 @@ struct QrGlyph: View {
 struct BikeListSheet: View {
     @EnvironmentObject private var model: AppModel
     @Environment(\.dismiss) private var dismiss
-    @Environment(\.qxDialogMaxHeight) private var dialogMaxHeight
+    /// 键盘高度（本弹窗无输入框，实际恒为 0）：不用 AndroidDialog 注入的环境值
+    @StateObject private var keyboard = QXKeyboardObserver()
     @State private var query = ""
     @State private var locating = false
     @State private var showQR = false
@@ -1424,14 +1441,13 @@ struct BikeListSheet: View {
         .task { model.resetRangeRequests() }
     }
 
-    /// 与 Android BillsDialog:79 一致：min(360, max(150, 屏高-190))。
-    /// 附近车辆 / 蓝牙 / 账单三个列表类弹窗统一用同一个列表高，窗口大小才一致。
+    /// 与账单窗口同高：附近车辆在列表上面多了「搜索框 12+42」和「历史 8+26」，
+    /// 标题还多一行副标题，这些固定部件比账单多出约 40pt，列表相应少 40pt，
+    /// 两个弹窗整体高度才一致。键盘弹起时再按实际可用高度收缩，避免被键盘盖住。
     private var listHeight: CGFloat {
-        let screen = UIScreen.main.bounds
-        if screen.width > screen.height {
-            return max(80, (dialogMaxHeight > 0 ? dialogMaxHeight : screen.height) - 210)
-        }
-        return min(360, max(150, screen.height - 190))
+        let target = qxBillsListHeight() - 40
+        let available = qxDialogAvailableHeight(keyboard: keyboard.height) - 162
+        return max(120, min(target, available))
     }
 
     private var historyRow: some View {
@@ -1616,8 +1632,8 @@ struct BillsSheet: View {
                         ForEach(model.bills) { bill in billRow(bill) }
                     }
                 }
-                // 与 Android BillsDialog:79 一致：min(360, max(150, 屏高-190))，横竖屏同一套算法
-                .frame(height: min(360, max(150, UIScreen.main.bounds.height - 190)))
+                // 与账单共用同一个列表高公式（qxBillsListHeight），横竖屏都一致
+                .frame(height: qxBillsListHeight())
                 .padding(.top, 10)
                 Button { Task { await model.loadBills(showBusy: false, pageSize: 50, force: true, manual: true) } } label: {
                     Text(model.billsRefreshing ? "刷新中…" : "刷新账单")
@@ -1698,7 +1714,8 @@ struct BillsSheet: View {
 struct SettingsSheet: View {
     @EnvironmentObject private var model: AppModel
     @Environment(\.dismiss) private var dismiss
-    @Environment(\.qxDialogMaxHeight) private var dialogMaxHeight
+    /// 键盘高度（本弹窗无输入框，实际恒为 0）：不用 AndroidDialog 注入的环境值
+    @StateObject private var keyboard = QXKeyboardObserver()
     let onOpen: (AppSheet) -> Void
     /// 内容真实高度：竖屏贴合内容（与安卓 WRAP_CONTENT 一致），横屏超出时内部滚动
     @State private var contentHeight: CGFloat = 0
@@ -1729,9 +1746,7 @@ struct SettingsSheet: View {
                 })
             }
             .frame(maxHeight: contentHeight > 0
-                   ? min(contentHeight,
-                         dialogMaxHeight > 0 ? max(200, dialogMaxHeight - 20)
-                                             : UIScreen.main.bounds.height * 0.78)
+                   ? min(contentHeight, max(200, qxDialogAvailableHeight(keyboard: keyboard.height) - 20))
                    : nil)
             .onPreferenceChange(QXContentHeightKey.self) { contentHeight = $0 }
         }
@@ -1847,7 +1862,8 @@ struct SettingsSheet: View {
 
 struct LogSheet: View {
     @EnvironmentObject private var model: AppModel
-    @Environment(\.qxDialogMaxHeight) private var dialogMaxHeight
+    /// 键盘高度（本弹窗无输入框，实际恒为 0）：不用 AndroidDialog 注入的环境值
+    @StateObject private var keyboard = QXKeyboardObserver()
     /// 日志单独一个 LogStore：只有这个页面会随日志变化刷新，主界面不受影响
     @ObservedObject var store: LogStore
 
@@ -1892,7 +1908,7 @@ struct LogSheet: View {
     private var logHeight: CGFloat {
         let screen = UIScreen.main.bounds
         guard screen.width > screen.height else { return 320 }
-        let dialogH = (dialogMaxHeight > 0 ? dialogMaxHeight : screen.height) * 0.88
+        let dialogH = qxDialogAvailableHeight(keyboard: keyboard.height) * 0.88
         return max(80, dialogH - 140)
     }
 }
@@ -2128,7 +2144,10 @@ struct AboutHeroArt: View {    private static let ink = Color(red: 0x3A / 255, g
 
 struct QrCodeSheet: View {
     @Environment(\.dismiss) private var dismiss
-    @Environment(\.qxDialogMaxHeight) private var dialogMaxHeight
+    /// 键盘高度：这里必须自己观察。AndroidDialog 注入的 qxDialogMaxHeight 只对
+    /// 「它自己的内容子树」生效，本视图自身的 @Environment 读到的是外层环境（恒为 0），
+    /// 所以之前按它做的封顶/缩放全部失效，二维码一直按满宽渲染、底部被键盘切掉。
+    @StateObject private var keyboard = QXKeyboardObserver()
     @State private var bikeNo: String
     @State private var generatedNo = ""
     @State private var saveMessage = ""
@@ -2227,10 +2246,7 @@ struct QrCodeSheet: View {
             })
             }
             // 竖屏贴合内容（Android WRAP_CONTENT），放不下（横屏/键盘弹起）时内部滚动
-            .frame(maxHeight: contentHeight > 0
-                   ? min(contentHeight,
-                         dialogMaxHeight > 0 ? max(180, dialogMaxHeight) : UIScreen.main.bounds.height * 0.78)
-                   : nil)
+            .frame(maxHeight: contentHeight > 0 ? min(contentHeight, availableHeight) : availableHeight)
             .onPreferenceChange(QXContentHeightKey.self) { contentHeight = $0 }
         }
         .onAppear {
@@ -2249,6 +2265,11 @@ struct QrCodeSheet: View {
         }
     }
 
+    /// 弹窗真正可用的高度（屏高 - 顶部安全区 - 键盘高度），键盘弹起时立刻变小
+    private var availableHeight: CGFloat {
+        qxDialogAvailableHeight(keyboard: keyboard.height)
+    }
+
     /// 二维码预览的固定尺寸：宽度取弹窗内宽，高度按 680:770 等比。
     /// 键盘弹起后可用高度只剩 300 多，按内宽铺满的话「提示 + 生成/保存按钮」会被挤到
     /// 卡片之外（要滚动才点得到，看起来就是被键盘盖住）。所以这里按可用高度反推预览高度，
@@ -2260,9 +2281,7 @@ struct QrCodeSheet: View {
         let inner = max(120, dialogWidth - 36)
         // 宽度优先：与安卓一样按内宽等比铺满
         var height = inner * 770 / 680
-        if dialogMaxHeight > 0 {
-            height = min(height, max(120, dialogMaxHeight - fixedChrome))
-        }
+        height = min(height, max(120, availableHeight - fixedChrome))
         return CGSize(width: height * 680 / 770, height: height)
     }
 

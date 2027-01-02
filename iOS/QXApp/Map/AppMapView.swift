@@ -153,6 +153,11 @@ struct AMapBikeMapView: UIViewRepresentable {
         // 是按 point 定义的（metersPerPointForZoomLevel），span 换算会随屏幕长宽比漂，
         // 之前 span 0.0109 在 iPhone 上实际只有 15.6 级，看起来比安卓小一圈。
         map.setZoomLevel(16, animated: false)
+        // 车辆层要比地图大一圈（拖动余量），所以地图本身不能裁掉超出部分
+        map.clipsToBounds = false
+        let bikesLayer = BikeRenderLayer(frame: .zero)
+        map.insertSubview(bikesLayer, at: 0)
+        context.coordinator.renderLayer = bikesLayer
         context.coordinator.mapView = map
         context.coordinator.attachGestures(to: map)
         return map
@@ -198,20 +203,8 @@ struct AMapBikeMapView: UIViewRepresentable {
         private var onMapTouched: () -> Void
         private var onMapTapped: () -> Void
 
-        private var bikeAnnotations: [String: MAPointAnnotation] = [:]
-        private var bikeModels: [ObjectIdentifier: (pin: BikePin, count: Int, selected: Bool, ble: Bool)] = [:]
-        /// 编码牌独立的 annotation（key 为车位 key），始终画在所有车标之上
-        private var bikeLabels: [String: MAPointAnnotation] = [:]
-        private var labelModels: [ObjectIdentifier: (suffix: String, selected: Bool)] = [:]
-        private var labelIDs: Set<ObjectIdentifier> = []
-        /// 每辆车当前图标外观的指纹，外观没变就不重设 image（上千辆车时是主要卡顿来源）
-        private var bikeAppearance: [ObjectIdentifier: String] = [:]
-
-        static func appearanceKey(bike: BikePin, selected: Bool, flagged: Bool, count: Int) -> String {
-            let suffix = bike.bikeNo.count >= 4 ? String(bike.bikeNo.suffix(4)) : ""
-            // batteryFlag==1 会让电量条强制变红（Android PinFactory.bike），外观指纹必须带上
-            return "\(bike.battery)|\(bike.batteryFlag)|\(selected ? 1 : 0)|\(flagged ? 1 : 0)|\(count)|\(suffix)"
-        }
+        /// 车辆渲染层：屏幕上的车全部由这一层批量绘制（上万辆也不卡）
+        var renderLayer: BikeRenderLayer?
         private var dropAnnotation: MAPointAnnotation?
         private var meAnnotation: MAPointAnnotation?
         private var parkingAnnotations: [MAPointAnnotation] = []
@@ -363,145 +356,26 @@ struct AMapBikeMapView: UIViewRepresentable {
             mapView.setCenter(coordinate, animated: false)
         }
 
+        /// 车辆上屏：整层批量绘制（BikeRenderLayer），不再「一辆车一个 annotation」。
+        /// 上万辆车时 annotation 方案要创建上万个 UIView，上屏、布局、拖动都会卡死，
+        /// 这也是以前必须裁到 2000 辆、屏幕里的车显示不全的原因。
         private func updateBikes(_ bikes: [BikePin], version: Int,
                                  selectedDistId: String?, ble bleBikes: [String]) {
-            guard let mapView else { return }
-            // 版本号由 AppModel 在数据真正变化时 +1，这里 O(1) 判断即可。
-            // 原来每帧对上千辆车做哈希，车辆一多拖动就发卡。
+            guard let mapView, let layer = renderLayer else { return }
+            // 版本号由 AppModel 在数据真正变化时 +1，这里 O(1) 判断即可
             var hasher = Hasher()
             hasher.combine(version)
             hasher.combine(selectedDistId ?? "")
             hasher.combine(bleBikes.count)
             let signature = hasher.finalize()
-            guard signature != lastBikesSignature else { return }
-            lastBikesSignature = signature
-            // 集合按需构造：放在上面的短路之后，避免每次 body 更新都白建一个 Set
-            let ble = Set(bleBikes)
-
-            var wanted: [String: BikePin] = [:]
-            var clusterKeys = Set<String>()
-            for bike in bikes {
-                guard !bike.distId.isEmpty || !bike.bikeNo.isEmpty else { continue }
-                if max(1, bike.count) > 1 {
-                    let key = Self.coordinateKey(lat: bike.lat, lng: bike.lng)
-                    guard clusterKeys.insert(key).inserted else { continue }
-                    wanted["c:" + key] = bike
-                } else {
-                    // 与 Android 一致：distId 每轮会变，Marker key 必须用坐标，避免整批删建
-                    wanted["b:" + Self.coordinateKey(lat: bike.lat, lng: bike.lng)] = bike
-                }
+            layer.layout(in: mapView)
+            if signature != lastBikesSignature {
+                lastBikesSignature = signature
+                layer.update(bikes: bikes, bleBikes: bleBikes, selectedDistId: selectedDistId)
             }
-
-            var selectedKeys = Set<String>()
-            if let selectedDistId, let selected = bikes.first(where: { $0.distId == selectedDistId }) {
-                selectedKeys.insert(Self.coordinateKey(lat: selected.lat, lng: selected.lng))
-            }
-
-            for (key, annotation) in bikeAnnotations where wanted[key] == nil {
-                fadeOutAndRemove(annotation)
-                bikeAnnotations.removeValue(forKey: key)
-                bikeModels.removeValue(forKey: ObjectIdentifier(annotation))
-                bikeAppearance.removeValue(forKey: ObjectIdentifier(annotation))
-                if let label = bikeLabels.removeValue(forKey: key) {
-                    fadeOutAndRemove(label)
-                    labelIDs.remove(ObjectIdentifier(label))
-                    labelModels.removeValue(forKey: ObjectIdentifier(label))
-                }
-            }
-
-            for (key, bike) in wanted {
-                let coordinate = CLLocationCoordinate2D(latitude: bike.lat, longitude: bike.lng)
-                let isCluster = max(1, bike.count) > 1
-                let selected = isCluster
-                    ? selectedKeys.contains(Self.coordinateKey(lat: bike.lat, lng: bike.lng))
-                    : bike.distId == (selectedDistId ?? "")
-                let flagged = !bike.bikeNo.isEmpty && ble.contains(bike.bikeNo)
-                let appearance = Self.appearanceKey(bike: bike, selected: selected,
-                                                    flagged: flagged, count: max(1, bike.count))
-                if let annotation = bikeAnnotations[key] {
-                    let oldSelected = bikeModels[ObjectIdentifier(annotation)]?.selected ?? false
-                    let oldAppearance = bikeAppearance[ObjectIdentifier(annotation)]
-                    // 坐标没变就不重复赋值：高德每次改 coordinate 都会重排 marker，
-                    // 上千辆车每轮都赋值会明显卡顿。
-                    if abs(annotation.coordinate.latitude - bike.lat) > 1e-7
-                        || abs(annotation.coordinate.longitude - bike.lng) > 1e-7 {
-                        annotation.coordinate = coordinate
-                    }
-                    bikeModels[ObjectIdentifier(annotation)] = (bike, max(1, bike.count), selected, flagged)
-                    if oldSelected != selected {
-                        // 高德的 zIndex 只在 viewForAnnotation / didAddAnnotationViews 里生效，
-                        // 运行时改无效。选中状态变化时换一个新的 annotation 重新添加，
-                        // 视图会按新层级重建，选中的车才能浮到其它车标上面。
-                        mapView.removeAnnotation(annotation)
-                        bikeModels.removeValue(forKey: ObjectIdentifier(annotation))
-                        bikeAppearance.removeValue(forKey: ObjectIdentifier(annotation))
-                        let fresh = MAPointAnnotation()
-                        fresh.coordinate = coordinate
-                        bikeAnnotations[key] = fresh
-                        bikeModels[ObjectIdentifier(fresh)] = (bike, max(1, bike.count), selected, flagged)
-                        mapView.addAnnotation(fresh)
-                    } else if oldAppearance != appearance, let view = mapView.view(for: annotation) {
-                        // 外观没变就跳过：几千辆车每轮重设 image 是主要的卡顿来源。
-                        view.image = MapArt.bike(pin: bike, selected: selected,
-                                                 count: max(1, bike.count), ble: flagged)
-                        bikeAppearance[ObjectIdentifier(annotation)] = appearance
-                    }
-                } else {
-                    let annotation = MAPointAnnotation()
-                    annotation.coordinate = coordinate
-                    bikeAnnotations[key] = annotation
-                    bikeModels[ObjectIdentifier(annotation)] = (bike, max(1, bike.count), selected, flagged)
-                    bikeAppearance[ObjectIdentifier(annotation)] = appearance
-                    mapView.addAnnotation(annotation)
-                }
-
-                // 编码牌单独一层：安卓把牌画在 96×128 图内，密集时会被相邻车的黄圆盖住；
-                // 这里拆成独立 annotation 并置顶，牌永远完整、且仍居中于圆心正下方。
-                let suffix = bike.bikeNo.count >= 4 ? String(bike.bikeNo.suffix(4)) : ""
-                let needLabel = !suffix.isEmpty && max(1, bike.count) == 1
-                if !needLabel {
-                    if let label = bikeLabels.removeValue(forKey: key) {
-                        fadeOutAndRemove(label)
-                        labelIDs.remove(ObjectIdentifier(label))
-                        labelModels.removeValue(forKey: ObjectIdentifier(label))
-                    }
-                } else if let label = bikeLabels[key] {
-                    let old = labelModels[ObjectIdentifier(label)]
-                    if old?.suffix != suffix || old?.selected != selected,
-                       let view = mapView.view(for: label) {
-                        view.image = MapArt.bikeLabel(suffix: suffix, selected: selected)
-                        labelModels[ObjectIdentifier(label)] = (suffix, selected)
-                    }
-                    if abs(label.coordinate.latitude - bike.lat) > 1e-7
-                        || abs(label.coordinate.longitude - bike.lng) > 1e-7 {
-                        label.coordinate = coordinate
-                    }
-                } else {
-                    let label = MAPointAnnotation()
-                    label.coordinate = coordinate
-                    bikeLabels[key] = label
-                    labelIDs.insert(ObjectIdentifier(label))
-                    labelModels[ObjectIdentifier(label)] = (suffix, selected)
-                    mapView.addAnnotation(label)
-                }
-            }
-
-            // 与 Android 相机变化后 900/1800/3000ms 的三次补判一致：车是采样回来才上屏的，
+            // 与 Android 相机变化后的三次补判一致：车是采样回来才上屏的，
             // 手势结束时准星下面可能还没有图标，车辆数据到位后再判一次才是真正的「压到即选中」。
             pickCrosshair(mapView, userPicked: false, notifyEmpty: false, pad: 12)
-        }
-
-        /// 车辆标识不做「瞬间出现/消失」：移除时先淡出再删 annotation。
-        private func fadeOutAndRemove(_ annotation: MAPointAnnotation) {
-            guard let mapView else { return }
-            guard let view = mapView.view(for: annotation) else {
-                mapView.removeAnnotation(annotation)
-                return
-            }
-            UIView.animate(withDuration: 0.18, delay: 0,
-                           options: [.beginFromCurrentState, .allowUserInteraction],
-                           animations: { view.alpha = 0 },
-                           completion: { _ in mapView.removeAnnotation(annotation) })
         }
 
         private func updateFences(_ fences: [Fence]) {
@@ -589,26 +463,12 @@ struct AMapBikeMapView: UIViewRepresentable {
                                    pad: CGFloat = 12) {
             guard mapView.bounds.width > 0, mapView.bounds.height > 0 else { return }
             let center = CGPoint(x: mapView.bounds.midX, y: mapView.bounds.midY)
-            var best: (key: String, pin: BikePin)?
-            var bestDistance = CGFloat.greatestFiniteMagnitude
-            for (key, annotation) in bikeAnnotations {
-                guard let model = bikeModels[ObjectIdentifier(annotation)], model.count <= 1 else { continue }
-                let point = mapView.convert(annotation.coordinate, toPointTo: mapView)
-                let halfWidth: CGFloat = 16
-                let height: CGFloat = 43
-                if center.x < point.x - halfWidth - pad || center.x > point.x + halfWidth + pad { continue }
-                if center.y < point.y - height - pad || center.y > point.y + pad { continue }
-                let visualCenter = CGPoint(x: point.x, y: point.y - height / 2)
-                let distance = hypot(visualCenter.x - center.x, visualCenter.y - center.y)
-                if distance < bestDistance {
-                    bestDistance = distance
-                    best = (key, model.pin)
-                }
-            }
-            if let best {
-                if !userPicked, lastAutoId == best.pin.distId { return }
-                lastAutoId = best.pin.distId
-                onSelectBike(best.pin, userPicked)
+            // 命中测试直接用渲染层栅格化时记下的屏幕位置，不再逐车 convert，
+            // 所以屏幕上有一万辆车也不影响判定速度。
+            if let pin = renderLayer?.bike(near: center, pad: pad, allowCluster: false) {
+                if !userPicked, lastAutoId == pin.distId { return }
+                lastAutoId = pin.distId
+                onSelectBike(pin, userPicked)
             } else {
                 lastAutoId = ""
                 if notifyEmpty { onNoBikeAtCrosshair() }
@@ -618,6 +478,8 @@ struct AMapBikeMapView: UIViewRepresentable {
         // MARK: MAMapViewDelegate
 
         func mapView(_ mapView: MAMapView!, viewFor annotation: MAAnnotation!) -> MAAnnotationView! {
+            // 车辆与编码牌不再走 annotation（改由 BikeRenderLayer 整层批量绘制），
+            // 这里只剩红点、我的位置、P 点三类。
             let identifier: String
             if let drop = dropAnnotation, annotation === drop {
                 identifier = "qx-drop"
@@ -625,10 +487,8 @@ struct AMapBikeMapView: UIViewRepresentable {
                 identifier = "qx-me"
             } else if parkingIds.contains(ObjectIdentifier(annotation)) {
                 identifier = "qx-parking"
-            } else if labelIDs.contains(ObjectIdentifier(annotation)) {
-                identifier = "qx-bikelabel"
             } else {
-                identifier = "qx-bike"
+                return nil
             }
             guard let view = (mapView.dequeueReusableAnnotationView(withIdentifier: identifier) as? MAAnnotationView)
                 ?? MAAnnotationView(annotation: annotation, reuseIdentifier: identifier) else { return nil }
@@ -645,47 +505,14 @@ struct AMapBikeMapView: UIViewRepresentable {
                 view.centerOffset = CGPoint(x: 0, y: -image.size.height * 0.28)
                 // 拖动由 handleDropPan 统一处理，关闭 SDK 自带长按拖动
                 view.isDraggable = false
-                // 与 Android dropMarker zIndex(100) 一致：红点永远压在车辆图标和编码牌上面
+                // 与 Android dropMarker zIndex(100) 一致：红点永远压在车辆图标上面
                 view.zIndex = 100
             } else if identifier == "qx-parking" {
                 view.image = MapArt.parking()
                 view.centerOffset = .zero
                 view.isUserInteractionEnabled = false
-            } else if identifier == "qx-bikelabel" {
-                // 编码牌：24×7.33，中心落在坐标上方 7.33pt
-                // （安卓 96×128 画布中牌 y 95~117，图片底 128 对齐坐标）。
-                if let model = labelModels[ObjectIdentifier(annotation)] {
-                    view.image = MapArt.bikeLabel(suffix: model.suffix, selected: model.selected)
-                }
-                view.centerOffset = CGPoint(x: 0, y: -7.33)
-                view.isUserInteractionEnabled = false
-                // 高于所有车标（选中车圆标是 20），编码牌永远完整可见。
-                view.zIndex = 60
-                fadeIn(view)
-            } else if let model = bikeModels[ObjectIdentifier(annotation)] {
-                let image = MapArt.bike(pin: model.pin, selected: model.selected,
-                                        count: model.count, ble: model.ble)
-                view.image = image
-                // 圆标只画到圆底（含电量条，28.67 高），安卓里整张 96×128 图底对齐坐标，
-                // 所以这里用 H/2 - 42.67 把圆标放回原来的位置，编码牌再单独叠在下方。
-                view.centerOffset = CGPoint(x: 0, y: image.size.height / 2 - 42.67)
-                // 选中的车压在其它车上面，否则被周围的黄标盖住，看不出选中的是哪一辆。
-                // zIndex 只在 viewForAnnotation / didAddAnnotationViews 里设置有效。
-                view.zIndex = model.selected ? 20 : 0
-                fadeIn(view)
             }
             return view
-        }
-
-        /// 车辆标识淡入：新建 marker 时 alpha 0 → 1，避免成片「刷」地一下出现。
-        /// 放在 viewForAnnotation 里而不是 didAddAnnotationViews，是因为后者在这个
-        /// SDK 里不一定回调（之前写在那里完全没有效果）。
-        private func fadeIn(_ view: MAAnnotationView) {
-            view.alpha = 0
-            DispatchQueue.main.async {
-                UIView.animate(withDuration: 0.22, delay: 0, options: [.allowUserInteraction],
-                               animations: { view.alpha = 1 })
-            }
         }
 
         func mapView(_ mapView: MAMapView!, rendererFor overlay: MAOverlay!) -> MAOverlayRenderer! {
@@ -711,16 +538,18 @@ struct AMapBikeMapView: UIViewRepresentable {
             return renderer
         }
 
-        func mapView(_ mapView: MAMapView!, didSelect view: MAAnnotationView!) {
-            guard let annotation = view.annotation,
-                  let model = bikeModels[ObjectIdentifier(annotation)] else { return }
-            lastAutoId = model.pin.distId
-            onSelectBike(model.pin, true)
-        }
-
         /// 与 Android enableTapToPlaceDrop 的 OnMapClickListener 一致：点空白地图只提示，
-        /// 不移动还车点（避免误触）；点在车标上不会走到这里。
+        /// 与 Android enableTapToPlaceDrop 的 OnMapClickListener 一致：点空白地图只提示，
+        /// 不移动还车点（避免误触）。点在车上则选中——车辆不再走 annotation，
+        /// 命中测试由渲染层按栅格化时记下的屏幕位置完成。
         func mapView(_ mapView: MAMapView!, didSingleTappedAt coordinate: CLLocationCoordinate2D) {
+            let point = mapView.convert(coordinate, toPointTo: mapView)
+            if let layer = renderLayer,
+               let pin = layer.bike(near: point, pad: 8, allowCluster: true) {
+                lastAutoId = pin.distId
+                onSelectBike(pin, true)
+                return
+            }
             onMapTapped()
         }
 
@@ -936,12 +765,6 @@ struct AMapBikeMapView: UIViewRepresentable {
         func gestureRecognizer(_ gestureRecognizer: UIGestureRecognizer,
                                shouldRecognizeSimultaneouslyWith otherGestureRecognizer: UIGestureRecognizer) -> Bool {
             true
-        }
-
-        /// 与 Android MapHelper.keyOf 一致：坐标按 5 位小数（约 1 米）取整做 Marker key。
-        /// distId 每轮会变不能用；5 位小数的容差能把同一个车位在相邻两轮里稳定匹配上。
-        private static func coordinateKey(lat: Double, lng: Double) -> String {
-            "\(Int((lat * 100_000).rounded()))_\(Int((lng * 100_000).rounded()))"
         }
 
         private static func expanded(_ points: [GeoPoint], padding: Double) -> [CLLocationCoordinate2D] {

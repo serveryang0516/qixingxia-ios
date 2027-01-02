@@ -1,0 +1,237 @@
+import UIKit
+import CoreLocation
+
+#if canImport(MAMapKit)
+import MAMapKit
+
+/// 车辆渲染层：屏幕上的所有车辆由这一个视图统一绘制。
+///
+/// 为什么不用 annotation：高德里每辆车就是一个 MAAnnotationView（一个 UIView），
+/// 上千辆时上屏、布局、拖动都要主线程逐个处理，必然卡；上万辆更是内存和布局直接爆掉，
+/// 所以原来的做法只能裁到 2000 辆，永远显示不全。
+///
+/// 这里的做法：
+/// 1. 车辆数据变化、缩放变化、或平移超过缓存余量时才「栅格化」一次：
+///    先用两次 convert 校准「每度经纬度折合多少 pt」，再把每辆车按基准中心算成屏幕坐标，
+///    只保留屏幕附近的、按外观取缓存好的图标（不再逐车建 UIView）；
+/// 2. 拖动过程中每帧只根据地图中心位移给整层做一次平移（GPU 合成，零绘制开销），
+///    所以哪怕屏幕里有一万辆车也不掉帧；
+/// 3. 点选车辆、准星压车直接用栅格化时记下的位置做命中测试，不再逐车投影。
+final class BikeRenderLayer: UIView {
+
+    private struct Item {
+        let rect: CGRect
+        let image: UIImage
+        let bike: BikePin
+        let isCluster: Bool
+    }
+
+    weak var mapView: MAMapView?
+
+    private var bikes: [BikePin] = []
+    private var bleNos: Set<String> = []
+    private var selectedDistId: String?
+
+    /// 栅格化基准：中心点、缩放、每度经纬度的点数
+    private var baseCenter = CLLocationCoordinate2D(latitude: 0, longitude: 0)
+    private var baseValid = false
+    private var baseZoom: CGFloat = 0
+    private var pxPerLat: Double = 0
+    private var pxPerLng: Double = 0
+    private var items: [Item] = []
+    /// 图层比地图大出来的那一圈：拖动在这个范围内只做平移，不重新绘制
+    private var margin = CGPoint.zero
+    private var link: CADisplayLink?
+    /// 缩放是否还在进行：缩放过程中只做整体变换跟随，停下 0.2 秒才精确重绘
+    private var lastTickZoom: CGFloat = -999
+    private var lastZoomChangeAt = Date.distantPast
+
+    override init(frame: CGRect) {
+        super.init(frame: frame)
+        isOpaque = false
+        backgroundColor = .clear
+        isUserInteractionEnabled = false
+        contentMode = .redraw
+    }
+
+    required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
+
+    // MARK: - 输入
+
+    /// 车辆数据变化（每轮采样一次）：整层重新栅格化
+    func update(bikes: [BikePin], bleBikes: [String], selectedDistId: String?) {
+        self.bikes = bikes
+        // 蓝牙证据只是用来换图标配色，集合构造一次，后面每辆车只查表
+        self.bleNos = bleBikes.isEmpty ? [] : Set(bleBikes)
+        self.selectedDistId = selectedDistId
+        render()
+    }
+
+    /// 与地图同步大小，并保证整层比地图大一圈（给拖动留余量）
+    func layout(in mapView: MAMapView) {
+        self.mapView = mapView
+        let bounds = mapView.bounds
+        guard bounds.width > 8, bounds.height > 8 else { return }
+        let mx = bounds.width * 0.28
+        let my = bounds.height * 0.28
+        let target = CGRect(x: bounds.midX - bounds.width / 2 - mx,
+                            y: bounds.midY - bounds.height / 2 - my,
+                            width: bounds.width + mx * 2,
+                            height: bounds.height + my * 2)
+        margin = CGPoint(x: mx, y: my)
+        if frame != target {
+            frame = target
+            render()
+        }
+    }
+
+    // MARK: - 栅格化
+
+    /// 把当前车辆按屏幕位置算成「图标 + 矩形」，交给 draw 一次性画出来
+    private func render() {
+        guard let mapView, bounds.width > 8, bounds.height > 8 else { return }
+        let center = mapView.centerCoordinate
+        let p0 = mapView.convert(center, toPointTo: mapView)
+        // 用两个 0.002 度的探针实测屏幕比例，不依赖 SDK 的 zoom 口径
+        let pLat = mapView.convert(
+            CLLocationCoordinate2D(latitude: center.latitude + 0.002, longitude: center.longitude),
+            toPointTo: mapView)
+        let pLng = mapView.convert(
+            CLLocationCoordinate2D(latitude: center.latitude, longitude: center.longitude + 0.002),
+            toPointTo: mapView)
+        let latScale = Double(abs(pLat.y - p0.y)) / 0.002
+        let lngScale = Double(abs(pLng.x - p0.x)) / 0.002
+        guard latScale > 0.0001, lngScale > 0.0001 else { return }
+
+        baseCenter = center
+        baseZoom = mapView.zoomLevel
+        pxPerLat = latScale
+        pxPerLng = lngScale
+        baseValid = true
+
+        // 图层坐标 = 地图坐标 + 这一圈偏移（图层比地图大 margin）
+        let offsetX = bounds.midX - mapView.bounds.midX
+        let offsetY = bounds.midY - mapView.bounds.midY
+        let clip = bounds.insetBy(dx: 2, dy: 2)
+        // 车少的时候才画「车号后四位」编码牌：牌是按车号缓存的，
+        // 上千辆车时每辆车一张小图，缓存和绘制都会明显变慢，字也挤在一起看不清。
+        let showLabel = bikes.count <= 200
+
+        var list: [Item] = []
+        list.reserveCapacity(min(bikes.count, 6000))
+        var selectedItem: Item?
+        for bike in bikes {
+            let sx = p0.x + CGFloat((bike.lng - center.longitude) * lngScale)
+            let sy = p0.y - CGFloat((bike.lat - center.latitude) * latScale)
+            let count = max(1, bike.count)
+            let isCluster = count > 1
+            let selected = bike.distId == (selectedDistId ?? "")
+            let flagged = !bike.bikeNo.isEmpty && bleNos.contains(bike.bikeNo)
+            let image = showLabel
+                ? MapArt.bikeWithLabel(pin: bike, selected: selected, count: count, ble: flagged)
+                : MapArt.bike(pin: bike, selected: selected, count: count, ble: flagged)
+            let size = image.size
+            // 与 annotation 方案的锚点保持一致：坐标点落在 96×128 画布底部，即图标底边
+            let rect = CGRect(x: sx + offsetX - size.width / 2,
+                              y: sy + offsetY - 42.67,
+                              width: size.width, height: size.height)
+            guard clip.intersects(rect) else { continue }
+            let item = Item(rect: rect, image: image, bike: bike, isCluster: isCluster)
+            list.append(item)
+            if selected { selectedItem = item }
+        }
+        // 选中的车最后画，保证压在周围车标之上
+        if let selectedItem, let index = list.firstIndex(where: { $0.bike.distId == selectedItem.bike.distId }) {
+            list.remove(at: index)
+            list.append(selectedItem)
+        }
+
+        items = list
+        transform = .identity
+        setNeedsDisplay()
+    }
+
+    override func draw(_ rect: CGRect) {
+        guard !items.isEmpty else { return }
+        for item in items {
+            item.image.draw(in: item.rect)
+        }
+    }
+
+    // MARK: - 跟随地图
+
+    override func didMoveToWindow() {
+        super.didMoveToWindow()
+        if window == nil {
+            link?.invalidate()
+            link = nil
+        } else if link == nil {
+            let link = CADisplayLink(target: self, selector: #selector(tick))
+            link.add(to: .main, forMode: .common)
+            self.link = link
+        }
+    }
+
+    deinit { link?.invalidate() }
+
+    /// 每帧只做「读中心点/缩放 → 算变换 → 设置 transform」，不重绘。
+    /// 只有缩放停下、位移超过缓存余量时才真正重新栅格化。
+    @objc private func tick() {
+        guard let mapView, baseValid, bounds.width > 8 else { return }
+        let zoom = mapView.zoomLevel
+        if abs(zoom - lastTickZoom) > 0.0005 {
+            lastTickZoom = zoom
+            lastZoomChangeAt = Date()
+        }
+        let center = mapView.centerCoordinate
+        let dx = (center.longitude - baseCenter.longitude) * pxPerLng
+        let dy = (center.latitude - baseCenter.latitude) * pxPerLat
+        let dz = Double(zoom - baseZoom)
+        // 缩放比例：地图放大一级，同样的地面距离在屏幕上就长一倍
+        let scale = CGFloat(pow(2.0, dz))
+        if abs(dz) > 0.02 {
+            // 双指缩放过程中不重绘：上万辆车每帧重绘会明显掉帧，
+            // 这里整层按比例跟着放大/缩小（图标会被短暂放大），停手 0.2 秒后再精确重绘。
+            if Date().timeIntervalSince(lastZoomChangeAt) > 0.2 {
+                render()
+                return
+            }
+        } else if abs(dx) > Double(margin.x) * 0.9 || abs(dy) > Double(margin.y) * 0.9 {
+            render()
+            return
+        }
+        let next = CGAffineTransform(translationX: CGFloat(-dx) * scale, y: CGFloat(dy) * scale)
+            .scaledBy(x: scale, y: scale)
+        if transform != next { transform = next }
+    }
+
+    // MARK: - 命中测试
+
+    /// 屏幕坐标上命中的车辆（点选车辆、准星压车共用）
+    func bike(near screenPoint: CGPoint, pad: CGFloat, allowCluster: Bool) -> BikePin? {
+        guard baseValid, let mapView, !items.isEmpty else { return nil }
+        let local = layerPoint(from: screenPoint, mapView: mapView)
+        var best: BikePin?
+        var bestDistance = CGFloat.greatestFiniteMagnitude
+        for item in items {
+            if item.isCluster && !allowCluster { continue }
+            guard item.rect.insetBy(dx: -pad, dy: -pad).contains(local) else { continue }
+            let distance = hypot(local.x - item.rect.midX, local.y - item.rect.midY)
+            if distance < bestDistance {
+                bestDistance = distance
+                best = item.bike
+            }
+        }
+        return best
+    }
+
+    /// 屏幕坐标 → 图层坐标（用当前变换的逆变换算，缩放/平移都能对上）
+    private func layerPoint(from screen: CGPoint, mapView: MAMapView) -> CGPoint {
+        let offsetX = bounds.midX - mapView.bounds.midX
+        let offsetY = bounds.midY - mapView.bounds.midY
+        return CGPoint(x: screen.x + offsetX, y: screen.y + offsetY)
+            .applying(transform.inverted())
+    }
+}
+
+#endif
