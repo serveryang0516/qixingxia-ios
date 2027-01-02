@@ -1012,7 +1012,8 @@ struct MainView: View {
         if bill.actualPay > 0 { lines.append(String(format: "实付 ¥%.2f", bill.actualPay)) }
         if !bill.desc.isEmpty { lines.append(bill.desc) }
         if !bill.orderId.isEmpty { lines.append("订单号 \(bill.orderId)") }
-        if bill.due > 0 { lines.append("请在美团 App 内完成支付，未支付可能影响下次用车。\n付完可在「设置 → 历史账单」里查看。") }
+        // 与 Android 拼接一致：支付提示前空一行（"\n\n请在美团 App 内完成支付…"）
+        if bill.due > 0 { lines.append("\n请在美团 App 内完成支付，未支付可能影响下次用车。\n付完可在「设置 → 历史账单」里查看。") }
         return lines.joined(separator: "\n")
     }
 
