@@ -422,12 +422,6 @@ final class AppModel: ObservableObject {
         updatePrompt = nil
     }
 
-    func openUpdateDownload() {
-        defer { updatePrompt = nil }
-        guard let prompt = updatePrompt, let url = URL(string: prompt.url) else { return }
-        UIApplication.shared.open(url)
-    }
-
     /// 与 Android Fx.toast 一致：只弹气泡，不动顶部状态灯
     func showToast(_ text: String) {
         toast = QXToast(text: text)

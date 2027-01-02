@@ -214,9 +214,9 @@ struct MainView: View {
                     title: "发现新版本 \(prompt.name)（\(prompt.latest)）",
                     message: (prompt.notes.isEmpty ? "" : prompt.notes + "\n\n")
                         + (prompt.manual
-                           ? "使用系统安装器下载安装，安装时仍需你确认，不需要退出账号。"
+                           // 服务端下发的更新地址是安卓安装包，iOS 不能拿它安装，只提示去原渠道取包
+                           ? "请回到你安装时使用的分发渠道获取新版本安装包，覆盖安装即可，不需要退出账号。"
                            : "点「稍后」下次启动再提醒；点「忽略此版本」不再自动提示。"),
-                    onInstall: { model.openUpdateDownload() },
                     onLater: { model.dismissUpdatePrompt(ignore: false) },
                     onIgnore: { model.dismissUpdatePrompt(ignore: true) })
             }
@@ -998,7 +998,6 @@ struct MeituanConfirmDialog: View {
 struct UpdatePromptDialog: View {
     let title: String
     let message: String
-    let onInstall: () -> Void
     let onLater: () -> Void
     let onIgnore: () -> Void
 
@@ -1012,14 +1011,6 @@ struct UpdatePromptDialog: View {
                     .foregroundColor(Color(red: 0x5B / 255, green: 0x5F / 255, blue: 0x69 / 255))
                     .lineSpacing(4).frame(maxWidth: .infinity, alignment: .leading).padding(.top, 12)
                 VStack(spacing: 10) {
-                    Button {
-                        Haptics.strong()
-                        onInstall()
-                    } label: {
-                        Text("下载并安装").font(.system(size: 16, weight: .bold)).foregroundColor(QXColor.text)
-                            .frame(maxWidth: .infinity).frame(height: 46)
-                            .background(QXColor.yellow, in: RoundedRectangle(cornerRadius: 24)).qxEdge(24)
-                    }
                     HStack(spacing: 10) {
                         Button {
                             Haptics.tap()
