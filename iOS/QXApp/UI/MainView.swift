@@ -233,6 +233,10 @@ struct MainView: View {
         .onReceive(NotificationCenter.default.publisher(for: UIApplication.willEnterForegroundNotification)) { _ in
             model.resume()
         }
+        .onReceive(NotificationCenter.default.publisher(for: UIApplication.didEnterBackgroundNotification)) { _ in
+            // 与 Android onPause 一致：后台停掉轮询与采样
+            model.suspend()
+        }
         .onChange(of: model.statusText) { value in
             presentStatusToast(value)
         }

@@ -377,6 +377,9 @@ final class AppModel: ObservableObject {
     func resume() {
         location.start()
         Task {
+            // 与 Android resumeBusinessTimers 一致：回前台把轮询重新挂上
+            startRefreshLoop()
+            startAccountRecheck()
             if account.hasLocalAccount, account.needsOnlineCheck(interval: 1800) {
                 _ = await account.validate()
             }
@@ -385,6 +388,17 @@ final class AppModel: ObservableObject {
             await loadBills(showBusy: false)
             await uploadBleSeen(manual: false)
         }
+    }
+
+    /// 与 Android onPause 一致：退到后台停掉订单轮询、账号复查与地图采样，
+    /// 避免后台常驻定位时继续发请求、继续重绘。
+    func suspend() {
+        refreshTask?.cancel(); refreshTask = nil
+        rideSyncTask?.cancel(); rideSyncTask = nil
+        accountRecheckTask?.cancel(); accountRecheckTask = nil
+        mapMoveTask?.cancel(); mapMoveTask = nil
+        pendingNearbyPoint = nil
+        log("退到后台：已暂停订单轮询与地图采样")
     }
 
     /// 与 Android checkForUpdate 一致：启动自动检查会被“忽略此版本”拦截，
