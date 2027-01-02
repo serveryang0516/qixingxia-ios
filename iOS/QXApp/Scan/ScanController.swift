@@ -100,8 +100,18 @@ final class ScanController: NSObject, ObservableObject {
 
     /// 相册图片识别，复用与实时扫码相同的 Vision 引擎。
     func recognize(_ image: UIImage) async -> String? {
-        guard let cgImage = image.cgImage else { return nil }
-        let base = CGImagePropertyOrientation(image.imageOrientation)
+        // 与 Android ScanActivity:1287-1292 一致：截图太小时先放大 2 倍，二维码模块才够像素
+        var source = image
+        let minSide = min(image.size.width, image.size.height)
+        if minSide > 0, minSide < 480 {
+            let target = CGSize(width: image.size.width * 2, height: image.size.height * 2)
+            let format = UIGraphicsImageRendererFormat.default()
+            format.scale = 1
+            let renderer = UIGraphicsImageRenderer(size: target, format: format)
+            source = renderer.image { _ in image.draw(in: CGRect(origin: .zero, size: target)) }
+        }
+        guard let cgImage = source.cgImage else { return nil }
+        let base = CGImagePropertyOrientation(source.imageOrientation)
         // 与 Android 相册识别一致：按 0/90/180/270 四个方向各试一次，
         // 截图方向与相机 EXIF 不一致时也能读到码。
         let attempts: [CGImagePropertyOrientation] = [base, .right, .down, .left]
