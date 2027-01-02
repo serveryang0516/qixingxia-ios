@@ -2832,11 +2832,16 @@ struct AlbumPickerSheet: View {
 
     private func loadThumb(_ asset: PHAsset) {
         guard thumbs[asset.localIdentifier] == nil else { return }
+        // PHImageManager 的 targetSize 是**像素**不是点：格子约 104pt，3 倍屏就是 312px。
+        // 原来固定要 240px 再铺到 104pt 的格子上，等于把缩略图放大 1.3 倍显示，
+        // 就是截图里那种糊成一团的效果。这里按格子像素数（再留 20% 余量）取图。
+        let target = (cell * UIScreen.main.scale * 1.2).rounded(.up)
         let options = PHImageRequestOptions()
-        options.deliveryMode = .fastFormat
-        options.resizeMode = .fast
+        // fastFormat + fast 会先给一张低清占位图，之后不再补高清，所以必须用 highQualityFormat
+        options.deliveryMode = .highQualityFormat
+        options.resizeMode = .exact
         options.isNetworkAccessAllowed = false
-        PHImageManager.default().requestImage(for: asset, targetSize: CGSize(width: 240, height: 240),
+        PHImageManager.default().requestImage(for: asset, targetSize: CGSize(width: target, height: target),
                                              contentMode: .aspectFill, options: options) { image, _ in
             guard let image else { return }
             DispatchQueue.main.async { thumbs[asset.localIdentifier] = image }
