@@ -2515,9 +2515,15 @@ final class AppModel: ObservableObject {
                 log("蓝牙未开启，直接远程关锁")
                 return (false, "")
             }
+            log("正在连接车锁蓝牙…")
             guard await lock.connect(bikeNo: bleBike, hintMac: bleMap.macOfBike(bleBike), timeout: 4)
-            else { return (false, "") }
+            else {
+                // 与 Android bleLockFlow 一致：连不上就提示并回退远程关锁
+                bleTip("未连上车锁蓝牙，改远程关锁")
+                return (false, "")
+            }
             guard expectedToken == meituanToken else { return (false, "") }
+            log("已连上车锁蓝牙，正在申请关锁命令")
         }
         try? await Task.sleep(nanoseconds: 120_000_000)
         let headers = [
@@ -2594,7 +2600,6 @@ final class AppModel: ObservableObject {
                                type: "2", success: true, responseInfo: "0", btData: command,
                                bikeSession: bikeSession, uuid: uuid)
         guard expectedToken == meituanToken else { return false }
-        setStatus("蓝牙帧已写入，订单待确认", .error)
         let frames = await awaitLockFrames()
         if !frames.isEmpty {
             guard expectedToken == meituanToken else { return false }
@@ -2606,6 +2611,8 @@ final class AppModel: ObservableObject {
             // 与 Android 一致：没回包只提示，不改订单状态
             log("关锁指令已写入车锁，暂未收到回包")
         }
+        // 与 Android bleLockFlow 一致：帧写完、回包收完就断开连接，订单结束靠轮询接口确认
+        lock.disconnect()
         return expectedToken == meituanToken
     }
 
