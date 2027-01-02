@@ -455,6 +455,8 @@ struct MainView: View {
                 sheet = .ble
             }
             .disabled(model.payBlocked)
+            // 与 Android applyPayBlockUi 一致：未支付时蓝牙入口同样置灰到 0.45
+            .opacity(model.payBlocked ? 0.45 : 1)
             railDivider
             railButton("设置") { sheet = .settings }
             railDivider
@@ -700,6 +702,8 @@ struct MainView: View {
                         .qxEdge(17)
                 }
                 .disabled(model.payBlocked || !account.hasLocalAccount)
+                // 与 Android setPayEntryEnabled 一致：未支付时入口置灰到 0.45
+                .opacity(model.payBlocked || !account.hasLocalAccount ? 0.45 : 1)
             }
             .foregroundColor(QXColor.text)
             .padding(10)
@@ -718,6 +722,8 @@ struct MainView: View {
             }
             .buttonStyle(.plain)
             .disabled(model.payBlocked || !account.hasLocalAccount)
+            // 与 Android setPayEntryEnabled 一致：未支付时编号输入框置灰到 0.45
+            .opacity(model.payBlocked || !account.hasLocalAccount ? 0.45 : 1)
             .padding(.top, 10)
 
             Group {
