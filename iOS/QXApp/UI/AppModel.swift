@@ -457,14 +457,15 @@ final class AppModel: ObservableObject {
     /// 关于页手动检查始终给结果提示。
     func checkForUpdate(manual: Bool) async {
         if !manual, updatePrompted { return }
-        if manual { statusText = "正在检查更新…" }
+        // 与 Android checkUpdatesManually 一致：手动检查的进度与结果都用底部气泡（Fx.toast）
+        if manual { showToast("正在检查更新…") }
         guard let info = await account.checkLatestVersion() else {
-            if manual { statusText = "检查更新失败，请检查网络后重试"; statusTone = .error }
+            if manual { showToast("检查更新失败，请检查网络后重试") }
             return
         }
         if info.latestVersion <= DeviceInfo.clientVersion {
             if manual {
-                statusText = "已是最新版本 \(DeviceInfo.versionName)（\(DeviceInfo.clientVersion)）"; statusTone = .ok
+                showToast("已是最新版本 \(DeviceInfo.versionName)（\(DeviceInfo.clientVersion)）")
             }
             return
         }
