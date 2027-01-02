@@ -761,8 +761,10 @@ public final class MeituanApi {
 
     /// 从订单状态里挖车牌：外部开锁时本地没有记录，只能从响应里取。
     public static func bikeNo(from raw: String?) -> String {
+        // 与 Android bikeFromState 的字段顺序完全一致：distId/bikeId 必须排在 bikeSn/sn 之前，
+        // 否则同一响应里两者都在时会取到车锁 SN 而不是车牌。
         let keys = ["bikeNo", "bikeNumber", "bikeNoStr", "bikePlate", "plateNo",
-                    "plateNumber", "bikeCode", "bikeSn", "sn", "distId", "bikeId", "bikeUuid"]
+                    "plateNumber", "bikeCode", "distId", "bikeId", "bikeSn", "sn", "bikeUuid"]
         for key in keys {
             if let value = normalizedBikeNo(JsonScan.findField(raw, key)) { return value }
         }
@@ -794,16 +796,17 @@ public final class MeituanApi {
         return ""
     }
 
-    /// 与 Android MainActivity.normalizeBike 一致：8 开头的 11 位 distId 先本地解码，
+    /// 与 Android MainActivity.normalizeBike 一致：8 开头且长度 ≥11 的 distId 先本地解码，
     /// 其余只接受 6～12 位纯数字，避免把内部 ID 或带字符的串当成车号。
     private static func normalizedBikeNo(_ raw: String) -> String? {
         let value = raw.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard (6...12).contains(value.count), value.isASCIIDigits else { return nil }
-        if value.count == 11, value.hasPrefix("8") {
+        guard !value.isEmpty, value != "null", value != "0", value.isASCIIDigits else { return nil }
+        if value.count >= 11, value.hasPrefix("8") {
             let decoded = DistIdDecoder.decode(value)
             if decoded.count == 10, decoded.isASCIIDigits { return decoded }
+            return nil
         }
-        return value
+        return (6...12).contains(value.count) ? value : nil
     }
 
     /// 订单开始时间（毫秒）；解析不到返回 0，调用方退回本地计时。
