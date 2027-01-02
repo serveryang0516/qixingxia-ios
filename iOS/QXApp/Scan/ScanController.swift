@@ -23,11 +23,14 @@ final class ScanController: NSObject, ObservableObject {
     var onCode: ((String) -> Void)?
 
     let session = AVCaptureSession()
-    /// 与 Android MlKitScanner 一致：不只二维码，同样这 7 种码制都识别，
-    /// 有些车型车身上贴的不是 QR，只认 QR 会扫不出来。
+    /// 与 Android MlKitScanner 一致：相册识别用这 7 种码制，
+    /// 有些车型车身上贴的不是 QR，只认 QR 会识别不出来。
     private static let symbologies: [VNBarcodeSymbology] = [
         .qr, .code128, .code39, .dataMatrix, .pdf417, .aztec, .ean13
     ]
+    /// 与 Android ScanActivity:685 一致：实时取景只收二维码，
+    /// 条码/PDF417 等交给相册识别，避免扫到车身条形码直接当成车号。
+    private static let liveSymbologies: [VNBarcodeSymbology] = [.qr]
     private var output = AVCaptureVideoDataOutput()
     private let queue = DispatchQueue(label: "qx.scan.frames")
     private let sessionQueue = DispatchQueue(label: "qx.scan.session")
@@ -195,7 +198,7 @@ extension ScanController: AVCaptureVideoDataOutputSampleBufferDelegate {
         guard now - lastAttemptTime > 0.15 else { return }
         lastAttemptTime = now
         let request = VNDetectBarcodesRequest()
-        request.symbologies = Self.symbologies
+        request.symbologies = Self.liveSymbologies
         let handler = VNImageRequestHandler(cvPixelBuffer: pixelBuffer, orientation: .right, options: [:])
         do {
             try handler.perform([request])

@@ -40,18 +40,41 @@ enum BikeAdvertisement {
             }
         }
 
-        // 与 Android bikeNoOf 一致：Service Data、设备名这两步是无条件兜底，
-        // 不先判断像不像美团车锁（否则有的批次广播会被整条丢掉）。
-        for data in serviceData {
-            if let id = findLoose81([UInt8](data)) {
+        // 与 Android BleDialog:421-422 一致：Service Data、设备名这两步兜底只对
+        // 「像美团 / 哈啰的广播」生效，避免把别的蓝牙设备的字节误解析成车号。
+        let helloName = (name ?? "").hasPrefix("HB")
+        if !helloName, isMeituanOrHello(name: name, manufacturerData: manufacturerData) {
+            for data in serviceData {
+                if let id = findLoose81([UInt8](data)) {
+                    return Result(bikeNo: id, brand: "美团", mac: "")
+                }
+            }
+            if let deviceName = name, !deviceName.isEmpty,
+               let id = findLoose81([UInt8](deviceName.utf8)) {
                 return Result(bikeNo: id, brand: "美团", mac: "")
             }
         }
-        if let deviceName = name, !deviceName.isEmpty,
-           let id = findLoose81([UInt8](deviceName.utf8)) {
-            return Result(bikeNo: id, brand: "美团", mac: "")
-        }
         return nil
+    }
+
+    /// 与 Android BleDialog.isMeituanOrHello 一致：
+    /// 名字里带 mobike/meituan/mtbike、是 HB+10 位数字，或厂商数据里出现美团公司 ID。
+    private static func isMeituanOrHello(name: String?, manufacturerData: [Data]) -> Bool {
+        if let name {
+            let lower = name.lowercased()
+            if lower.contains("mobike") || lower.contains("meituan") || lower.contains("mtbike") {
+                return true
+            }
+            if name.count == 12, name.hasPrefix("HB"), String(name.dropFirst(2)).isASCIIDigits {
+                return true
+            }
+        }
+        for raw in manufacturerData {
+            guard raw.count >= 2 else { continue }
+            let cid = Int(raw[raw.startIndex]) | (Int(raw[raw.index(after: raw.startIndex)]) << 8)
+            if isMeituanCompanyId(cid) { return true }
+        }
+        return false
     }
 
     // MARK: - 结构解析

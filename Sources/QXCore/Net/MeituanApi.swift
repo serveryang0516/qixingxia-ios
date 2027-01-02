@@ -937,13 +937,6 @@ public final class MeituanApi {
         return pricing
     }
 
-    /// 响应是否真的带计费字段；附近车辆接口通常没有，不能拿默认值把已学到的规则覆盖掉。
-    public static func hasPricing(_ raw: String?) -> Bool {
-        guard let text = raw, !text.isEmpty else { return false }
-        return text.contains("\"startPay\"") || text.contains("\"overRule\"")
-            || text.contains("\"startPriceRuleDesc\"")
-    }
-
     public static func estimateFee(_ pricing: Pricing, seconds: Double) -> Double {
         let unit = pricing.overUnitMinutes > 0 ? pricing.overUnitMinutes : 10
         let minutes = seconds / 60.0

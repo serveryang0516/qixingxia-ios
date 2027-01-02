@@ -1320,9 +1320,6 @@ final class AppModel: ObservableObject {
             setStatus("车辆校验不一致，已停止开锁", .error)
             return
         }
-        // 计费规则通常随 check 下发（与 Android 一致），不能靠附近车辆接口的默认值。
-        if MeituanApi.hasPricing(check) { pricing = MeituanApi.parsePricing(check) }
-
         let requestId = UUID().uuidString
         setStatus("正在下发开锁指令", .normal)
         let command = await api.unlockCommand(token: token, bike: bikeNo, lat: lat, lng: lng,
@@ -1336,7 +1333,9 @@ final class AppModel: ObservableObject {
             return
         }
 
-        if MeituanApi.hasPricing(command) { pricing = MeituanApi.parsePricing(command) }
+        // 与 Android MainActivity:6070-6076 一致：计费规则只取 command 回包并无条件覆盖，
+        // 回包没带字段时 parsePricing 会落回默认档（1.5 元 / 10 分钟 / 1 元每 10 分钟）。
+        pricing = MeituanApi.parsePricing(command)
         currentOrderId = MeituanApi.orderId(from: command)
         if currentOrderId.isEmpty { currentOrderId = MeituanApi.orderId(from: check) }
         currentBikeNo = bikeNo
@@ -1714,12 +1713,12 @@ final class AppModel: ObservableObject {
         let code = MeituanApi.responseCode(raw)
         if code == "0" || code == "607" {
             let btCommand = JsonScan.findField(raw, "btCommand")
-            var mac = JsonScan.findField(raw, "macAddress")
-            if mac.isEmpty { mac = JsonScan.findField(raw, "btMacAddress") }
+            // 与 Android doTempLock 一致：只读 btMacAddress，且只记录在日志里，
+            // 不把这次临停下发的 MAC 写进车号映射表（安卓同样只存内存 sBtMac）。
+            let mac = JsonScan.findField(raw, "btMacAddress")
             // 与 Android doTempLock 一致：只记录服务端下发的帧与 MAC，不额外写蓝牙帧
             tempLocked = true
             Settings.set("temp_lock_oid", currentOrderId)
-            if !mac.isEmpty && mac != "null" { bleMap.put(bikeNo: actionBikeId, mac: mac) }
             lastActionAt = Date()
             setStatus("临时锁车已受理 · 订单保持", .ok)
             Haptics.success()
@@ -1755,10 +1754,8 @@ final class AppModel: ObservableObject {
         let code = MeituanApi.responseCode(raw)
         if code == "0" || code == "102200" || code == "627" {
             let btCommand = JsonScan.findField(raw, "btCommand")
-            var mac = JsonScan.findField(raw, "macAddress")
-            if mac.isEmpty { mac = JsonScan.findField(raw, "btMacAddress") }
-            // 与 Android doTempUnlockAfterAccount 一致：只记录帧与 MAC，不额外写蓝牙帧
-            if !mac.isEmpty, mac != "null" { bleMap.put(bikeNo: actionBikeId, mac: mac) }
+            // 与 Android doTempUnlockAfterAccount 一致：只取帧长做日志，
+            // 不读 MAC、也不写车号映射表。
             tempLocked = false
             Settings.set("temp_lock_oid", "")
             // Android 在 627 分支会确保骑行计时已启动（重启后临停恢复的场景）

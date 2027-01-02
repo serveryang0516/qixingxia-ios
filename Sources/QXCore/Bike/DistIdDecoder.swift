@@ -26,8 +26,7 @@ public enum DistIdDecoder {
             guard let mapped = table[chars[i]], mapped != "?" else { return "" }
             out.append(mapped)
         }
-        guard chars[9].isASCII, chars[9].isNumber,
-              chars[10].isASCII, chars[10].isNumber else { return "" }
+        // 与 Android DistIdDecoder 一致：末两位原样搬运，不再额外校验是否为数字
         out.append(chars[9])
         out.append(chars[10])
         return out

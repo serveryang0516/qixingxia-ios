@@ -96,12 +96,13 @@ final class CoreTests: XCTestCase {
         XCTAssertEqual(DistIdDecoder.decode("123"), "")
     }
 
-    func testDistIdDecoderRejectsInvalidMappingAndNonNumericSuffix() {
+    func testDistIdDecoderMatchesAndroidSuffixHandling() {
         // X/Z 在 Android 映射表里明确对应 '?'，不能拼出带问号的车号。
         XCTAssertEqual(DistIdDecoder.decode("8X123456789"), "")
         XCTAssertEqual(DistIdDecoder.decode("8Z123456789"), "")
-        XCTAssertEqual(DistIdDecoder.decode("8123456789A"), "")
-        XCTAssertEqual(DistIdDecoder.decode("812345678９0"), "")
+        // 与 Android 一致：末两位原样搬运，不做数字校验。
+        XCTAssertEqual(DistIdDecoder.decode("8123456789A"), "837390529A")
+        XCTAssertEqual(DistIdDecoder.decode("812345678９0"), "83739052９0")
         XCTAssertEqual(DistIdDecoder.decode("81234567890"), "8373905290")
     }
 
@@ -308,9 +309,6 @@ final class CoreTests: XCTestCase {
         XCTAssertEqual(pricing.overUnitMinutes, 10)
         XCTAssertEqual(MeituanApi.estimateFee(pricing, seconds: 600), 1.5)
         XCTAssertEqual(MeituanApi.estimateFee(pricing, seconds: 1500), 2.5)
-        // 附近车辆等响应没有计费字段时，不能被默认规则覆盖。
-        XCTAssertFalse(MeituanApi.hasPricing(#"HTTP200 {"code":0,"data":{"bike":[]}}"#))
-        XCTAssertTrue(MeituanApi.hasPricing(json))
     }
 
     func testParseBikePins() {

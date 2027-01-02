@@ -270,11 +270,8 @@ public final class BleMapStore {
     static func normMac(_ value: String?) -> String {
         guard let raw = value?.trimmingCharacters(in: .whitespacesAndNewlines) else { return "" }
         if raw.isEmpty || raw.lowercased() == "null" { return "" }
-        // 只允许 ASCII 十六进制与常见分隔符，避免夹带其它字符的串被截成 12 位假 MAC。
+        // 与 Android BleMap.normMac 一致：先剔掉所有非十六进制字符，再要求正好 12 位。
         let hexSet = Set("0123456789abcdefABCDEF")
-        guard raw.allSatisfy({ hexSet.contains($0) || $0 == ":" || $0 == "-" || $0 == " " }) else {
-            return ""
-        }
         let hex = String(raw.uppercased().filter { hexSet.contains($0) })
         guard hex.count == 12 else { return "" }
         var out: [String] = []
