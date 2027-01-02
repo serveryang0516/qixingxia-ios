@@ -131,14 +131,27 @@ struct MainView: View {
             }
 
             VStack(spacing: 0) {
-                HStack {
-                    if model.compassEnabled, model.findTarget != nil { compassCard }
+                if compactHeight {
+                    // 与 Android 横屏一致：菜单栏改成顶部居中的横排（顶部 = 状态栏 + 6），
+                    // 罗盘卡片仍留在左上角。
+                    ZStack(alignment: .top) {
+                        HStack {
+                            if model.compassEnabled, model.findTarget != nil { compassCard }
+                            Spacer()
+                        }
+                        mapRail(landscape: true)
+                    }
+                    .padding(.top, QXScreenInsets.top + 6)
                     Spacer()
-                    mapRail
+                } else {
+                    HStack {
+                        if model.compassEnabled, model.findTarget != nil { compassCard }
+                        Spacer()
+                        mapRail
+                    }
+                    .padding(.top, max(70, topBarHeight + 10))
+                    Spacer()
                 }
-                .padding(.top, compactHeight ? max(56, topBarHeight + 6)
-                                           : max(70, topBarHeight + 10))
-                Spacer()
             }
             .padding(.horizontal, compactHeight ? 8 : 12)
 
@@ -412,9 +425,31 @@ struct MainView: View {
         DispatchQueue.main.asyncAfter(deadline: .now() + 4, execute: task)
     }
 
-    private var mapRail: some View {
-        VStack(spacing: 0) {
-            railButton("P点") {
+    private var mapRail: some View { mapRail(landscape: false) }
+
+    /// 与 Android applyOrientationLayout 一致：竖屏是右侧 58 宽竖排，
+    /// 横屏改成顶部居中横排（高 40、每格 44 宽、11 号字、1×20 竖分隔线）。
+    private func mapRail(landscape: Bool) -> some View {
+        Group {
+            if landscape {
+                HStack(spacing: 0) { railItems(landscape: true) }
+            } else {
+                VStack(spacing: 0) { railItems(landscape: false) }
+            }
+        }
+        .padding(.horizontal, landscape ? 5 : 3)
+        .padding(.vertical, landscape ? 3 : 5)
+        .frame(width: landscape ? nil : 58)
+        .frame(height: landscape ? 40 : nil)
+        .background(Color.white.opacity(0.97), in: RoundedRectangle(cornerRadius: 22))
+        .qxEdge(22)
+        .opacity(account.hasLocalAccount ? 1 : 0.45)
+        .disabled(!account.hasLocalAccount)
+    }
+
+    @ViewBuilder
+    private func railItems(landscape: Bool) -> some View {
+            railButton("P点", landscape: landscape) {
                 // 与 Android loadFencesManual 一致：无 Token / 无进行中订单都不发请求
                 // Android 这两句走 setMapState（底部「地图：xxx」），不进顶部 tvState
                 guard !model.meituanToken.isEmpty else {
@@ -434,19 +469,19 @@ struct MainView: View {
                     model.mapStateText = refreshed ? "地图：P 点已刷新" : "地图：未获取到最新 P 点，已保留现有围栏"
                 }
             }
-            railDivider
-            railButton("图层") {
+            railDivider(landscape: landscape)
+            railButton("图层", landscape: landscape) {
                 model.satellite.toggle()
                 Settings.set("map_satellite", model.satellite)
                 // 与 Android toggleLayer 一致：切换后写一条运行日志
                 model.log(model.satellite ? "切换到卫星图" : "切换到标准图")
             }
-            railDivider
-            railButton("罗盘", active: model.compassEnabled) { model.toggleCompass() }
-            railDivider
-            railButton("列表") { sheet = .bikeList }
-            railDivider
-            railButton("蓝牙") {
+            railDivider(landscape: landscape)
+            railButton("罗盘", active: model.compassEnabled, landscape: landscape) { model.toggleCompass() }
+            railDivider(landscape: landscape)
+            railButton("列表", landscape: landscape) { sheet = .bikeList }
+            railDivider(landscape: landscape)
+            railButton("蓝牙", landscape: landscape) {
                 // 与 Android btnBle 一致：蓝牙没开/没授权就直接拦在入口，不打开蓝牙列表
                 guard model.lock.bluetoothReady else {
                     model.statusText = model.lock.bluetoothStateMessage
@@ -458,38 +493,32 @@ struct MainView: View {
             .disabled(model.payBlocked)
             // 与 Android applyPayBlockUi 一致：未支付时蓝牙入口同样置灰到 0.45
             .opacity(model.payBlocked ? 0.45 : 1)
-            railDivider
-            railButton("设置") { sheet = .settings }
-            railDivider
-            railButton("账单") { sheet = .bills }
-        }
-        .padding(.horizontal, 3)
-        .padding(.vertical, 5)
-        .frame(width: 58)
-        .background(Color.white.opacity(0.97), in: RoundedRectangle(cornerRadius: 22))
-        .qxEdge(22)
-        .opacity(account.hasLocalAccount ? 1 : 0.45)
-        .disabled(!account.hasLocalAccount)
+            railDivider(landscape: landscape)
+            railButton("设置", landscape: landscape) { sheet = .settings }
+            railDivider(landscape: landscape)
+            railButton("账单", landscape: landscape) { sheet = .bills }
     }
 
-    private var railDivider: some View {
+    private func railDivider(landscape: Bool) -> some View {
         Rectangle()
             .fill(Color.black.opacity(0.07))
-            .frame(height: 1)
-            .padding(.horizontal, 12)
-            .padding(.vertical, 2)
+            .frame(width: landscape ? 1 : nil, height: landscape ? 20 : 1)
+            .padding(.horizontal, landscape ? 1 : 12)
+            .padding(.vertical, landscape ? 0 : 2)
     }
 
-    private func railButton(_ title: String, active: Bool = false,
+    private func railButton(_ title: String, active: Bool = false, landscape: Bool = false,
                             action: @escaping () -> Void) -> some View {
         Button {
             action()
         } label: {
             Text(title)
-                .font(.system(size: 12, weight: .bold))
+                .font(.system(size: landscape ? 11 : 12, weight: .bold))
                 .foregroundColor(QXColor.text)
-                .frame(maxWidth: .infinity)
-                .frame(height: 34)
+                .frame(width: landscape ? 44 : nil)
+                .frame(maxWidth: landscape ? nil : .infinity)
+                .frame(height: landscape ? nil : 34)
+                .frame(maxHeight: landscape ? .infinity : nil)
                 // 与 Android 一致：开启态只用美团黄底 + 浅灰描边反馈，文案不变。
                 .background(active ? QXColor.yellow : Color.clear,
                             in: RoundedRectangle(cornerRadius: 14))
@@ -560,8 +589,11 @@ struct MainView: View {
                     foldHandle
                         .offset(y: -26)
                 }
-                // 横屏时屏幕高度只有 300 多，卡片限宽靠右，左边留出地图
-                .frame(maxWidth: compactHeight ? 460 : .infinity, alignment: .trailing)
+                // 横屏时屏幕高度只有 300 多：与 Android 一样卡片限宽靠右（屏宽 50%，上限 480）
+                .frame(maxWidth: compactHeight
+                       ? min(UIScreen.main.bounds.width * 0.5, 480)
+                       : .infinity,
+                       alignment: .trailing)
                 .padding(.horizontal, compactHeight ? 12 : 12)
                 .padding(.bottom, compactHeight ? 6 : 10)
                 .transition(.move(edge: .bottom))
@@ -717,7 +749,8 @@ struct MainView: View {
                     .foregroundColor(model.inputBikeNo.isEmpty ? Color(red: 0xB0 / 255, green: 0xB4 / 255, blue: 0xBB / 255) : QXColor.text)
                     .frame(maxWidth: .infinity, alignment: .leading)
                     .padding(.horizontal, 14)
-                    .padding(.vertical, 12)
+                    // 与 Android 竖屏 12 / 横屏 8 一致
+                    .padding(.vertical, compactHeight ? 8 : 12)
                     .background(Color.white, in: RoundedRectangle(cornerRadius: 14))
                     // Android etBike 的描边单独写成 0xFFE8E9EB，比其他功能框的 E3E5E9 略浅
                     .overlay(RoundedRectangle(cornerRadius: 14)
@@ -763,8 +796,9 @@ struct MainView: View {
                 .frame(maxWidth: .infinity)
                 .padding(.top, 6)
         }
-        .padding(.horizontal, 16)
-        .padding(.top, 24)
+        // 与 Android 一致：竖屏 16/24，横屏压到 12/18（applyOrientationLayout）
+        .padding(.horizontal, compactHeight ? 12 : 16)
+        .padding(.top, compactHeight ? 18 : 24)
         .background(Color.white, in: RoundedRectangle(cornerRadius: 20))
         .qxEdge(20)
         // 与 Android card 的点击一致：轻点卡片空白处直接收起（按钮会先吃掉自己的点击）
@@ -1097,28 +1131,30 @@ struct UpdatePromptDialog: View {
                 Text(message).font(.system(size: 14))
                     .foregroundColor(Color(red: 0x5B / 255, green: 0x5F / 255, blue: 0x69 / 255))
                     .lineSpacing(4).frame(maxWidth: .infinity, alignment: .leading).padding(.top, 12)
-                VStack(spacing: 10) {
-                    HStack(spacing: 10) {
-                        Button {
-                            onLater()
-                        } label: {
-                            Text("稍后").font(.system(size: 16))
-                                .foregroundColor(Color(red: 0x5B / 255, green: 0x5F / 255, blue: 0x69 / 255))
-                                .frame(maxWidth: .infinity).frame(height: 44)
-                                .background(Color(red: 0xF2 / 255, green: 0xF3 / 255, blue: 0xF5 / 255), in: RoundedRectangle(cornerRadius: 22)).qxEdge(22)
-                        }
-                        .buttonStyle(QXPressStyle())
-                        Button {
-                            onIgnore()
-                        } label: {
-                            Text("忽略此版本").font(.system(size: 16))
-                                .foregroundColor(Color(red: 0x5B / 255, green: 0x5F / 255, blue: 0x69 / 255))
-                                .frame(maxWidth: .infinity).frame(height: 44)
-                                .background(Color(red: 0xF2 / 255, green: 0xF3 / 255, blue: 0xF5 / 255), in: RoundedRectangle(cornerRadius: 22)).qxEdge(22)
-                        }
-                        .buttonStyle(QXPressStyle())
+                // 与 Android showMeituanDialog 的「次按钮 + 第三按钮」两段式一致：
+                // 次按钮是 46 高 r24 灰底胶囊，第三按钮是下方 13 号灰字链（padding 12/2）。
+                // iOS 不能安装安卓包，所以没有对应的「下载并安装」主按钮。
+                VStack(spacing: 0) {
+                    Button {
+                        onLater()
+                    } label: {
+                        Text("稍后").font(.system(size: 16))
+                            .foregroundColor(Color(red: 0x5B / 255, green: 0x5F / 255, blue: 0x69 / 255))
+                            .frame(maxWidth: .infinity).frame(height: 46)
+                            .background(Color(red: 0xF2 / 255, green: 0xF3 / 255, blue: 0xF5 / 255), in: RoundedRectangle(cornerRadius: 24)).qxEdge(24)
                     }
-                }.padding(.top, 18)
+                    .buttonStyle(QXPressStyle())
+                    Button {
+                        onIgnore()
+                    } label: {
+                        Text("忽略此版本").font(.system(size: 13))
+                            .foregroundColor(Color(red: 0x8A / 255, green: 0x8F / 255, blue: 0x99 / 255))
+                            .frame(maxWidth: .infinity)
+                            .padding(.top, 12).padding(.bottom, 2)
+                    }
+                    .buttonStyle(QXPressStyle())
+                }
+                .padding(.top, 18)
             }
             .padding(.horizontal, 22).padding(.top, 22).padding(.bottom, 18)
             .background(Color.white, in: RoundedRectangle(cornerRadius: 20)).qxEdge(20)
