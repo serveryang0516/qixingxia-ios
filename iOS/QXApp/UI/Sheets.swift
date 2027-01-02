@@ -1878,6 +1878,8 @@ struct AboutSheet: View {
     @State private var saveMessage = ""
     /// 与 Android AboutDialog.INK 一致：#24282F（比主界面 #1F2129 略浅）
     private static let ink = Color(red: 0x24 / 255, green: 0x28 / 255, blue: 0x2F / 255)
+    /// 与 Android AboutDialog.GREY 一致：元信息标签、赞赏码提示、页脚统一 0xFF8A8F99
+    private static let grey = Color(red: 0x8A / 255, green: 0x8F / 255, blue: 0x99 / 255)
 
     var body: some View {
         AndroidDialog(widthRatio: 0.96, heightRatio: 0.9, placement: .bottom, cornerRadius: 26,
@@ -1924,7 +1926,8 @@ struct AboutSheet: View {
             }.padding(.top, 14)
             Text("v6.60 稳定版").font(.system(size: 20, weight: .bold)).foregroundColor(Self.ink).padding(.top, 16)
             Text("美团电单车工具：扫码找车、开锁骑行、账单查询，一屏看清。")
-                .font(.system(size: 13)).foregroundColor(Color(red: 0x5B / 255, green: 0x5F / 255, blue: 0x69 / 255)).padding(.top, 8)
+                .font(.system(size: 13)).foregroundColor(Color(red: 0x5B / 255, green: 0x5F / 255, blue: 0x69 / 255))
+                .lineSpacing(4).padding(.top, 8)
             VStack(spacing: 0) {
                 metaRow("应用包名", DeviceInfo.bundleId, false)
                 // 与 Android installedVersion 一致：读真实安装包版本，不写死
@@ -1965,21 +1968,22 @@ struct AboutSheet: View {
             bullet("「去支付」直达美团对应订单")
             section("赞赏支持")
             Text("如果这个工具帮到你，可以长按下面的赞赏码保存到相册，扫码请作者喝杯水。")
-                .font(.system(size: 13)).foregroundColor(Color(red: 0x5B / 255, green: 0x5F / 255, blue: 0x69 / 255)).padding(.top, 4)
+                .font(.system(size: 13)).foregroundColor(Color(red: 0x5B / 255, green: 0x5F / 255, blue: 0x69 / 255))
+                .lineSpacing(3).padding(.top, 4)
             if let image = UIImage(named: "reward_qr") {
                 Image(uiImage: image).resizable().scaledToFit().frame(width: 220).padding(6)
                     .background(Color(red: 1, green: 0xFD / 255, blue: 0xF6 / 255), in: RoundedRectangle(cornerRadius: 16)).qxEdge(16)
                     .frame(maxWidth: .infinity).padding(.top, 12)
                     .onLongPressGesture { PhotoSaver.save(image, savedText: "赞赏码已保存到相册", deniedText: "请先允许存储权限，再长按保存") { saveMessage = $0 } }
-                Text("长按赞赏码保存到相册").font(.system(size: 11)).foregroundColor(QXColor.sub)
+                Text("长按赞赏码保存到相册").font(.system(size: 11)).foregroundColor(Self.grey)
                     .frame(maxWidth: .infinity).padding(.top, 8)
             } else {
                 // 与 Android AboutDialog 一致：赞赏码资源缺失时提示
                 Text("赞赏码读取失败").font(.system(size: 11)).foregroundColor(QXColor.red)
                     .frame(maxWidth: .infinity).padding(.top, 12)
             }
-            if !saveMessage.isEmpty { Text(saveMessage).font(.system(size: 11)).foregroundColor(QXColor.sub).padding(.top, 6) }
-            Text("骑行侠 · 美团电单车工具").font(.system(size: 11)).foregroundColor(QXColor.sub)
+            if !saveMessage.isEmpty { Text(saveMessage).font(.system(size: 11)).foregroundColor(Self.grey).padding(.top, 6) }
+            Text("骑行侠 · 美团电单车工具").font(.system(size: 11)).foregroundColor(Self.grey)
                 .frame(maxWidth: .infinity).padding(.top, 18)
         }
         .padding(.horizontal, 20).padding(.top, 18).padding(.bottom, 22)
@@ -1998,7 +2002,7 @@ struct AboutSheet: View {
         VStack(spacing: 0) {
             if divider { Rectangle().fill(Color(red: 0xF0 / 255, green: 0xF1 / 255, blue: 0xF3 / 255)).frame(height: 1) }
             HStack(spacing: 0) {
-                Text(name).frame(width: 76, alignment: .leading).foregroundColor(QXColor.sub)
+                Text(name).frame(width: 76, alignment: .leading).foregroundColor(Self.grey)
                 Text(value).foregroundColor(Self.ink).frame(maxWidth: .infinity, alignment: .leading)
             }.font(.system(size: 13)).padding(.vertical, 11)
         }
@@ -2013,6 +2017,8 @@ struct AboutSheet: View {
 
     private func bullet(_ text: String) -> some View {
         Text("· \(text)").font(.system(size: 13)).foregroundColor(Color(red: 0x5B / 255, green: 0x5F / 255, blue: 0x69 / 255))
+            // 与 Android AboutDialog.bullet 一致：行距 3、上距 4
+            .lineSpacing(3)
             .frame(maxWidth: .infinity, alignment: .leading).padding(.top, 4)
     }
 }
