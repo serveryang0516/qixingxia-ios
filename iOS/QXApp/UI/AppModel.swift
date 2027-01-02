@@ -292,11 +292,10 @@ final class AppModel: ObservableObject {
             dropPoint = GeoPoint(lat: lat, lng: lng)
             log("还车点保持原位置，不随定位移动")
         }
-        // 与 Android restoreDrop 一致：没有历史还车点时，以当前定位为参考找最近的 P 点中心，
-        // 没有围栏才用当前坐标。绝不能用固定的长兴岛默认点：用户在外地还车时，
-        // 红点会停在大连瓦房店长兴岛，提交上去的还是两千多公里外的坐标。
-        if dropPoint == nil, let fix = location.gcj {
-            restoreDropIfNeeded(at: GeoPoint(lat: fix.lat, lng: fix.lng))
+        // 与 Android restoreDrop 一致：没有历史还车点时，以默认坐标（大连 39.5072782,121.3251621）
+        // 为参考找最近的 P 点中心，没有围栏就落在默认坐标本身；等定位到达后不再挪动。
+        if dropPoint == nil {
+            restoreDropIfNeeded(at: GeoPoint(lat: 39.5072782, lng: 121.3251621))
         }
         // 与 Android macOwnerMismatch 一致：广播内嵌 MAC 已归属别的车号时丢弃这条广播
         lock.onLog = { [weak self] text in self?.log(text) }
@@ -328,10 +327,9 @@ final class AppModel: ObservableObject {
                 self.loggedFirstFix = true
                 let accuracy = self.location.accuracy > 0 ? " (±\(Int(self.location.accuracy))m)" : ""
                 self.log("首次定位 \(self.location.latText),\(self.location.lngText)\(accuracy) [系统]")
-                // 与 Android restoreDrop 一致：没有历史还车点时，等首次定位后
-                // 以当前坐标找最近的 P 点，不能提前用固定的长兴岛默认点。
-                if let fix = self.location.gcj {
-                    self.restoreDropIfNeeded(at: GeoPoint(lat: fix.lat, lng: fix.lng))
+                // 与 Android applyLocation 一致：启动时红点已经初始化过，定位到达后保持原位。
+                if self.dropPoint != nil {
+                    self.log("还车点保持原位置，不随定位移动")
                 }
             }
             self.checkNearbyBike()
