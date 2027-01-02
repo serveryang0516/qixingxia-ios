@@ -500,8 +500,22 @@ struct LoginSheet: View {
                     .background(QXColor.row, in: RoundedRectangle(cornerRadius: 11)).qxEdge(11)
                     .padding(.bottom, 10)
 
+                    // 与 Android LoginDialog:239-247 一致：忘记密码单独一行右对齐，位于提示与输入框之上
+                    HStack(spacing: 0) {
+                        Spacer(minLength: 0)
+                        Button("忘记密码？") { showReset = true }
+                            .font(.system(size: 12))
+                            .foregroundColor(Color(red: 0x8A / 255, green: 0x6D / 255, blue: 0))
+                            .padding(.horizontal, 4).padding(.top, 8).padding(.bottom, 2)
+                    }
+
+                    // 与 Android LoginDialog 的 tvTip 一致：提示条在手机号输入框上方
+                    Text(tip).font(.system(size: 11)).foregroundColor(QXColor.sub)
+                        .multilineTextAlignment(.center)
+                        .frame(maxWidth: .infinity).padding(.top, 8).padding(.bottom, 4)
+
                     inputField(placeholder: "请输入美团账号手机号", text: $phone, keyboard: .numberPad)
-                        .padding(.bottom, 8)
+                        .padding(.top, 4)
                     if mode == 0 {
                         HStack(spacing: 8) {
                             inputField(placeholder: "短信验证码", text: $code, keyboard: .numberPad)
@@ -511,13 +525,16 @@ struct LoginSheet: View {
                                 Text(countdown > 0 ? "\(countdown)s" : "发送验证码")
                                     .font(.system(size: 12, weight: .bold)).foregroundColor(QXColor.text)
                                     .frame(width: 104, height: 46)
-                                    .background(QXColor.yellow, in: RoundedRectangle(cornerRadius: 23)).qxEdge(23)
+                                    // 与 Android LoginDialog:267 一致：发送按钮是 dp(12) 圆角，不是胶囊
+                                    .background(QXColor.yellow, in: RoundedRectangle(cornerRadius: 12)).qxEdge(12)
                                     .opacity(busy || countdown > 0 ? 0.5 : 1)
                             }
                             .disabled(busy || countdown > 0)
                         }
+                        .padding(.top, 10)
                     } else {
                         inputField(placeholder: "登录密码", text: $password, keyboard: .default, secure: true)
+                            .padding(.top, 10)
                     }
 
                     Button {
@@ -528,29 +545,17 @@ struct LoginSheet: View {
                             .background(QXColor.yellow, in: RoundedRectangle(cornerRadius: 25)).qxEdge(25)
                     }
                     .disabled(busy)
-                    .padding(.top, 10)
+                    .padding(.top, 14)
 
-                    HStack(spacing: 16) {
-                        Button(webVisible ? "收起美团登录页" : "显示美团登录页（风控时手动操作）") {
-                            webVisible.toggle()
-                            // 与 Android LoginDialog:678 一致：展开网页后提示手动完成验证
-                            if webVisible { tip = "请在网页里手动完成验证" }
-                        }
-                        .font(.system(size: 11))
-                        .foregroundColor(Color(red: 0x8A / 255, green: 0x6D / 255, blue: 0))
-                        Button("忘记密码？") { showReset = true }
-                            .font(.system(size: 12))
-                            .foregroundColor(Color(red: 0x8A / 255, green: 0x6D / 255, blue: 0))
-                        if !model.meituanToken.isEmpty {
-                            Button("退出登录") {
-                                model.clearMeituanLogin()
-                                model.setStatus("已退出登录，Token 已清除", .normal)
-                                MeituanLoginView.clearMeituanCookies { dismiss() }
-                            }
-                            .font(.system(size: 13)).foregroundColor(QXColor.sub)
-                        }
+                    // 与 Android LoginDialog:315-329 一致：退出登录是登录按钮下方的独立整行，未登录时同样显示
+                    Button {
+                        model.clearMeituanLogin()
+                        model.setStatus("已退出登录，Token 已清除", .normal)
+                        MeituanLoginView.clearMeituanCookies { dismiss() }
+                    } label: {
+                        Text("退出登录").font(.system(size: 13)).foregroundColor(QXColor.sub)
+                            .frame(maxWidth: .infinity).padding(.top, 12).padding(.bottom, 4)
                     }
-                    .padding(.top, 8)
 
                     // 与 Android toggleWebVisible 一致：收起时只把高度压到 60pt 并透明，
                     // 不把视图从层级里摘掉。摘掉会重建 WKWebView，登录态和页面里的脚本
@@ -561,10 +566,16 @@ struct LoginSheet: View {
                         .frame(height: webVisible ? webHeight : 60)
                         .opacity(webVisible ? 1 : 0)
                         .clipShape(RoundedRectangle(cornerRadius: 12))
-                        .padding(.top, 8)
-                    Text(tip).font(.system(size: 11)).foregroundColor(QXColor.sub)
-                        .multilineTextAlignment(.center)
-                        .frame(maxWidth: .infinity).padding(.top, 8)
+
+                    // 与 Android btnShowWeb 一致：收起/展示入口是网页下方居中的小字
+                    Button(webVisible ? "收起美团登录页" : "显示美团登录页（风控时手动操作）") {
+                        webVisible.toggle()
+                        // 与 Android LoginDialog:678 一致：展开网页后提示手动完成验证
+                        if webVisible { tip = "请在网页里手动完成验证" }
+                    }
+                    .font(.system(size: 11))
+                    .foregroundColor(Color(red: 0x8A / 255, green: 0x6D / 255, blue: 0))
+                    .frame(maxWidth: .infinity).padding(.top, 10).padding(.bottom, 2)
                 }
                 .padding(.horizontal, 18).padding(.vertical, 14)
                 .background(GeometryReader { geo in
@@ -1868,18 +1879,56 @@ struct AboutSheet: View {
 }
 
 struct AboutHeroArt: View {
+    private static let ink = Color(red: 0x3A / 255, green: 0x33 / 255, blue: 0x25 / 255)
+    private static let pinFill = Color(red: 1, green: 0xF3 / 255, blue: 0xC4 / 255)
+
     var body: some View {
         GeometryReader { geo in
-            Path { path in
-                let w = geo.size.width, h = geo.size.height
-                path.move(to: CGPoint(x: -10, y: h * 0.62))
-                path.addCurve(to: CGPoint(x: w * 0.66, y: h * 0.5), control1: CGPoint(x: w * 0.22, y: h * 0.3), control2: CGPoint(x: w * 0.42, y: h * 0.94))
-                path.addCurve(to: CGPoint(x: w + 10, y: h * 0.16), control1: CGPoint(x: w * 0.8, y: h * 0.24), control2: CGPoint(x: w * 0.92, y: h * 0.4))
-            }.stroke(Color.white.opacity(0.4), style: StrokeStyle(lineWidth: 2, lineCap: .round))
-            Circle().fill(Color(red: 1, green: 0xF3 / 255, blue: 0xC4 / 255)).frame(width: 26, height: 26)
-                .position(x: geo.size.width * 0.5, y: geo.size.height * 0.12)
-            Circle().fill(Color(red: 0xB0 / 255, green: 0x8A / 255, blue: 0)).frame(width: 12, height: 12)
-                .position(x: geo.size.width * 0.5, y: geo.size.height * 0.12)
+            let w = geo.size.width, h = geo.size.height
+            ZStack {
+                // 与 Android AboutDialog.HeroArt 一致：两条淡色路线
+                Path { path in
+                    path.move(to: CGPoint(x: -10, y: h * 0.62))
+                    path.addCurve(to: CGPoint(x: w * 0.66, y: h * 0.5), control1: CGPoint(x: w * 0.22, y: h * 0.3), control2: CGPoint(x: w * 0.42, y: h * 0.94))
+                    path.addCurve(to: CGPoint(x: w + 10, y: h * 0.16), control1: CGPoint(x: w * 0.8, y: h * 0.24), control2: CGPoint(x: w * 0.92, y: h * 0.4))
+                }.stroke(Color.white.opacity(0.4), style: StrokeStyle(lineWidth: 2, lineCap: .round))
+                Path { path in
+                    path.move(to: CGPoint(x: -10, y: h * 0.2))
+                    path.addCurve(to: CGPoint(x: w * 0.48, y: h * 0.28), control1: CGPoint(x: w * 0.18, y: h * 0.34), control2: CGPoint(x: w * 0.3, y: h * 0.08))
+                }.stroke(Color.white.opacity(0.4), style: StrokeStyle(lineWidth: 2, lineCap: .round))
+
+                // 电池：40×19 描边，右侧电极，内部两段电量
+                Canvas { context, _ in
+                    let bx = w * 0.2, by = h * 0.4
+                    let bw: CGFloat = 40, bh: CGFloat = 19
+                    context.stroke(Path(roundedRect: CGRect(x: bx, y: by, width: bw, height: bh), cornerRadius: 4),
+                                   with: .color(Self.ink), lineWidth: 2)
+                    var terminal = Path()
+                    terminal.move(to: CGPoint(x: bx + bw + 1, y: by + bh * 0.32))
+                    terminal.addLine(to: CGPoint(x: bx + bw + 1, y: by + bh * 0.68))
+                    context.stroke(terminal, with: .color(Self.ink), lineWidth: 2)
+                    context.fill(Path(roundedRect: CGRect(x: bx + 3, y: by + 3,
+                                                          width: bw * 0.46 - 3, height: bh - 6), cornerRadius: 2),
+                                 with: .color(Self.ink))
+                    context.fill(Path(roundedRect: CGRect(x: bx + bw * 0.52, y: by + 3,
+                                                          width: bw * 0.48 - 3, height: bh - 6), cornerRadius: 2),
+                                 with: .color(Self.ink))
+                }
+
+                // 定位针：外圈 + 内点 + 下方三角
+                Circle().fill(Self.pinFill).frame(width: 26, height: 26)
+                    .position(x: w * 0.5, y: h * 0.12)
+                Circle().fill(Color(red: 0xB0 / 255, green: 0x8A / 255, blue: 0))
+                    .frame(width: 12, height: 12)
+                    .position(x: w * 0.5, y: h * 0.12)
+                Path { path in
+                    let px = w * 0.5, py = h * 0.12
+                    path.move(to: CGPoint(x: px - 6, y: py + 5))
+                    path.addLine(to: CGPoint(x: px + 6, y: py + 5))
+                    path.addLine(to: CGPoint(x: px, y: py + 16))
+                    path.closeSubpath()
+                }.fill(Self.pinFill)
+            }
         }
     }
 }
@@ -1891,6 +1940,8 @@ struct QrCodeSheet: View {
     @State private var bikeNo: String
     @State private var generatedNo = ""
     @State private var saveMessage = ""
+    /// 与 Android QrGenDialog 的 tip 文案一致：生成成功后固定为「已生成，可点…」
+    @State private var tip = "只支持 10 位数字编号，生成内容与车身二维码一致"
     @State private var rendered: UIImage?
     @FocusState private var inputFocused: Bool
     private let direct: Bool
@@ -1934,7 +1985,7 @@ struct QrCodeSheet: View {
                         .frame(maxWidth: 300).padding(.top, 12)
                         .background(Color.white, in: RoundedRectangle(cornerRadius: 14)).qxEdge(14)
                 }
-                Text(generatedNo.isEmpty ? "只支持 10 位数字编号，生成内容与车身二维码一致" : direct ? "车辆 \(generatedNo) · 可保存到相册" : "已生成，可点「保存到相册」")
+                Text(tip)
                     .font(.system(size: 11)).foregroundColor(QXColor.sub).multilineTextAlignment(.center)
                     .frame(maxWidth: .infinity).padding(.top, 10)
                 HStack(spacing: 10) {
@@ -1962,9 +2013,15 @@ struct QrCodeSheet: View {
         .onAppear {
             if direct {
                 generatedNo = bikeNo
-                // Android 直连模式同样走生成按钮的失败分支
-                if let image = makeExportImage(bikeNo) { rendered = image }
-                else { saveMessage = "生成失败：图像编码失败" }
+                // 与 Android QrGenDialog:205/229 一致：直连模式先写「车辆 X · 可保存到相册」，
+                // 随后自动生成成功会把提示覆盖成「已生成，可点「保存到相册」」。
+                tip = "车辆 \(bikeNo) · 可保存到相册"
+                if let image = makeExportImage(bikeNo) {
+                    rendered = image
+                    tip = "已生成，可点「保存到相册」"
+                } else {
+                    saveMessage = "生成失败：图像编码失败"
+                }
             }
         }
     }
@@ -1982,6 +2039,7 @@ struct QrCodeSheet: View {
         }
         // 二维码只在生成时渲染一次，避免每次界面刷新都在主线程重算。
         rendered = image
+        tip = "已生成，可点「保存到相册」"
     }
 
     private func qrImage(_ code: String) -> UIImage? {
