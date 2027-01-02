@@ -29,6 +29,8 @@ struct AppMapView: View {
     /// 与 Android MainActivity:355-362 的 setOnMapTouch 一致：用户一旦重新操作地图，
     /// 就解除「刚选过车」的准星保护，否则拖到别的车上压准星也选不中。
     var onMapTouched: () -> Void
+    /// 与 Android enableTapToPlaceDrop 一致：点地图只提示，不移动还车点。
+    var onMapTapped: () -> Void
 
     var body: some View {
         #if canImport(MAMapKit)
@@ -50,7 +52,9 @@ struct AppMapView: View {
             onDropMoved: onDropMoved,
             onMapCenter: onMapCenter,
             onMapMetrics: onMapMetrics,
-            onNoBikeAtCrosshair: onNoBikeAtCrosshair
+            onNoBikeAtCrosshair: onNoBikeAtCrosshair,
+            onMapTouched: onMapTouched,
+            onMapTapped: onMapTapped
         )
         #else
         BikeMapView(
@@ -72,7 +76,8 @@ struct AppMapView: View {
             onMapCenter: onMapCenter,
             onMapMetrics: onMapMetrics,
             onNoBikeAtCrosshair: onNoBikeAtCrosshair,
-            onMapTouched: onMapTouched
+            onMapTouched: onMapTouched,
+            onMapTapped: onMapTapped
         )
         #endif
     }
@@ -125,6 +130,8 @@ struct AMapBikeMapView: UIViewRepresentable {
     var onMapMetrics: (Double, Double, Double) -> Void
     var onNoBikeAtCrosshair: () -> Void
     var onMapTouched: () -> Void
+    /// 与 Android enableTapToPlaceDrop 一致：点地图只提示，不移动还车点。
+    var onMapTapped: () -> Void
 
     func makeUIView(context: Context) -> MAMapView {
         AMapBridge.configureIfNeeded()
@@ -155,7 +162,7 @@ struct AMapBikeMapView: UIViewRepresentable {
         context.coordinator.updateCallbacks(
             onSelectBike: onSelectBike, onDropMoved: onDropMoved, onMapCenter: onMapCenter,
             onMapMetrics: onMapMetrics, onNoBikeAtCrosshair: onNoBikeAtCrosshair,
-            onMapTouched: onMapTouched)
+            onMapTouched: onMapTouched, onMapTapped: onMapTapped)
         context.coordinator.apply(userPoint: userPoint, bikes: bikes, fences: fences,
                                   bleBikes: bleBikes, bikeRenderVersion: bikeRenderVersion,
                                   selectedDistId: selectedDistId,
@@ -168,7 +175,7 @@ struct AMapBikeMapView: UIViewRepresentable {
     func makeCoordinator() -> Coordinator {
         Coordinator(onSelectBike: onSelectBike, onDropMoved: onDropMoved, onMapCenter: onMapCenter,
                     onMapMetrics: onMapMetrics, onNoBikeAtCrosshair: onNoBikeAtCrosshair,
-                    onMapTouched: onMapTouched)
+                    onMapTouched: onMapTouched, onMapTapped: onMapTapped)
     }
 
     static var initialRegion: MACoordinateRegion {
@@ -189,6 +196,7 @@ struct AMapBikeMapView: UIViewRepresentable {
         private var onMapMetrics: (Double, Double, Double) -> Void
         private var onNoBikeAtCrosshair: () -> Void
         private var onMapTouched: () -> Void
+        private var onMapTapped: () -> Void
 
         private var bikeAnnotations: [String: MAPointAnnotation] = [:]
         private var bikeModels: [ObjectIdentifier: (pin: BikePin, count: Int, selected: Bool, ble: Bool)] = [:]
@@ -240,13 +248,15 @@ struct AMapBikeMapView: UIViewRepresentable {
              onMapCenter: @escaping (GeoPoint) -> Void,
              onMapMetrics: @escaping (Double, Double, Double) -> Void,
              onNoBikeAtCrosshair: @escaping () -> Void,
-             onMapTouched: @escaping () -> Void) {
+             onMapTouched: @escaping () -> Void,
+             onMapTapped: @escaping () -> Void) {
             self.onSelectBike = onSelectBike
             self.onDropMoved = onDropMoved
             self.onMapCenter = onMapCenter
             self.onMapMetrics = onMapMetrics
             self.onNoBikeAtCrosshair = onNoBikeAtCrosshair
             self.onMapTouched = onMapTouched
+            self.onMapTapped = onMapTapped
         }
 
         func updateCallbacks(onSelectBike: @escaping (BikePin, Bool) -> Void,
@@ -254,13 +264,15 @@ struct AMapBikeMapView: UIViewRepresentable {
                              onMapCenter: @escaping (GeoPoint) -> Void,
                              onMapMetrics: @escaping (Double, Double, Double) -> Void,
                              onNoBikeAtCrosshair: @escaping () -> Void,
-                             onMapTouched: @escaping () -> Void) {
+                             onMapTouched: @escaping () -> Void,
+                             onMapTapped: @escaping () -> Void) {
             self.onSelectBike = onSelectBike
             self.onDropMoved = onDropMoved
             self.onMapCenter = onMapCenter
             self.onMapMetrics = onMapMetrics
             self.onNoBikeAtCrosshair = onNoBikeAtCrosshair
             self.onMapTouched = onMapTouched
+            self.onMapTapped = onMapTapped
         }
 
         func apply(userPoint: GeoPoint?, bikes: [BikePin], fences: [Fence],
@@ -698,6 +710,12 @@ struct AMapBikeMapView: UIViewRepresentable {
                   let model = bikeModels[ObjectIdentifier(annotation)] else { return }
             lastAutoId = model.pin.distId
             onSelectBike(model.pin, true)
+        }
+
+        /// 与 Android enableTapToPlaceDrop 的 OnMapClickListener 一致：点空白地图只提示，
+        /// 不移动还车点（避免误触）；点在车标上不会走到这里。
+        func mapView(_ mapView: MAMapView!, didSingleTappedAt coordinate: CLLocationCoordinate2D) {
+            onMapTapped()
         }
 
         func mapView(_ mapView: MAMapView!, annotationView view: MAAnnotationView!,

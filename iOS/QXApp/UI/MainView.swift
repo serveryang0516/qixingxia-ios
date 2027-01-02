@@ -90,7 +90,9 @@ struct MainView: View {
                     model.mapHeight = height
                 },
                 onNoBikeAtCrosshair: { model.setStatus("准星附近没有车辆，拖动地图再试", .error) },
-                onMapTouched: { model.mapTouchedByUser() }
+                onMapTouched: { model.mapTouchedByUser() },
+                // 与 Android enableTapToPlaceDrop 一致：点地图只写日志提示，不移动还车点
+                onMapTapped: { model.log("点地图不移动还车点，可直接拖动红点") }
             )
             .ignoresSafeArea()
 

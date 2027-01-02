@@ -28,6 +28,8 @@ struct BikeMapView: UIViewRepresentable {
     var onMapMetrics: (Double, Double, Double) -> Void
     var onNoBikeAtCrosshair: () -> Void
     var onMapTouched: () -> Void
+    /// 与 Android enableTapToPlaceDrop 一致：点地图只提示，不移动还车点。
+    var onMapTapped: () -> Void
 
     func makeUIView(context: Context) -> MKMapView {
         let map = MKMapView(frame: .zero)
@@ -53,7 +55,7 @@ struct BikeMapView: UIViewRepresentable {
         context.coordinator.updateCallbacks(
             onSelectBike: onSelectBike, onDropMoved: onDropMoved, onMapCenter: onMapCenter,
             onMapMetrics: onMapMetrics, onNoBikeAtCrosshair: onNoBikeAtCrosshair,
-            onMapTouched: onMapTouched)
+            onMapTouched: onMapTouched, onMapTapped: onMapTapped)
         context.coordinator.apply(userPoint: userPoint, bikes: bikes, fences: fences,
                                   bleBikes: bleBikes, selectedDistId: selectedDistId,
                                   dropPoint: dropPoint, dropLocked: dropLocked,
@@ -65,7 +67,7 @@ struct BikeMapView: UIViewRepresentable {
     func makeCoordinator() -> Coordinator {
         Coordinator(onSelectBike: onSelectBike, onDropMoved: onDropMoved, onMapCenter: onMapCenter,
                     onMapMetrics: onMapMetrics, onNoBikeAtCrosshair: onNoBikeAtCrosshair,
-                    onMapTouched: onMapTouched)
+                    onMapTouched: onMapTouched, onMapTapped: onMapTapped)
     }
 
     // MARK: - 标注
@@ -125,6 +127,7 @@ struct BikeMapView: UIViewRepresentable {
         private var onMapMetrics: (Double, Double, Double) -> Void
         private var onNoBikeAtCrosshair: () -> Void
         private var onMapTouched: () -> Void
+        private var onMapTapped: () -> Void
 
         private var bikeAnnotations: [String: BikeAnnotation] = [:]
         private var dropAnnotation: DropAnnotation?
@@ -153,13 +156,15 @@ struct BikeMapView: UIViewRepresentable {
              onMapCenter: @escaping (GeoPoint) -> Void,
              onMapMetrics: @escaping (Double, Double, Double) -> Void,
              onNoBikeAtCrosshair: @escaping () -> Void,
-             onMapTouched: @escaping () -> Void) {
+             onMapTouched: @escaping () -> Void,
+             onMapTapped: @escaping () -> Void) {
             self.onSelectBike = onSelectBike
             self.onDropMoved = onDropMoved
             self.onMapCenter = onMapCenter
             self.onMapMetrics = onMapMetrics
             self.onNoBikeAtCrosshair = onNoBikeAtCrosshair
             self.onMapTouched = onMapTouched
+            self.onMapTapped = onMapTapped
         }
 
         func updateCallbacks(onSelectBike: @escaping (BikePin, Bool) -> Void,
@@ -167,13 +172,15 @@ struct BikeMapView: UIViewRepresentable {
                              onMapCenter: @escaping (GeoPoint) -> Void,
                              onMapMetrics: @escaping (Double, Double, Double) -> Void,
                              onNoBikeAtCrosshair: @escaping () -> Void,
-                             onMapTouched: @escaping () -> Void) {
+                             onMapTouched: @escaping () -> Void,
+                             onMapTapped: @escaping () -> Void) {
             self.onSelectBike = onSelectBike
             self.onDropMoved = onDropMoved
             self.onMapCenter = onMapCenter
             self.onMapMetrics = onMapMetrics
             self.onNoBikeAtCrosshair = onNoBikeAtCrosshair
             self.onMapTouched = onMapTouched
+            self.onMapTapped = onMapTapped
         }
 
         func apply(userPoint: GeoPoint?, bikes: [BikePin], fences: [Fence],
@@ -584,6 +591,20 @@ struct BikeMapView: UIViewRepresentable {
             dropPan.delegate = self
             dropPanGesture = dropPan
             map.addGestureRecognizer(dropPan)
+            // 与 Android enableTapToPlaceDrop 一致：点空白地图只提示，不移动还车点
+            let tap = UITapGestureRecognizer(target: self, action: #selector(handleMapTap(_:)))
+            tap.cancelsTouchesInView = false
+            tap.delegate = self
+            map.addGestureRecognizer(tap)
+        }
+
+        /// 与 Android OnMapClickListener 一致：点空白地图只提示；
+        /// 点在车标/红点/蓝点上不算「点地图」，避免和选中车辆互相干扰。
+        @objc private func handleMapTap(_ gesture: UITapGestureRecognizer) {
+            guard let mapView else { return }
+            let point = gesture.location(in: mapView)
+            if let hit = mapView.hitTest(point, with: nil), hit is MKAnnotationView { return }
+            onMapTapped()
         }
 
         @objc private func handleMapGesture() {

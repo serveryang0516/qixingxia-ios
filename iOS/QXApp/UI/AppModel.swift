@@ -1075,23 +1075,30 @@ final class AppModel: ObservableObject {
     }
 
     private func applyBikeSelection(_ bike: BikePin, moveMap: Bool) {
-        // 与 Android setFindTarget 一致：更换找车目标后重新武装靠近提醒。
-        if findTarget?.bikeNo != bike.bikeNo { nearbyNotified = false }
         selectedBike = bike
-        findTarget = bike
-        if !bike.bikeNo.isEmpty {
-            inputBikeNo = bike.bikeNo
-            Settings.set("pinned_bike", bike.bikeNo)
+        // 与 Android selectBike 一致：优先用车号，其次 distId 本地解码，都没有才退回 distId
+        var show = bike.bikeNo
+        if show.isEmpty { show = DistIdDecoder.decode(bike.distId) }
+        if show.isEmpty { show = bike.distId }
+        inputBikeNo = show
+        // 只有 10 位车号才写盘：pinned_bike 下次启动会填回输入框，写入 11 位 distId 会污染开锁参数
+        if show.count == 10, show.isASCIIDigits { Settings.set("pinned_bike", show) }
+        // 与 Android selectBike 里 setFindTarget 的条件一致：只有 10 位数字编号才当找车目标
+        // （罗盘、接近提醒用），其它情况保留原目标不动；更换目标才重新武装接近提醒。
+        if show.count == 10, show.isASCIIDigits {
+            if findTarget?.bikeNo != show { nearbyNotified = false }
+            var target = bike
+            target.bikeNo = show
+            findTarget = target
+            // 记下这一辆，供「定位上一个车辆」按钮再次定位
+            lastBikeNo = show
         }
-        // 记下这一辆，供「定位上一个车辆」按钮再次定位
-        let remembered = bike.bikeNo.isEmpty ? DistIdDecoder.decode(bike.distId) : bike.bikeNo
-        if remembered.count == 10, remembered.isASCIIDigits { lastBikeNo = remembered }
         if moveMap {
             focusFollowGPS = false
             focusPoint = GeoPoint(lat: bike.lat, lng: bike.lng)
             focusVersion += 1
         }
-        statusText = "已选 \(bike.bikeNo.isEmpty ? bike.distId : bike.bikeNo)"; statusTone = .ok
+        statusText = "已选 \(show)"; statusTone = .ok
     }
 
     func toggleCompass() {

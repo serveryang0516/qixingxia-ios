@@ -158,6 +158,9 @@ final class BikeLock: NSObject, ObservableObject {
             }
             return await connect(peripheral: peripheral, bikeNo: bikeNo, timeout: timeout)
         }
+        // 与 Android resolveMacByBike 一致：车号不是 10 位就不扫广播（扫也匹配不到），
+        // 也不写「扫不到」缓存。
+        guard bikeNo.count == 10 else { return false }
         // 与 Android BikeBle.resolveMacByBike 一致：先做一次限时定向扫描，扫不到就放弃。
         // 扫描和连接是两段独立超时（Android 扫描 1200/2500ms，连接至少 2500ms）。
         guard let scanned = await scanForBike(bikeNo: bikeNo, hintMac: hintMac,
@@ -315,6 +318,7 @@ final class BikeLock: NSObject, ObservableObject {
         }
         // Android 的 MTU 是「ATT 头部 + 有效载荷」，这里反推出等效 MTU 供分片函数复用
         let mtu = max(23, maxWrite + 3)
+        var allWritten = true
         for chunk in BleProtocol.chunks(frame: frame, mtu: mtu) {
             guard generation == connectionGeneration, target?.identifier == peripheral.identifier,
                   writeCharacteristic == characteristic else { return false }
@@ -326,10 +330,12 @@ final class BikeLock: NSObject, ObservableObject {
                     try? await Task.sleep(nanoseconds: 60_000_000)
                 }
             }
-            if !written { return false }
+            // 与 Android 一致：某一片重试仍失败只记下来，剩余分片照旧写完再返回失败，
+            // 不中途放弃（中途断掉车锁收到的帧更残）。
+            if !written { allWritten = false }
             try? await Task.sleep(nanoseconds: 20_000_000)
         }
-        return true
+        return allWritten
     }
 
     private func writeChunk(_ data: Data, to characteristic: CBCharacteristic,
