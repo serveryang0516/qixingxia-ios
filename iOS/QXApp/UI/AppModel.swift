@@ -1279,13 +1279,7 @@ final class AppModel: ObservableObject {
         let lng = String(format: "%.7f", point.lng)
 
         setStatus("正在校验车辆", .normal)
-        var check = await api.unlockCheckScan(token: token, bike: bikeNo, lat: lat, lng: lng,
-                                              bikeSession: bikeSession, uuid: uuid)
-        if check.hasPrefix("ERR") {
-            try? await Task.sleep(nanoseconds: 500_000_000)
-            check = await api.unlockCheckScan(token: token, bike: bikeNo, lat: lat, lng: lng,
-                                              bikeSession: bikeSession, uuid: uuid)
-        }
+        let check = await unlockCheckWithRetry(token: token, bike: bikeNo, lat: lat, lng: lng)
         guard token == meituanToken else { return }
         captureBikeSession(check)
         let checkCode = MeituanApi.responseCode(check)
@@ -1416,6 +1410,61 @@ final class AppModel: ObservableObject {
         }
         log("服务端尚未确认开锁订单，App 会继续同步状态")
         setStatus("开锁结果待确认，请勿重复操作", .error)
+    }
+
+    /// 与 Android MainActivity:5830-5873 的 unlockCheckWithRetry 一致：
+    /// 第一条 check 失败、或超过 2.5 秒没有返回时并发补发一次只读检查，
+    /// 任意一条拿到 HTTP 回包就继续，整体最多等 12 秒。
+    /// command 永远只发一次，不会因为重试而重复下单。
+    private func unlockCheckWithRetry(token: String, bike: String,
+                                      lat: String, lng: String) async -> String {
+        let api = self.api
+        let session = bikeSession
+        let uuidHeader = uuid
+        // 哨兵值：与真实回包（JSON 文本）不可能相同
+        let slow = "\u{0}check-slow"
+        let deadline = "\u{0}check-deadline"
+        func request() async -> String {
+            let value = await api.unlockCheckScan(token: token, bike: bike, lat: lat, lng: lng,
+                                                  bikeSession: session, uuid: uuidHeader)
+            return value.isEmpty ? "ERR 开锁 check 无响应" : value
+        }
+        return await withTaskGroup(of: String.self) { group in
+            group.addTask { await request() }
+            group.addTask {
+                try? await Task.sleep(nanoseconds: 2_500_000_000)
+                return slow
+            }
+            group.addTask {
+                try? await Task.sleep(nanoseconds: 12_000_000_000)
+                return deadline
+            }
+            var last = ""
+            var sent = 1
+            while let value = await group.next() {
+                if value == deadline {
+                    group.cancelAll()
+                    return last.isEmpty ? "ERR 开锁 check 请求超时" : last
+                }
+                if value == slow {
+                    if sent < 2 {
+                        sent += 1
+                        group.addTask { await request() }
+                    }
+                    continue
+                }
+                if !value.hasPrefix("ERR") {
+                    group.cancelAll()
+                    return value
+                }
+                last = value
+                if sent < 2 {
+                    sent += 1
+                    group.addTask { await request() }
+                }
+            }
+            return last
+        }
     }
 
     /// 开锁校验提示车辆仍在订单中时，按 Android 流程解除临停并恢复骑行态。
@@ -1704,7 +1753,7 @@ final class AppModel: ObservableObject {
             log(code == "627" ? "车辆已在骑行中，临停状态已复位" : "继续骑行指令已受理 · 帧长 \(btCommand.count)")
         } else {
             statusText = self.actionError(raw, fallback: "开锁失败", expectedToken: token); statusTone = .error
-            log("临时解锁失败 → " + Self.brief(raw))
+            log("开锁失败 → " + Self.brief(raw))
         }
     }
 
