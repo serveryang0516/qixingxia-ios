@@ -1382,7 +1382,9 @@ struct BikeListSheet: View {
     }
 
     private func bikeRow(_ bike: BikePin) -> some View {
-        HStack(spacing: 6) {
+        // 与 Android BikeListAdapter 一致：控件之间没有统一 spacing，
+        // 距离右 10、蓝牙右 4、二维码右 6、响铃无右距，逐项用 padding 还原。
+        HStack(spacing: 0) {
             VStack(alignment: .leading, spacing: 4) {
                 Text("编号 " + model.bikeNumber(bike))
                     .font(.system(size: 15, weight: .bold)).foregroundColor(QXColor.text)
@@ -1395,12 +1397,12 @@ struct BikeListSheet: View {
             if let reference {
                 Text(distanceText(GeoGeometry.distanceMeters(reference, GeoPoint(lat: bike.lat, lng: bike.lng))))
                     .font(.system(size: 13, weight: .bold)).foregroundColor(QXColor.text)
-                    .padding(.trailing, 4)
+                    .padding(.trailing, 10)
             }
             // Android 顺序：距离 → 蓝牙图标 → 二维码 → 响铃
             if model.bleMap.supports(bikeNo: model.bikeNumber(bike), mac: bike.mac) {
-                // 蓝牙标记只占 14，不再额外留前后间距，否则编号会被挤到换行
-                BluetoothGlyph().frame(width: 14, height: 14)
+                BluetoothGlyph().frame(width: 18, height: 18)
+                    .padding(.trailing, 4)
             }
             Button {
                 // 与 Android bikeNoOf 一致：只拿到 distId 的车也能用解码出的 10 位编号
@@ -1413,10 +1415,11 @@ struct BikeListSheet: View {
                 qrBikeNo = number
                 showQR = true
             } label: {
-                QrGlyph().frame(width: 16, height: 16)
-                    .frame(width: 28, height: 26)
+                QrGlyph().frame(width: 17, height: 17)
+                    .frame(width: 30, height: 28)
                     .background(Color(red: 0xE9 / 255, green: 0xEB / 255, blue: 0xEF / 255),
-                                in: RoundedRectangle(cornerRadius: 13)).qxEdge(13)
+                                in: RoundedRectangle(cornerRadius: 14)).qxEdge(14)
+                    .padding(.trailing, 6)
             }
             Button {
                 model.selectBike(bike)
@@ -1429,7 +1432,7 @@ struct BikeListSheet: View {
                 Task { await model.ring(bike: bike) }
             } label: {
                 Text("响铃").font(.system(size: 12, weight: .bold)).foregroundColor(QXColor.text)
-                    .frame(width: 48, height: 26).background(QXColor.yellow, in: RoundedRectangle(cornerRadius: 13)).qxEdge(13)
+                    .frame(width: 52, height: 28).background(QXColor.yellow, in: RoundedRectangle(cornerRadius: 14)).qxEdge(14)
             }
             .disabled(bike.bikeNo.isEmpty || model.busy)
         }
