@@ -242,6 +242,10 @@ struct MainView: View {
                     onIgnore: { model.dismissUpdatePrompt(ignore: true) })
             }
         }
+        // 与 Android Fx.press 一致：安卓给几乎所有可点控件都挂了「按下 0.94/0.72 + 震感」，
+        // 这里在根节点统一挂一次 ButtonStyle，靠环境传播到子视图与各弹窗，
+        // 局部再写 QXPressStyle 时以局部为准，重复挂不会叠加。
+        .buttonStyle(QXPressStyle())
         .task { model.bootstrap() }
         .onAppear {
             // 与 Android 一致：已登录时顶栏首次布局后立即收起，不再停留 2.5 秒。

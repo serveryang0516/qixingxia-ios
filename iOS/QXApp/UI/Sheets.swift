@@ -587,6 +587,8 @@ struct LoginSheet: View {
                     title: "重置登录密码",
                     message: "将用手机号验证后重置密码。\n\n点「去重置」会打开美团重置页，在页面里操作完成后返回这里继续登录。",
                     primary: "去重置", secondary: "取消",
+                    // 与 Android LoginDialog.openForget 一致：左「取消」灰底、右「去重置」黄底
+                    secondaryFirst: true,
                     onPrimary: {
                         showReset = false
                         openResetPage()
