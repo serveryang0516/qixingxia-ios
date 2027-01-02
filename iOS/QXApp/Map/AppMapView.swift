@@ -467,6 +467,10 @@ struct AMapBikeMapView: UIViewRepresentable {
                     mapView.addAnnotation(label)
                 }
             }
+
+            // 与 Android 相机变化后 900/1800/3000ms 的三次补判一致：车是采样回来才上屏的，
+            // 手势结束时准星下面可能还没有图标，车辆数据到位后再判一次才是真正的「压到即选中」。
+            pickCrosshair(mapView, userPicked: false, notifyEmpty: false, pad: 12)
         }
 
         /// 车辆标识不做「瞬间出现/消失」：移除时先淡出再删 annotation。
@@ -882,18 +886,16 @@ struct AMapBikeMapView: UIViewRepresentable {
             return dropHit(mapView: mapView, drop: drop, at: touch.location(in: mapView))
         }
 
-        /// 红点命中判定：以图标实际显示区域中心取 34pt 半径；拿不到视图时退回
-        /// 「坐标点上方 20pt、半径 40pt」的圆形判定。
-        /// 之前直接判 view.frame.insetBy(dx:-6)，而 frame 因 centerOffset 整体上移，
-        /// 手指按在红点尖角附近反而落在 frame 外，表现就是「红点拖不动」。
+        /// 红点命中判定：与 Android installDropDrag 一致，判定中心在坐标点上方 20pt、
+        /// 半径 62pt（安卓按 62dp 算，手指落在红点附近就立刻进入拖动）。
         private func dropHit(mapView: MAMapView, drop: MAAnnotation, at point: CGPoint) -> Bool {
             if let view = mapView.view(for: drop), view.bounds.width > 0 {
                 let center = CGPoint(x: view.frame.midX, y: view.frame.midY)
-                if hypot(point.x - center.x, point.y - center.y) < 34 { return true }
+                if hypot(point.x - center.x, point.y - center.y) < 62 { return true }
             }
             let anchor = mapView.convert(drop.coordinate, toPointTo: mapView)
             let center = CGPoint(x: anchor.x, y: anchor.y - 20)
-            return hypot(point.x - center.x, point.y - center.y) < 40
+            return hypot(point.x - center.x, point.y - center.y) < 62
         }
 
         func gestureRecognizer(_ gestureRecognizer: UIGestureRecognizer,
@@ -901,8 +903,10 @@ struct AMapBikeMapView: UIViewRepresentable {
             true
         }
 
+        /// 与 Android MapHelper.keyOf 一致：坐标按 5 位小数（约 1 米）取整做 Marker key。
+        /// distId 每轮会变不能用；5 位小数的容差能把同一个车位在相邻两轮里稳定匹配上。
         private static func coordinateKey(lat: Double, lng: Double) -> String {
-            String(format: "%.6f,%.6f", lat, lng)
+            "\(Int((lat * 100_000).rounded()))_\(Int((lng * 100_000).rounded()))"
         }
 
         private static func expanded(_ points: [GeoPoint], padding: Double) -> [CLLocationCoordinate2D] {

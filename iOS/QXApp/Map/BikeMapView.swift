@@ -327,6 +327,10 @@ struct BikeMapView: UIViewRepresentable {
                     mapView.addAnnotation(annotation)
                 }
             }
+
+            // 与 Android 相机变化后 900/1800/3000ms 的三次补判一致：车是采样回来才上屏的，
+            // 手势结束时准星下面可能还没有图标，车辆数据到位后再判一次才是真正的「压到即选中」。
+            pickCrosshair(mapView, userPicked: false, notifyEmpty: false, pad: 12)
         }
 
         // MARK: 围栏
@@ -588,13 +592,14 @@ struct BikeMapView: UIViewRepresentable {
             onMapTouched()
         }
 
-        /// 红点拖动判定：落点在图标附近才接管，其余手势照常交给地图
+        /// 红点拖动判定：与 Android installDropDrag 一致，判定中心在坐标点上方 20pt、
+        /// 半径 62pt，手指落在红点附近就接管。
         private func dropHitTest(_ point: CGPoint) -> Bool {
             guard let mapView, let drop = dropAnnotation else { return false }
             let screen = mapView.convert(drop.coordinate, toPointTo: mapView)
             // 图标尖角对准坐标点，判定中心上移一段（同 Android cy = sp.y - 20dp）
-            let center = CGPoint(x: screen.x, y: screen.y - 18)
-            return hypot(point.x - center.x, point.y - center.y) < 40
+            let center = CGPoint(x: screen.x, y: screen.y - 20)
+            return hypot(point.x - center.x, point.y - center.y) < 62
         }
 
         @objc private func handleDropPan(_ gesture: UIPanGestureRecognizer) {
@@ -636,8 +641,9 @@ struct BikeMapView: UIViewRepresentable {
             true
         }
 
+        /// 与 Android MapHelper.keyOf 一致：坐标按 5 位小数（约 1 米）取整做 key。
         private static func coordinateKey(lat: Double, lng: Double) -> String {
-            String(format: "%.6f,%.6f", lat, lng)
+            "\(Int((lat * 100_000).rounded()))_\(Int((lng * 100_000).rounded()))"
         }
 
         /// 与网页版 expandFence 相同：按多边形中心向外推 15 米。
