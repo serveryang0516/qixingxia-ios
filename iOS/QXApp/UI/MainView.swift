@@ -222,6 +222,7 @@ struct MainView: View {
                 MeituanConfirmDialog(title: "未安装美团",
                                      message: "支付必须在美团 App 内完成。当前手机没有安装美团，浏览器里的订单页没有支付入口。\n\n装好美团后回到骑行侠，点「支付上笔订单后，继续骑行」即可。",
                                      primary: "去应用商店", secondary: "知道了",
+                                     secondaryFirst: true,
                                      onPrimary: {
                     model.meituanInstallPrompt = false
                     model.openMeituanInstall()
@@ -1075,6 +1076,8 @@ struct MeituanConfirmDialog: View {
     let message: String
     let primary: String
     let secondary: String?
+    /// true 时把次要按钮排在左侧（仅「未安装美团」弹窗与安卓一致需要）
+    var secondaryFirst: Bool = false
     let onPrimary: () -> Void
     let onSecondary: () -> Void
 
@@ -1090,6 +1093,17 @@ struct MeituanConfirmDialog: View {
                     .foregroundColor(Color(red: 0x5B / 255, green: 0x5F / 255, blue: 0x69 / 255))
                     .lineSpacing(4).frame(maxWidth: .infinity, alignment: .leading).padding(.top, 12)
                 HStack(spacing: 10) {
+                    // Android 的「未安装美团」弹窗把次要按钮放左边（知道了 | 去应用商店），
+                    // 其它弹窗仍是主按钮在左，所以按需调换顺序。
+                    if secondaryFirst, let secondary {
+                        Button(secondary, action: {
+                            onSecondary()
+                        })
+                            .font(.system(size: 16)).foregroundColor(Color(red: 0x5B / 255, green: 0x5F / 255, blue: 0x69 / 255))
+                            .frame(maxWidth: .infinity).frame(height: 46)
+                            .background(Color(red: 0xF2 / 255, green: 0xF3 / 255, blue: 0xF5 / 255), in: RoundedRectangle(cornerRadius: 24)).qxEdge(24)
+                            .buttonStyle(QXPressStyle())
+                    }
                     Button(primary, action: {
                         onPrimary()
                     })
@@ -1097,7 +1111,7 @@ struct MeituanConfirmDialog: View {
                         .frame(maxWidth: .infinity).frame(height: 46)
                         .background(QXColor.yellow, in: RoundedRectangle(cornerRadius: 24)).qxEdge(24)
                         .buttonStyle(QXPressStyle())
-                    if let secondary {
+                    if !secondaryFirst, let secondary {
                         Button(secondary, action: {
                             onSecondary()
                         })
