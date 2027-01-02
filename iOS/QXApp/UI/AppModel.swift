@@ -457,6 +457,25 @@ final class AppModel: ObservableObject {
         toast = QXToast(text: text)
     }
 
+    /// 与 Android MainActivity:5638-5656 的 brief 一致：日志里只留响应头 11 个字符、
+    /// code 和截断到 24 字的 message，避免整包 JSON 把日志刷满。
+    static func brief(_ s: String?) -> String {
+        guard let s else { return "null" }
+        var code = ""
+        if let range = s.range(of: "\"code\":") {
+            let rest = s[range.upperBound...]
+            code = String(rest.prefix(while: { "0123456789-".contains($0) }))
+        }
+        var message = ""
+        if let range = s.range(of: "\"message\":\"") {
+            let rest = s[range.upperBound...]
+            if let end = rest.firstIndex(of: "\"") { message = String(rest[..<end]) }
+        }
+        if message.count > 24 { message = String(message.prefix(24)) }
+        let head = s.count > 11 ? String(s.prefix(11)) : s
+        return head + "  code=" + code + (message.isEmpty ? "" : "  " + message)
+    }
+
     func log(_ message: String) {
         let formatter = DateFormatter()
         formatter.dateFormat = "HH:mm:ss"
@@ -1219,6 +1238,7 @@ final class AppModel: ObservableObject {
                 Task { await self.loadBills(showBusy: false) }
             }
             statusText = self.actionError(check, fallback: "车辆校验未通过", expectedToken: token)
+            log("check  " + Self.brief(check))
             return
         }
 
@@ -1237,6 +1257,7 @@ final class AppModel: ObservableObject {
         captureBikeSession(command)
         guard MeituanApi.isTokenValidResponse(command) else {
             statusText = self.actionError(command, fallback: "开锁指令未受理", expectedToken: token)
+            log("command " + Self.brief(command))
             return
         }
 
@@ -1576,6 +1597,7 @@ final class AppModel: ObservableObject {
             log("临时锁车指令已受理 · 帧长 \(btCommand.count) mac=\(mac)")
         } else {
             statusText = self.actionError(raw, fallback: "临时锁车失败", expectedToken: token)
+            log("临时锁车 → " + Self.brief(raw))
         }
     }
 
@@ -1618,6 +1640,7 @@ final class AppModel: ObservableObject {
             log(code == "627" ? "车辆已在骑行中，临停状态已复位" : "继续骑行指令已受理 · 帧长 \(btCommand.count)")
         } else {
             statusText = self.actionError(raw, fallback: "开锁失败", expectedToken: token)
+            log("临时解锁失败 → " + Self.brief(raw))
         }
     }
 
@@ -1671,6 +1694,7 @@ final class AppModel: ObservableObject {
             log("响铃失败：网络异常 \(raw)")
         } else {
             statusText = self.actionError(raw, fallback: "响铃失败", expectedToken: token)
+            log("响铃失败 → " + Self.brief(raw))
         }
     }
 
@@ -1693,6 +1717,7 @@ final class AppModel: ObservableObject {
         }
         guard !meituanToken.isEmpty else {
             statusText = "未获取美团登录态，请先登录"
+            log("编号直查失败：未获取 Token")
             return nil
         }
         let token = meituanToken
