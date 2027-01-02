@@ -1700,12 +1700,46 @@ final class AppModel: ObservableObject {
 
     // MARK: - 临停、响铃与编号找车
 
+    /// 与 Android requireBike / fetchBikeFromState 一致：车牌无效时有订单就先现场拉一次
+    /// 订单状态补车牌（多为在美团 App 里开的锁），没有订单才直接提示车牌无效。
+    /// 返回 false 时调用方一律中止动作，由这里负责写状态灯与日志。
+    private func requireBike() async -> Bool {
+        guard actionBikeId.isEmpty else { return true }
+        guard !currentOrderId.isEmpty else {
+            log("车牌号无效，请输入 6~12 位数字")
+            setStatus("车牌号无效，请核对", .error)
+            return false
+        }
+        log("车牌未知，正在从订单状态同步…")
+        setStatus("正在获取车牌，请 1 秒后重试", .error)
+        let raw = await api.rideState(token: meituanToken, bikeSession: bikeSession, uuid: uuid)
+        captureBikeSession(raw)
+        if MeituanApi.isRideStateSuccess(raw) {
+            let state = MeituanApi.parseRideState(raw)
+            let identity = state.resolvedBikeIdentity(
+                previousOrder: currentOrderId, previousBikeId: currentBikeId,
+                previousBikeNo: currentBikeNo)
+            currentBikeId = identity.bikeId
+            currentBikeNo = identity.bikeNo
+            if !identity.bikeNo.isEmpty {
+                log("已获取当前车牌 \(identity.bikeNo)，请再点一次")
+                setStatus("已获取车牌 \(identity.bikeNo)", .ok)
+                return false
+            }
+        }
+        log("仍未取到车牌，请在编码栏手动输入后重试")
+        setStatus("请手动输入车牌", .error)
+        return false
+    }
+
     func tempLock() async {
         guard await validateAccountForAction() else { return }
-        guard !meituanToken.isEmpty, !actionBikeId.isEmpty else {
-            setStatus("当前没有可临时锁车的订单", .normal)
+        guard !meituanToken.isEmpty else {
+            setStatus("未取到 Token", .error)
             return
         }
+        // 与 Android doTempLock 一致：先确保车牌可用（未知车牌会现场补一次）
+        guard await requireBike() else { return }
         // 与 Android doTempLock 一致：本地没有订单号时先现场拉一次订单状态
         if currentOrderId.isEmpty {
             let state = await api.rideState(token: meituanToken, bikeSession: bikeSession, uuid: uuid)
@@ -1755,7 +1789,13 @@ final class AppModel: ObservableObject {
 
     func tempUnlock() async {
         guard await validateAccountForAction() else { return }
-        guard !meituanToken.isEmpty, !currentOrderId.isEmpty, !actionBikeId.isEmpty else {
+        guard !meituanToken.isEmpty else {
+            setStatus("未取到 Token", .error)
+            return
+        }
+        // 与 Android doTempUnlockAfterAccount 一致：先确保车牌可用
+        guard await requireBike() else { return }
+        guard !currentOrderId.isEmpty else {
             setStatus("当前没有进行中的订单", .error)
             log("开锁继续取消：当前没有进行中的订单")
             tempLocked = false
@@ -1815,7 +1855,9 @@ final class AppModel: ObservableObject {
         // 之前是先替换成 distId 再校验「必须全数字」，而 distId 是 36 进制字母表编码出来的
         // （含 A-Z/a-z），于是绝大多数车都会被判成无效，点响铃只会提示「请先选择车辆」。
         guard (6...12).contains(number.count), number.isASCIIDigits else {
-            setStatus("请先选择车辆或输入有效车号", .error)
+            // 与 Android requireBike 一致：车牌无效时提示「车牌号无效，请核对」
+            log("车牌号无效：「\(number)」，请输入 6~12 位数字")
+            setStatus("车牌号无效，请核对", .error)
             return
         }
         var target = number
@@ -2102,33 +2144,7 @@ final class AppModel: ObservableObject {
             return
         }
         // 与 Android requireBike 一致：有订单但车牌未知时，现场拉一次订单状态补齐车牌
-        if actionBikeId.isEmpty {
-            if !currentOrderId.isEmpty {
-                log("车牌未知，正在从订单状态同步…")
-                setStatus("正在获取车牌，请 1 秒后重试", .error)
-                let raw = await api.rideState(token: meituanToken, bikeSession: bikeSession, uuid: uuid)
-                captureBikeSession(raw)
-                if MeituanApi.isRideStateSuccess(raw) {
-                    let state = MeituanApi.parseRideState(raw)
-                    let identity = state.resolvedBikeIdentity(
-                        previousOrder: currentOrderId, previousBikeId: currentBikeId,
-                        previousBikeNo: currentBikeNo)
-                    currentBikeId = identity.bikeId
-                    currentBikeNo = identity.bikeNo
-                    if !identity.bikeNo.isEmpty {
-                        log("已获取当前车牌 \(identity.bikeNo)，请再点一次")
-                        statusText = "已获取车牌 \(identity.bikeNo)"; statusTone = .ok
-                        return
-                    }
-                }
-                log("仍未取到车牌，请在编码栏手动输入后重试")
-                setStatus("请手动输入车牌", .error)
-            } else {
-                log("车牌号无效，请输入 6~12 位数字")
-                setStatus("车牌号无效，请核对", .error)
-            }
-            return
-        }
+        guard await requireBike() else { return }
         let token = meituanToken
         guard dropLocked else {
             setStatus("红点未锁定，请拖到 P 点后先在设置中锁定", .error)
