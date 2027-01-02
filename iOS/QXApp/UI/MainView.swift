@@ -162,11 +162,12 @@ struct MainView: View {
 
             if !toastText.isEmpty {
                 Text(toastText)
-                    .font(.system(size: 12))
+                    // Android 走系统 Toast（正文 14sp / 左右 16dp / 上下 10dp）
+                    .font(.system(size: 14))
                     .foregroundColor(.white)
                     .multilineTextAlignment(.center)
-                    .padding(.horizontal, 14)
-                    .padding(.vertical, 8)
+                    .padding(.horizontal, 16)
+                    .padding(.vertical, 10)
                     .background(Color.black.opacity(0.78), in: RoundedRectangle(cornerRadius: 14))
                     .padding(.horizontal, 28)
                     .padding(.bottom, panelCollapsed ? 74 : 40)
@@ -1079,13 +1080,16 @@ struct MeituanConfirmDialog: View {
     let secondary: String?
     /// true 时把次要按钮排在左侧（仅「未安装美团」弹窗与安卓一致需要）
     var secondaryFirst: Bool = false
+    /// 点遮罩的行为；nil 时沿用「无次按钮等同主按钮、有次按钮等同次按钮」。
+    /// Android 的 Dialog 点外部只是关闭、不触发任何按钮动作，需要时传 dismiss。
+    var onDim: (() -> Void)? = nil
     let onPrimary: () -> Void
     let onSecondary: () -> Void
 
     var body: some View {
         ZStack {
             Color.black.opacity(0.45).ignoresSafeArea().onTapGesture {
-                secondary == nil ? onPrimary() : onSecondary()
+                if let onDim { onDim() } else { secondary == nil ? onPrimary() : onSecondary() }
             }
             VStack(spacing: 0) {
                 Text(title).font(.system(size: 19, weight: .bold)).foregroundColor(QXColor.text)

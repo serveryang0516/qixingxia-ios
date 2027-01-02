@@ -368,26 +368,15 @@ struct AccountInfoSheet: View {
     @Environment(\.dismiss) private var dismiss
 
     var body: some View {
-        AndroidDialog(widthRatio: 0.9, dim: 0.45) {
-            VStack(spacing: 16) {
-                DialogHeader(title: "骑行侠账号")
-                VStack(alignment: .leading, spacing: 8) {
-                    Text("账号：\(account.username.isEmpty ? "-" : account.username)")
-                    Text("有效期至：\(expiryText)")
-                }
-                .font(.system(size: 14)).foregroundColor(QXColor.text).frame(maxWidth: .infinity, alignment: .leading)
-                HStack(spacing: 10) {
-                    Button("退出账号") { account.logout(); dismiss() }
-                        .frame(maxWidth: .infinity).frame(height: 44)
-                        .background(QXColor.row, in: RoundedRectangle(cornerRadius: 22)).qxEdge(22)
-                    Button("关闭") { dismiss() }
-                        .frame(maxWidth: .infinity).frame(height: 44)
-                        .background(QXColor.yellow, in: RoundedRectangle(cornerRadius: 22)).qxEdge(22)
-                }
-                .font(.system(size: 15, weight: .bold)).foregroundColor(QXColor.text)
-            }
-            .padding(18)
-        }
+        // 与 Android showAccountInfoDialog 一致：直接走统一 showMeituanDialog 白卡，
+        // 19 号标题、正文 14 号 `#5B5F69`、主按钮「关闭」在左（黄）「退出账号」在右（灰）、宽 0.86。
+        MeituanConfirmDialog(
+            title: "骑行侠账号",
+            message: "账号：\(account.username.isEmpty ? "-" : account.username)\n有效期至：\(expiryText)",
+            primary: "关闭", secondary: "退出账号",
+            onPrimary: { dismiss() },
+            onSecondary: { account.logout(); dismiss() },
+            onDim: { dismiss() })
     }
 
     private var expiryText: String {
