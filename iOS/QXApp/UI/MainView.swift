@@ -555,7 +555,10 @@ struct MainView: View {
                 .padding(.bottom, 12)
                 ZStack(alignment: .top) {
                     bottomCard
+                    // 与 Android 一致：手柄 96×28 的底边落在卡片顶边上方 2pt，
+                    // 灰色小横条浮在卡片外面（原来顶边对齐会整条压在白卡里）。
                     foldHandle
+                        .offset(y: -26)
                 }
                 // 横屏时屏幕高度只有 300 多，卡片限宽靠右，左边留出地图
                 .frame(maxWidth: compactHeight ? 460 : .infinity, alignment: .trailing)
@@ -716,7 +719,10 @@ struct MainView: View {
                     .padding(.horizontal, 14)
                     .padding(.vertical, 12)
                     .background(Color.white, in: RoundedRectangle(cornerRadius: 14))
-                    .qxEdge(14)
+                    // Android etBike 的描边单独写成 0xFFE8E9EB，比其他功能框的 E3E5E9 略浅
+                    .overlay(RoundedRectangle(cornerRadius: 14)
+                        .stroke(Color(red: 0xE8 / 255, green: 0xE9 / 255, blue: 0xEB / 255),
+                                lineWidth: 1))
             }
             .buttonStyle(QXPressStyle())
             .disabled(model.payBlocked || !account.hasLocalAccount)
