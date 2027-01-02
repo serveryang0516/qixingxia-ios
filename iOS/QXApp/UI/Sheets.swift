@@ -41,6 +41,9 @@ struct AndroidDialog<Content: View>: View {
     let cornerRadius: CGFloat
     let landscapeRatio: CGFloat
     let dismissOnDim: Bool
+    /// 横屏时改成居中：Android BleDialog 是 `setGravity(land ? CENTER : BOTTOM)`，
+    /// 其它底部弹窗（车辆列表、关于、账单）横竖屏都贴底。
+    let centerInLandscape: Bool
     let background: AnyView
     let content: Content
     @StateObject private var keyboard = QXKeyboardObserver()
@@ -48,7 +51,7 @@ struct AndroidDialog<Content: View>: View {
     init(widthRatio: CGFloat = 0.9, heightRatio: CGFloat? = nil,
          placement: QXDialogPlacement = .center, dim: Double = 0.5,
          cornerRadius: CGFloat = 20, landscapeRatio: CGFloat = 0.72,
-         dismissOnDim: Bool = true,
+         dismissOnDim: Bool = true, centerInLandscape: Bool = false,
          background: AnyView = AnyView(Color.white),
          @ViewBuilder content: () -> Content) {
         self.widthRatio = widthRatio
@@ -58,6 +61,7 @@ struct AndroidDialog<Content: View>: View {
         self.cornerRadius = cornerRadius
         self.landscapeRatio = landscapeRatio
         self.dismissOnDim = dismissOnDim
+        self.centerInLandscape = centerInLandscape
         self.background = background
         self.content = content()
     }
@@ -72,6 +76,9 @@ struct AndroidDialog<Content: View>: View {
             let shrunkBySystem = geo.size.height < QXScreenInsets.windowHeight - 1
             let available = max(240, geo.size.height - (shrunkBySystem ? 0 : keyboard.height) - topInset)
             let landscape = geo.size.width > geo.size.height
+            // 与 Android 一致：默认贴底的应用横屏也贴底，蓝牙面板横屏（Android setGravity CENTER）改居中
+            let anchor: QXDialogPlacement =
+                (centerInLandscape && landscape) ? .center : placement
             let width = landscape
                 ? min(geo.size.width * landscapeRatio, 560)
                 : geo.size.width * widthRatio
@@ -80,7 +87,7 @@ struct AndroidDialog<Content: View>: View {
                 Color.black.opacity(dim).ignoresSafeArea().onTapGesture {
                     if dismissOnDim { dismiss() }
                 }
-                ZStack(alignment: placement == .bottom ? .bottom : .center) {
+                ZStack(alignment: anchor == .bottom ? .bottom : .center) {
                     Group {
                         if let heightRatio {
                             content.frame(width: width, height: available * heightRatio)
@@ -95,7 +102,7 @@ struct AndroidDialog<Content: View>: View {
                     .clipShape(RoundedRectangle(cornerRadius: cornerRadius))
                     // 与 Android Fx.edge 一致：所有弹窗卡片统一 1dp 浅灰描边
                     .overlay(RoundedRectangle(cornerRadius: cornerRadius).stroke(QXColor.edge, lineWidth: 1))
-                    .padding(.bottom, placement == .bottom ? 10 : 0)
+                    .padding(.bottom, anchor == .bottom ? 10 : 0)
                 }
                 .frame(width: geo.size.width, height: available)
                 .padding(.top, topInset)
@@ -1059,10 +1066,9 @@ struct MeituanLoginView: UIViewRepresentable {
 struct BleSheet: View {
     @EnvironmentObject private var model: AppModel
     @Environment(\.dismiss) private var dismiss
-    @Environment(\.qxDialogMaxHeight) private var dialogMaxHeight
 
     var body: some View {
-        AndroidDialog(widthRatio: 0.94, placement: .bottom, dim: 0.25) {
+        AndroidDialog(widthRatio: 0.94, placement: .bottom, dim: 0.25, centerInLandscape: true) {
             VStack(spacing: 0) {
                 DialogHeader(title: "蓝牙", subtitle: "车锁编码 · 信号 · 电量（点击填入卡片）", titleSize: 17)
                 Text(scanStatusText)
@@ -1098,9 +1104,8 @@ struct BleSheet: View {
                             .background(Color.white)
                     }
                 }
-                .frame(height: min(UIScreen.main.bounds.height * 0.36,
-                                  dialogMaxHeight > 0 ? max(140, dialogMaxHeight - 150)
-                                                      : UIScreen.main.bounds.height * 0.36))
+                // 与 Android BleDialog:245 一致：列表高 = 屏高 *（横屏 0.42 / 竖屏 0.36）
+                .frame(height: listHeight)
             }
             .padding(.horizontal, 16).padding(.top, 14).padding(.bottom, 12)
         }
@@ -1113,6 +1118,12 @@ struct BleSheet: View {
             }
         }
         .onDisappear { model.lock.stopScan() }
+    }
+
+    /// 与 Android BleDialog:245 一致：竖屏屏高 36%、横屏 42%
+    private var listHeight: CGFloat {
+        let screen = UIScreen.main.bounds
+        return screen.height * (screen.width > screen.height ? 0.42 : 0.36)
     }
 
     /// 与 Android BleDialog:311 一致：权限未授予时提示关闭并重开面板
