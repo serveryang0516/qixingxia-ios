@@ -223,12 +223,16 @@ struct AccountLoginSheet: View {
     @State private var busy = false
     @State private var registered = false
     @State private var showUpdate = false
+    @Environment(\.qxDialogMaxHeight) private var dialogMaxHeight
+    /// 与 Android AccountLoginDialog 一致：内容装在 ScrollView 里，横屏放不下时可滚动
+    @State private var contentHeight: CGFloat = 0
     private enum Field { case user, password }
     @FocusState private var focus: Field?
 
     var body: some View {
         AndroidDialog(widthRatio: 0.9, dim: 0.45) {
-            VStack(spacing: 0) {
+            ScrollView(showsIndicators: false) {
+                VStack(spacing: 0) {
                 HStack {
                     Text("骑行侠账号").font(.system(size: 19, weight: .bold)).foregroundColor(QXColor.text)
                     Spacer()
@@ -281,8 +285,19 @@ struct AccountLoginSheet: View {
                 Text("注册成功后不会自动登录，请等待管理员开通。断网、账号到期或停用时无法使用。")
                     .font(.system(size: 11)).foregroundColor(Color(red: 0x97 / 255, green: 0x9A / 255, blue: 0xA3 / 255))
                     .multilineTextAlignment(.center).frame(maxWidth: .infinity).padding(.top, 18)
+                }
+                .padding(.horizontal, 22).padding(.top, 20).padding(.bottom, 16)
+                .background(GeometryReader { proxy in
+                    Color.clear.preference(key: QXContentHeightKey.self, value: proxy.size.height)
+                })
             }
-            .padding(.horizontal, 22).padding(.top, 20).padding(.bottom, 16)
+            // 竖屏贴合内容（Android WRAP_CONTENT），横屏超出可用高度时内部滚动
+            .frame(maxHeight: contentHeight > 0
+                   ? min(contentHeight,
+                         dialogMaxHeight > 0 ? max(200, dialogMaxHeight - 20)
+                                             : UIScreen.main.bounds.height * 0.78)
+                   : nil)
+            .onPreferenceChange(QXContentHeightKey.self) { contentHeight = $0 }
         }
         // 与 Android AccountLoginDialog:253-267 一致：服务端停止旧版请求时的更新提示
         .overlay {
