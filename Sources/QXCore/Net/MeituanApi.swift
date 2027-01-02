@@ -1411,6 +1411,29 @@ public final class MeituanApi {
         return ["pay", "cashier", "settle"].contains { lower.contains($0) }
     }
 
+    /// 与 Android MainActivity.urlKeysOf 一致：列出响应里所有像链接的字段名，
+    /// 方便判断支付地址藏在哪个字段；没有就返回「无」。
+    public static func linkFieldNames(_ raw: String?) -> String {
+        guard let raw, !raw.isEmpty else { return "无" }
+        guard let regex = try? NSRegularExpression(pattern: "\"([A-Za-z0-9_]{2,40})\"\\s*:") else {
+            return "无"
+        }
+        let range = NSRange(raw.startIndex..<raw.endIndex, in: raw)
+        var seen = Set<String>()
+        var names: [String] = []
+        for match in regex.matches(in: raw, range: range) {
+            guard match.numberOfRanges > 1, let keyRange = Range(match.range(at: 1), in: raw) else {
+                continue
+            }
+            let key = String(raw[keyRange])
+            let lower = key.lowercased()
+            guard lower.contains("url") || lower.contains("scheme") || lower.contains("pay")
+                || lower.contains("cashier") || lower.contains("link") else { continue }
+            if seen.insert(key).inserted { names.append(key) }
+        }
+        return names.isEmpty ? "无" : names.joined(separator: ",")
+    }
+
     /// 与 Android 一致：check 只排除鉴权、无订单和明确位置拒绝，其余业务码允许继续探测。
     public static func isLockCheckAccepted(_ raw: String?) -> Bool {
         guard let raw, hasSuccessfulTransportStatus(raw), raw.contains("\"code\"") else { return false }

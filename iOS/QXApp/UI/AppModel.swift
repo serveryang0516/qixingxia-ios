@@ -1269,6 +1269,12 @@ final class AppModel: ObservableObject {
             setStatus("请先输入或扫描车牌号", .error)
             return
         }
+        // 与 Android MainActivity:5938-5942 一致：账号校验期间编码栏被改过时，
+        // 仍按扫码车辆执行，并把编码栏回填成这次实际开锁的车。
+        if inputBikeNo.trimmingCharacters(in: .whitespacesAndNewlines) != bikeNo {
+            log("账号校验期间编号发生变化，仍按扫码车辆 \(bikeNo) 执行")
+            inputBikeNo = bikeNo
+        }
         // 与 Android doUnlockAfterAccount 一致：不在这里拦截已有订单，
         // 交给 unlock check 返回 505/500/102504 走「恢复骑行状态」分支。
         guard let point = location.gcj else {
@@ -1289,6 +1295,8 @@ final class AppModel: ObservableObject {
         let check = await unlockCheckWithRetry(token: token, bike: bikeNo, lat: lat, lng: lng)
         guard token == meituanToken else { return }
         captureBikeSession(check)
+        // 与 Android MainActivity:5962 一致：check 不论成败都写一条回包日志
+        log("check  " + Self.brief(check))
         let checkCode = MeituanApi.responseCode(check)
         // 与 Android 一致：车辆仍在本账号订单里（骑行/临停）时自动恢复，不把用户卡在错误提示。
         if ["505", "500", "102504"].contains(checkCode) {
@@ -1300,11 +1308,11 @@ final class AppModel: ObservableObject {
         guard MeituanApi.isTokenValidResponse(check) else {
             if checkCode == "607" {
                 // 607 是美团自己的欠费拦截：立刻复查账单，让入口切成支付。
+                log("复查未支付账单")
                 lastBillsAt = .distantPast
                 Task { await self.loadBills(showBusy: false) }
             }
             statusText = self.actionError(check, fallback: "车辆校验未通过", expectedToken: token); statusTone = .error
-            log("check  " + Self.brief(check))
             return
         }
 
@@ -1321,9 +1329,10 @@ final class AppModel: ObservableObject {
                                               bikeSession: bikeSession, uuid: uuid, requestId: requestId)
         guard token == meituanToken else { return }
         captureBikeSession(command)
+        // 与 Android MainActivity:6059 一致：command 不论成败都写一条回包日志
+        log("command " + Self.brief(command))
         guard MeituanApi.isTokenValidResponse(command) else {
             statusText = self.actionError(command, fallback: "开锁指令未受理", expectedToken: token); statusTone = .error
-            log("command " + Self.brief(command))
             return
         }
 
@@ -2670,7 +2679,12 @@ final class AppModel: ObservableObject {
 
     func loadBills(showBusy: Bool = true, pageSize: Int = 20, force: Bool = false,
                    manual: Bool = false) async {
-        guard !meituanToken.isEmpty, !billsLoading else { return }
+        guard !meituanToken.isEmpty else {
+            // 与 Android syncBillsOnce 一致：没 token 也留一条日志，便于区分「没拉」和「拉空」
+            log("查账单跳过：token 还没取到")
+            return
+        }
+        guard !billsLoading else { return }
         // 与 Android syncBillsOnce 一致：后台同步 8 秒内只拉一次；账单弹窗自己刷新不过节流
         if !force, Date().timeIntervalSince(lastBillsAt) < 8 { return }
         billsLoading = true
@@ -2716,6 +2730,10 @@ final class AppModel: ObservableObject {
         }
         if manual, !parsed.isEmpty {
             statusText = "已同步服务端账单 \(parsed.count) 笔"; statusTone = .ok
+        }
+        // 与 Android syncBillsOnce 一致：发现待支付单时留一条拦截日志
+        if !unpaidOrderId.isEmpty {
+            log("发现未支付订单 \(unpaidOrderId)，已拦截开锁")
         }
         await refreshSettlePage()
     }
@@ -2824,6 +2842,7 @@ final class AppModel: ObservableObject {
         }
         // 与 Android syncSettlePage 一致：拦截页原文、权威金额和支付地址都写日志
         log("未支付拦截页 querySettePage: \(String(raw.prefix(200)))")
+        log("拦截页链接字段：\(MeituanApi.linkFieldNames(raw))")
         if let info = MeituanApi.settlePageInfo(raw) {
             log("拦截页金额：待付 \(String(format: "%.2f", info.unpaid)) 元"
                 + "（原价 \(String(format: "%.2f", info.unpaid + info.deduction))"
