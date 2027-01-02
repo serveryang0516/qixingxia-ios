@@ -132,18 +132,24 @@ struct MainView: View {
                             .padding(.top, compactHeight ? 2 : 6)
                             .transition(.move(edge: .top).combined(with: .opacity))
                     } else {
-                        Button { showHeaderTemporarily() } label: {
-                            Capsule()
-                                .fill(Color(red: 0xB4 / 255, green: 0xBA / 255, blue: 0xC4 / 255))
-                                .frame(width: 40, height: 5)
-                                .frame(width: 64, height: 26)
-                        }
-                        // 与 Android applyOrientationLayout:5429-5435 一致：
-                        // 竖屏居中、顶到状态栏 + 6；横屏靠左 12、顶到状态栏 + 13
-                        .frame(maxWidth: .infinity, alignment: compactHeight ? .leading : .center)
-                        .padding(.leading, compactHeight ? 1 : 0)
-                        .padding(.top, compactHeight ? 13 : 6)
-                        .gesture(headerPullGesture)
+                        // 与 Android headerPuller 一致：64×26 的热区里只有一条 40×5 的灰横条，
+                        // 点一下或下拉都能把顶栏拉回来。
+                        // 这里不用 Button：Button 的点击手势和挂在它身上的 DragGesture 会抢同一个
+                        // 手势竞技场，结果是点不动、也拉不动；换成 contentShape 撑满热区的点击 +
+                        // simultaneousGesture 下拉，两种操作互不影响。
+                        Capsule()
+                            .fill(Color(red: 0xB4 / 255, green: 0xBA / 255, blue: 0xC4 / 255))
+                            .frame(width: 40, height: 5)
+                            .frame(width: 64, height: 26)
+                            // 不撑满 contentShape 的话，只有那 5pt 细条能点到
+                            .contentShape(Rectangle())
+                            .onTapGesture { showHeaderTemporarily() }
+                            .simultaneousGesture(headerPullGesture)
+                            // 与 Android applyOrientationLayout:5429-5435 一致：
+                            // 竖屏居中、顶到状态栏 + 6；横屏靠左 12、顶到状态栏 + 13
+                            .frame(maxWidth: .infinity, alignment: compactHeight ? .leading : .center)
+                            .padding(.leading, compactHeight ? 1 : 0)
+                            .padding(.top, compactHeight ? 13 : 6)
                     }
                 }
                 // 顶部黄卡高度会随文案换行变化，量出来给右侧菜单栏留位，避免两者重叠
