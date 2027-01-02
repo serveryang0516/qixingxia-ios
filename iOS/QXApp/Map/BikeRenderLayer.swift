@@ -174,34 +174,39 @@ final class BikeRenderLayer: UIView {
 
     deinit { link?.invalidate() }
 
-    /// 每帧只做「读中心点/缩放 → 算变换 → 设置 transform」，不重绘。
-    /// 只有缩放停下、位移超过缓存余量时才真正重新栅格化。
+    /// 每帧用地图自己的投影量「基准中心点现在在屏幕哪里」，再整层平移过去。
+    /// 不能拿 centerCoordinate 的经纬度差自己算：地图瓦片是异步渲染的，
+    /// 与 centerCoordinate 差一两帧，表现就是拖动时车辆整体错位、松手又跳回。
     @objc private func tick() {
         guard let mapView, baseValid, bounds.width > 8 else { return }
-        let zoom = mapView.zoomLevel
-        if abs(zoom - lastTickZoom) > 0.0005 {
-            lastTickZoom = zoom
-            lastZoomChangeAt = Date()
-        }
-        let center = mapView.centerCoordinate
-        let dx = (center.longitude - baseCenter.longitude) * pxPerLng
-        let dy = (center.latitude - baseCenter.latitude) * pxPerLat
-        let dz = Double(zoom - baseZoom)
-        // 缩放比例：地图放大一级，同样的地面距离在屏幕上就长一倍
-        let scale = CGFloat(pow(2.0, dz))
-        if abs(dz) > 0.02 {
-            // 双指缩放过程中不重绘：上万辆车每帧重绘会明显掉帧，
-            // 这里整层按比例跟着放大/缩小（图标会被短暂放大），停手 0.2 秒后再精确重绘。
+        let anchor = mapView.convert(baseCenter, toPointTo: mapView)
+        let probe = mapView.convert(
+            CLLocationCoordinate2D(latitude: baseCenter.latitude, longitude: baseCenter.longitude + 0.002),
+            toPointTo: mapView)
+        let perLng = abs(Double(probe.x - anchor.x)) / 0.002
+        guard perLng > 0.0001 else { return }
+        let scale = CGFloat(perLng / pxPerLng)
+        let dx = anchor.x - mapView.bounds.midX
+        let dy = anchor.y - mapView.bounds.midY
+
+        if abs(scale - 1) > 0.02 {
+            if abs(mapView.zoomLevel - lastTickZoom) > 0.0005 {
+                lastTickZoom = mapView.zoomLevel
+                lastZoomChangeAt = Date()
+            }
+            // 缩放过程中用整层等比跟随（图标会被短暂放大），停手 0.2 秒后再精确重绘：
+            // 上万辆车每帧重绘会明显掉帧。
             if Date().timeIntervalSince(lastZoomChangeAt) > 0.2 {
                 render()
                 return
             }
-        } else if abs(dx) > Double(margin.x) * 0.9 || abs(dy) > Double(margin.y) * 0.9 {
+        } else if abs(dx) > margin.x * 0.9 || abs(dy) > margin.y * 0.9 {
+            // 平移超出缓存余量才重新栅格化
             render()
             return
         }
-        let next = CGAffineTransform(translationX: CGFloat(-dx) * scale, y: CGFloat(dy) * scale)
-            .scaledBy(x: scale, y: scale)
+
+        let next = CGAffineTransform(translationX: dx, y: dy).scaledBy(x: scale, y: scale)
         if transform != next { transform = next }
     }
 

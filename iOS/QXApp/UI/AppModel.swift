@@ -856,16 +856,44 @@ final class AppModel: ObservableObject {
         let cosLat = max(0.01, cos(point.lat * .pi / 180))
         let metersPerPixel = 156543.03392 * cosLat / pow(2, mapZoom)
         let span = max(width, height) * metersPerPixel
-        // 采样网格按 120 米铺满整个可视范围，最多 40×40 个点。
-        // 每个采样点接口只返回附近十几辆，点太稀就只能捞到其中一小部分，
-        // 屏幕里的车自然显示不全（旧口径 90 米 / 最多 18×18，实际点距 280 米）。
-        let n = min(40, max(10, Int(ceil(span / 120)) + 1))
-        let half = n / 2
-        let lo = -half, hi = n - 1 - half
-        let denominator = Double(max(1, n - 1))
+        // 两段式采样：先用 12×12 的粗网格，一两秒内把整屏铺上一层车（滑动后马上能看到），
+        // 再按 120 米点距补细网格。接口每个点只回包附近十几辆，密集区只能靠加密捞全，
+        // 但一轮细网格要十几秒，不能让它挡住第一次上屏。
+        let maxN = min(40, max(10, Int(ceil(span / 120)) + 1))
+        let coarse = await samplePass(count: min(12, maxN), point: point,
+                                      width: width, height: height,
+                                      metersPerPixel: metersPerPixel, cosLat: cosLat,
+                                      loginGeneration: loginGeneration)
+        var result = coarse
+        if maxN > 12, !Task.isCancelled {
+            let fine = await samplePass(count: maxN, point: point,
+                                        width: width, height: height,
+                                        metersPerPixel: metersPerPixel, cosLat: cosLat,
+                                        loginGeneration: loginGeneration)
+            result = (coarse.points + fine.points, coarse.raw + fine.raw)
+        }
+        // 带上耗时和请求数：用户反馈「挪一下要等很久」时，可直接从日志判断
+        // 时间花在网络上还是排在队列里，不必再猜。
+        let cost = String(format: "%.1f", Date().timeIntervalSince(startedAt))
+        // 「回包条数」与「累计」分开打：前者是服务端到底给了多少，
+        // 后者是去重后留下多少，能直接看出是接口给得少还是网格太稀重复太多。
+        log("采样完成：显示 \(bikes.count) 辆，累计 \(bikeInventory.count) 辆，"
+            + "回包 \(result.raw) 条 / \(result.points) 个点，耗时 \(cost) 秒")
+        lock.refreshBatteries()
+    }
+
+    /// 一轮网格采样：把 count×count 个点铺满当前可视范围，并发请求后合并进 bikeInventory 并上屏。
+    /// 返回（点数, 回包条数），供外层日志统计。
+    private func samplePass(count: Int, point: GeoPoint, width: Double, height: Double,
+                            metersPerPixel: Double, cosLat: Double,
+                            loginGeneration: Int) async -> (points: Int, raw: Int) {
+        let half = count / 2
+        let lo = -half, hi = count - 1 - half
+        let denominator = Double(max(1, count - 1))
         let dLat = (height * metersPerPixel / denominator) / 111320
         let dLng = (width * metersPerPixel / denominator) / (111320 * cosLat)
         var points: [GeoPoint] = []
+        points.reserveCapacity(count * count)
         for dy in lo...hi {
             for dx in lo...hi {
                 points.append(GeoPoint(lat: point.lat + Double(dy) * dLat,
@@ -907,10 +935,9 @@ final class AppModel: ObservableObject {
         let responses = values
         guard loginGeneration == meituanLoginGeneration else {
             log("登录状态已变化，丢弃旧地图采样结果")
-            return
+            return (points.count, 0)
         }
-        // 采不到车时打印一次状态分布：区分网络错误、WAF 限流（403/429）还是服务端确实返回空，
-        // 否则界面只会显示「0 辆」，无法判断问题在哪一层。
+        // 采不到车时打印一次状态分布：区分网络错误、WAF 限流（403/429）还是服务端确实返回空。
         if !responses.contains(where: { $0.contains("\"bike\"") }) {
             var counts: [String: Int] = [:]
             for item in responses {
@@ -933,9 +960,8 @@ final class AppModel: ObservableObject {
             guard raw.contains("\"bike\"") else { continue }
             for pin in pins {
                 guard !pin.distId.isEmpty else { continue }
-                // 与 Android GridSampler.fetchOne 一致：distId 已存在就直接覆盖并登记坐标；
-                // 新 distId 若坐标已出现过则跳过，避免同一位置重复上屏。
-                // 与 Android GridSampler.coordKey 一致：坐标按 1e-5 取整，同格只留第一台车
+                // distId 已存在就直接覆盖并登记坐标；新 distId 若坐标已出现过就跳过。
+                // 坐标按 1e-5 取整（约 1 米），同一个车位只留第一台车。
                 let coordinateKey = Self.coordKey(pin.lat, pin.lng)
                 if let old = bikeInventory[pin.distId] {
                     var updated = pin
@@ -955,12 +981,10 @@ final class AppModel: ObservableObject {
             GeoGeometry.distanceMeters(point, GeoPoint(lat: bike.lat, lng: bike.lng))
         }
         // 不再按数量裁剪：屏幕里的车一辆都不能少，也不设上限。
-        // 上屏由 BikeRenderLayer 整层批量绘制，车辆数不再影响拖动帧率与内存。
         let sorted = bikeInventory.values.sorted { byDistance($0) < byDistance($1) }
         // 内容没变就不要重新赋值：@Published 每次写入都会让主界面整体重算
         if sorted != bikes { bikes = sorted }
-        // 只把本轮新出现、且还没记录过的车辆写进蓝牙映射表。
-        // 之前每轮都把 2000 辆全量写盘，采样一多就一直在后台 IO。
+        // 只把本轮新出现、且还没记录过的车辆写进蓝牙映射表
         let fresh = newPins.filter { !$0.mac.isEmpty && !$0.bikeNo.isEmpty }
         applyServerMacMap(newPins)
         if !fresh.isEmpty {
@@ -969,15 +993,7 @@ final class AppModel: ObservableObject {
             Task.detached(priority: .utility) { store.putMany(pairs) }
         }
         setMapState("地图：显示 \(bikes.count) / 累计 \(bikeInventory.count) 辆")
-        // 带上耗时和请求数：用户反馈「挪一下要等很久」时，可直接从日志判断
-        // 时间花在网络上还是排在队列里，不必再猜。
-        let cost = String(format: "%.1f", Date().timeIntervalSince(startedAt))
-        // 「回包条数」与「累计」分开打：前者是服务端到底给了多少，
-        // 后者是去重后留下多少，能直接看出是接口给得少还是网格太稀重复太多。
-        let rawTotal = parsed.reduce(0) { $0 + $1.1.count }
-        log("采样完成：显示 \(bikes.count) 辆，累计 \(bikeInventory.count) 辆，"
-            + "回包 \(rawTotal) 条 / \(points.count) 个点，耗时 \(cost) 秒")
-        lock.refreshBatteries()
+        return (points.count, parsed.reduce(0) { $0 + $1.1.count })
     }
 
     @discardableResult
