@@ -1746,6 +1746,7 @@ final class AppModel: ObservableObject {
         guard await validateAccountForAction() else { return }
         guard !meituanToken.isEmpty, !currentOrderId.isEmpty, !actionBikeId.isEmpty else {
             setStatus("当前没有进行中的订单", .error)
+            log("开锁继续取消：当前没有进行中的订单")
             tempLocked = false
             Settings.set("temp_lock_oid", "")
             return
@@ -2157,6 +2158,9 @@ final class AppModel: ObservableObject {
                 saveFenceCache()
                 saveNoParkFences(fences)
             }
+        } else {
+            // 与 Android doLockReal:6921 一致：拉不到就沿用缓存 P 点继续判定
+            log("还车前刷新围栏失败，使用缓存 P 点")
         }
         if GeoGeometry.isInNoPark(point, fences: fences) {
             log("还车中止：最新围栏显示还车坐标位于禁停区2(103)内")

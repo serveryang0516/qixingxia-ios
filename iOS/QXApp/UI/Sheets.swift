@@ -831,6 +831,10 @@ struct MeituanLoginView: UIViewRepresentable {
         private let onCookie: (String) -> Void
         private let onLog: (String) -> Void
         private var monitor: Timer?
+        /// 与 Android LoginDialog:405-410 一致：15 秒还没拿到 onPageFinished 就提示一句，
+        /// 避免网页卡住时界面毫无反馈。
+        private var slowTimer: Timer?
+        private var pageReady = false
         private var lastSignature = ""
         private var lastAttempt = Date.distantPast
         private var active = true
@@ -848,14 +852,26 @@ struct MeituanLoginView: UIViewRepresentable {
             self.onCookie = onCookie
             self.onLog = onLog
         }
-        deinit { monitor?.invalidate() }
+        deinit {
+            monitor?.invalidate()
+            slowTimer?.invalidate()
+        }
 
         func webView(_ webView: WKWebView, didStartProvisionalNavigation navigation: WKNavigation!) {
             // 与 Android onPageStarted 一致：把地址打进日志，白屏时能看出卡在哪一跳
             onLog("美团登录页开始加载：\(shortURL(webView.url))")
+            pageReady = false
+            slowTimer?.invalidate()
+            slowTimer = Timer.scheduledTimer(withTimeInterval: 15, repeats: false) { [weak self] _ in
+                guard let self, !self.pageReady else { return }
+                self.onLog("页面加载较慢，仍在等待…")
+            }
         }
 
         func webView(_ webView: WKWebView, didFinish navigation: WKNavigation!) {
+            pageReady = true
+            slowTimer?.invalidate()
+            slowTimer = nil
             onLog("美团登录页已加载完成：\(shortURL(webView.url))")
             // 页面加载完成但正文为空，说明是被风控/跳转成了空白文档，不是加载失败
             webView.evaluateJavaScript("document.body?document.body.innerText.trim().length:-1") { [weak self] value, _ in
@@ -877,6 +893,9 @@ struct MeituanLoginView: UIViewRepresentable {
         }
 
         func webView(_ webView: WKWebView, didFail navigation: WKNavigation!, withError error: Error) {
+            pageReady = true
+            slowTimer?.invalidate()
+            slowTimer = nil
             onLog("美团登录页加载失败：\(error.localizedDescription)")
         }
 
@@ -898,6 +917,9 @@ struct MeituanLoginView: UIViewRepresentable {
         }
 
         func webView(_ webView: WKWebView, didFailProvisionalNavigation navigation: WKNavigation!, withError error: Error) {
+            pageReady = true
+            slowTimer?.invalidate()
+            slowTimer = nil
             onLog("美团登录页无法连接：\(error.localizedDescription)")
         }
 
