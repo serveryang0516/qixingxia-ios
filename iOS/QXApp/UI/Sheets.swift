@@ -1342,6 +1342,8 @@ struct BikeListSheet: View {
     private func locate() {
         let value = query.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !value.isEmpty else { query = ""; return }
+        // 与 Android 定位按钮一致：点一次就记进搜索历史，没找到也记
+        model.addSearchHistory(value)
         if value.count == 10 {
             locating = true
             Task {
@@ -1349,11 +1351,16 @@ struct BikeListSheet: View {
                 locating = false
                 if result != nil { dismiss() }
             }
-        } else if let target = sortedBikes.first(where: { $0.bikeNo.hasSuffix(value) }) {
-            model.addSearchHistory(value)
+            return
+        }
+        if let target = sortedBikes.first(where: { $0.bikeNo.hasSuffix(value) }) {
+            model.log("搜索 \(value) → 定位到 \(target.bikeNo)")
             model.selectBike(target, moveMap: true); dismiss()
         } else {
+            // 与 Android 一致：没有匹配时把筛选设成输入值，列表显示「没有匹配」
+            query = value
             model.statusText = "附近没有匹配「\(value)」的车辆"
+            model.log("搜索 \(value)：附近未找到")
         }
     }
 }
