@@ -190,10 +190,11 @@ struct MainView: View {
             // 与 Android 一致：横竖屏左右留白都是 12（罗盘 compassLp leftMargin = dp(12)）
             .padding(.horizontal, 12)
 
-            // 与 Android 一致：卡片底边距屏幕物理底边 10dp（cardLp.bottomMargin = dp(10)）。
-            // 不忽略底部安全区时，卡片会被 home indicator 那 34pt 顶上去，看起来整体偏上。
+            // 与 Android 一致：卡片底边距窗口底边 10dp（cardLp.bottomMargin = dp(10)）。
+            // 安卓窗口不含底部导航栏（SYSTEM_UI_FLAG_LAYOUT_FULLSCREEN 只让状态栏透明），
+            // 所以这里同样不越过底部安全区：越过之后卡片底部的「地图：…」会压进
+            // home indicator 那条区域，看起来像被屏幕底边裁掉。
             bottomOverlay
-                .ignoresSafeArea(edges: .bottom)
 
             if !toastText.isEmpty {
                 Text(toastText)
@@ -636,10 +637,11 @@ struct MainView: View {
                 .padding(.bottom, 12)
                 ZStack(alignment: .top) {
                     bottomCard
-                    // 与 Android 一致：手柄 96×28 的底边落在卡片顶边上方 2pt，
-                    // 灰色小横条浮在卡片外面（原来顶边对齐会整条压在白卡里）。
+                    // 与 Android 一致：手柄热区 96×28，bottomMargin = 卡片高 + 12 - 28，
+                    // 也就是热区顶边比卡片顶边高 2dp、其余 26dp 压在卡片里，
+                    // 40×5 的灰横条正好落在卡片顶边下方约 12dp（骑在顶边内侧）。
                     foldHandle
-                        .offset(y: -26)
+                        .offset(y: -2)
                 }
                 // 横屏时屏幕高度只有 300 多：与 Android 一样卡片限宽靠右（屏宽 50%，上限 480）
                 .frame(maxWidth: compactHeight

@@ -73,8 +73,12 @@ struct AndroidDialog<Content: View>: View {
             // fullScreenCover 里系统有时已按键盘收缩过几何高度，那种情况不能再扣一次，
             // 否则弹窗会被压成只剩一条（用几何高度是否已小于窗口高度来判断）。
             let topInset = QXScreenInsets.top
+            // 安卓窗口不含底部导航栏（只让状态栏透明），弹窗的 10dp 底边距是相对导航栏上沿的；
+            // iOS 对应的是 home indicator 那条安全区，所以可用高度同样扣掉底部安全区，
+            // 否则贴底弹窗会连文字一起压进 iPhone 底部的横条区域。
+            let bottomInset = keyboard.height > 0 ? 0 : QXScreenInsets.bottom
             let shrunkBySystem = geo.size.height < QXScreenInsets.windowHeight - 1
-            let available = max(240, geo.size.height - (shrunkBySystem ? 0 : keyboard.height) - topInset)
+            let available = max(240, geo.size.height - (shrunkBySystem ? 0 : keyboard.height) - topInset - bottomInset)
             let landscape = geo.size.width > geo.size.height
             // 与 Android 一致：默认贴底的应用横屏也贴底，蓝牙面板横屏（Android setGravity CENTER）改居中
             let anchor: QXDialogPlacement =
@@ -125,6 +129,8 @@ enum QXScreenInsets {
     }
 
     static var top: CGFloat { window?.safeAreaInsets.top ?? 0 }
+
+    static var bottom: CGFloat { window?.safeAreaInsets.bottom ?? 0 }
 
     static var windowHeight: CGFloat { window?.bounds.height ?? 0 }
 }
@@ -2168,11 +2174,13 @@ struct QrCodeSheet: View {
                     }
                 }
                 if let image = rendered {
-                    // 与 Android preview 一致：layout 宽 match_parent、adjustViewBounds，图片按内宽铺满；
-                    // 但横屏时可用高度只有 300 多，必须再按可用高度封顶，否则二维码会把整张卡顶出屏幕
-                    // （安卓是窗口固定 0.88 屏高 + ScrollView 内滚动）。
-                    Image(uiImage: image).interpolation(.none).resizable().scaledToFit()
-                        .frame(maxWidth: .infinity, maxHeight: previewMaxHeight)
+                    // 与 Android preview 一致：layout 宽 match_parent、adjustViewBounds，
+                    // 图片（680×770，含「美团 编号」）按内宽等比铺满。
+                    // 这里直接算出宽高固定下来：用 maxHeight 的弹性 frame 时，
+                    // 父级把可用高度整个提案下来，图片框会被拉成一大片空白。
+                    Image(uiImage: image).interpolation(.none).resizable()
+                        .frame(width: previewSize.width, height: previewSize.height)
+                        .frame(maxWidth: .infinity)
                         .padding(.top, 12)
                         // Android pbg.setStroke(dp(1), 0xFFEFF0F2)（比通用描边浅）
                         .background(Color.white, in: RoundedRectangle(cornerRadius: 14))
@@ -2222,10 +2230,19 @@ struct QrCodeSheet: View {
         }
     }
 
-    /// 二维码预览的最大高度：竖屏按 680×770 的比例留足，横屏按弹窗可用高度扣掉标题/输入/按钮后封顶
-    private var previewMaxHeight: CGFloat {
-        guard dialogMaxHeight > 0 else { return 520 }
-        return max(120, dialogMaxHeight - 260)
+    /// 二维码预览的固定尺寸：宽度取弹窗内宽，高度按 680:770 等比。
+    /// 横屏可用高度只有 300 多时按剩余高度封顶（安卓是窗口固定 0.88 屏高 + ScrollView 内滚动）。
+    private var previewSize: CGSize {
+        let screen = UIScreen.main.bounds
+        let dialogWidth = screen.width > screen.height
+            ? min(screen.width * 0.72, 560)
+            : screen.width * 0.88
+        let inner = max(120, dialogWidth - 36)
+        var height = inner * 770 / 680
+        if dialogMaxHeight > 0 {
+            height = min(height, max(120, dialogMaxHeight - 260))
+        }
+        return CGSize(width: height * 680 / 770, height: height)
     }
 
     private func generate() {
