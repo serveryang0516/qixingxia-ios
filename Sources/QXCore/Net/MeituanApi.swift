@@ -1672,6 +1672,12 @@ public final class MeituanApi {
         return 0
     }
 
+    /// 供结算日志复用的抵扣金额（元）：与 parseSettlement 算待付时同一套规则（Android discountOf）。
+    public static func settlementDiscountOf(_ raw: String?) -> Double {
+        guard let raw, let root = jsonObject(from: raw) else { return 0 }
+        return settlementDiscount(root)
+    }
+
     private static func settlementDiscount(_ root: Any) -> Double {
         let structuredKeys: Set<String> = [
             "discountAmount", "couponAmount", "cardDiscount", "deductAmount",

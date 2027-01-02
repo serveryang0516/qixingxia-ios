@@ -2906,11 +2906,17 @@ final class AppModel: ObservableObject {
         if bill.due > 0.001 { lastSettlement = bill }
         // 与 Android showFee 一致：结算原文与金额核算写日志，便于和美团侧对账
         log("结算原文: " + String((sourceRaw ?? "").prefix(1200)))
+        // Android showFee:5075 的核算行带优惠金额
+        let discount = MeituanApi.settlementDiscountOf(sourceRaw)
         log("结算核算: 应付 \(String(format: "%.2f", bill.fee))"
             + " 实付 \(String(format: "%.2f", bill.actualPay))"
+            + " 优惠 \(String(format: "%.2f", discount))"
             + " 待付 \(String(format: "%.2f", bill.due))"
             + (bill.payUrl.isEmpty ? "" : " 支付页已取到"))
         if !bill.desc.isEmpty { log("优惠：" + bill.desc) }
+        // 与 Android showFee:5045 一致：marketTagDesc 单独记一条标签日志
+        let marketTag = JsonScan.findField(sourceRaw, "marketTagDesc")
+        if !marketTag.isEmpty { log("标签：" + marketTag) }
         // 与 Android showFee 的行情文案一致：应付 X / 实付 Y
         var feeText = String(format: "应付 %.2f", bill.fee)
         if bill.actualPay > 0 { feeText += String(format: " / 实付 %.2f", bill.actualPay) }
