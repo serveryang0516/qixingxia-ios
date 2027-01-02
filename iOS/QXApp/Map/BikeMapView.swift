@@ -506,7 +506,8 @@ struct BikeMapView: UIViewRepresentable {
                 renderer.fillColor = UIColor(red: 0x0A / 255, green: 0x84 / 255, blue: 1, alpha: 0.14)
                 renderer.lineWidth = 3
             case 103:
-                renderer.strokeColor = UIColor(red: 0xE5 / 255, green: 0x48 / 255, blue: 0x4D / 255, alpha: 1)
+                // 与 Android MapHelper:693 一致：禁停区2 描边 0xCCE5484D（透明度 0.8）
+                renderer.strokeColor = UIColor(red: 0xE5 / 255, green: 0x48 / 255, blue: 0x4D / 255, alpha: 0.8)
                 renderer.fillColor = UIColor(red: 0xE5 / 255, green: 0x48 / 255, blue: 0x4D / 255, alpha: 0.33)
                 renderer.lineWidth = 3
             default:
