@@ -114,6 +114,9 @@ final class AppModel: ObservableObject {
     private var rideTimer: Timer?
     private var rideStartedAt: Date?
     private var lastNearbyAt = Date.distantPast
+    /// 与 Android lastFollowRefreshAt / lastFollowLat,Lng 一致：跟随定位的采样节流
+    private var lastFollowAt = Date.distantPast
+    private var lastFollowCenter: GeoPoint?
     private var lastActionAt = Date.distantPast
     /// 与 Android lastStateSyncAt 一致：上一次订单同步的时间，轮询据此保持 15 秒间隔
     private var lastRideSyncAt = Date.distantPast
@@ -903,6 +906,17 @@ final class AppModel: ObservableObject {
 
     func mapCenterDidChange(_ point: GeoPoint) {
         mapCenter = point
+        // 与 Android applyLocation 的跟随分支一致：程序化跟随定位引起的中心变化按
+        // 「15 秒或移动 25 米」节流，否则原地 GPS 抖动会让采样每 0.7 秒重跑一轮。
+        // 用户拖动地图（中心不在本机位置上）仍走下面的 250ms 防抖。
+        if let fix = location.gcj, GeoGeometry.distanceMeters(point, fix) <= 3 {
+            let now = Date()
+            let moved = lastFollowCenter.map { GeoGeometry.distanceMeters($0, point) }
+                ?? .greatestFiniteMagnitude
+            if now.timeIntervalSince(lastFollowAt) < 15, moved <= 25 { return }
+            lastFollowAt = now
+            lastFollowCenter = point
+        }
         mapMoveTask?.cancel()
         mapMoveTask = Task { [weak self] in
             // 与 Android 的相机变化回调一致：手势结束后 postDelayed 250ms 就采样，
@@ -992,6 +1006,9 @@ final class AppModel: ObservableObject {
         focusFollowGPS = true
         focusPoint = GeoPoint(lat: point.lat, lng: point.lng)
         focusVersion += 1
+        // 主动回中必须立刻看到最新车辆，清掉跟随节流
+        lastFollowAt = .distantPast
+        lastFollowCenter = nil
         // 与 Android backToMyLocation 一致
         log(String(format: "回到 GPS 位置 %.6f,%.6f", point.lat, point.lng))
         mapStateText = "地图：已定位"
