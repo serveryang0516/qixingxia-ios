@@ -96,6 +96,17 @@ struct MainView: View {
             )
             .ignoresSafeArea()
 
+            // 与 Android MainActivity:2153 一致：地图起不来时给一块占位文案，而不是空白。
+            // 安卓原文指向 /sdcard/Download/biketool_crash.txt，iOS 没有这个路径，
+            // 改成说明 Key 配置问题（iOS 上地图初始化失败的唯一原因就是 Key 缺失）。
+            if mapKeyMissing {
+                Text("地图初始化失败\n请检查高德 Key 配置后重启应用")
+                    .font(.system(size: 13))
+                    .foregroundColor(QXColor.sub)
+                    .multilineTextAlignment(.center)
+                    .padding(24)
+            }
+
             Button { crosshairVersion += 1 } label: {
                 CrosshairPin()
                     .frame(width: 20, height: 20)
@@ -311,6 +322,12 @@ struct MainView: View {
                 sheet = .login
             }, onCancel: { model.needLoginPrompt = false })
         }
+    }
+
+    /// 高德 Key 是否缺失：用来复刻 Android 地图初始化失败时的占位文案
+    private var mapKeyMissing: Bool {
+        let key = Bundle.main.object(forInfoDictionaryKey: "AMapApiKey") as? String
+        return (key ?? "").isEmpty
     }
 
     private var topBar: some View {
