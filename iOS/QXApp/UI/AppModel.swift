@@ -364,7 +364,8 @@ final class AppModel: ObservableObject {
             startAccountRecheck()
             await refreshNearby(force: true)
             await syncRideState()
-            await loadBills(showBusy: false)
+            // 与 Android verifyStoredToken 一致：登录态确认后把节流清零，立刻拉一次账单
+            await loadBills(showBusy: false, force: true)
             await uploadBleSeen(manual: false)
         }
     }
@@ -2767,7 +2768,8 @@ final class AppModel: ObservableObject {
                     log("美团登录成功（候选 \(index + 1) 通过校验）")
                     await refreshNearby(force: true)
                     await syncRideState()
-                    await loadBills(showBusy: false)
+                    // 与 Android 一致：新登录的账号立刻拉一次账单，不等 8 秒节流
+                    await loadBills(showBusy: false, force: true)
                     return
                 }
                 // 明确的业务失败不再重试；网络错误（ERR）保留候选，下次再试
