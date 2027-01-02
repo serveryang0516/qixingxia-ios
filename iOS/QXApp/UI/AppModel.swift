@@ -910,6 +910,7 @@ final class AppModel: ObservableObject {
         // 只把本轮新出现、且还没记录过的车辆写进蓝牙映射表。
         // 之前每轮都把 2000 辆全量写盘，采样一多就一直在后台 IO。
         let fresh = newPins.filter { !$0.mac.isEmpty && !$0.bikeNo.isEmpty }
+        applyServerMacMap(newPins)
         if !fresh.isEmpty {
             let pairs = fresh.map { (bikeNo: $0.bikeNo, mac: $0.mac) }
             let store = bleMap
@@ -1969,6 +1970,22 @@ final class AppModel: ObservableObject {
         rangeRequested.removeAll()
     }
 
+    /// 与 Android BleDialog.setServerPins 一致：服务端车辆列表的「车锁 MAC → 车号」，
+    /// 供广播里解不出编号的新锁（A310 等）补全；安卓侧是累积的静态表，这里同样不清空。
+    private var serverMacMap: [String: String] = [:]
+
+    private func applyServerMacMap(_ pins: [BikePin]) {
+        var changed = false
+        for pin in pins where !pin.bikeNo.isEmpty && !pin.mac.isEmpty {
+            let key = pin.mac.uppercased()
+            if serverMacMap[key] != pin.bikeNo {
+                serverMacMap[key] = pin.bikeNo
+                changed = true
+            }
+        }
+        if changed { lock.setServerMacMap(serverMacMap) }
+    }
+
     /// 蓝牙面板附近接口；扫描到新设备但还没有电量时用 2.5 秒节流补拉（Android needNearbyBattery）。
     func refreshBleNearby(minInterval: TimeInterval = 10) async {
         guard let point = location.gcj ?? mapCenter else { return }
@@ -1991,6 +2008,7 @@ final class AppModel: ObservableObject {
             }
         }
         bleServerPins = byNo
+        applyServerMacMap(pins)
         lock.refreshBatteries()
     }
 

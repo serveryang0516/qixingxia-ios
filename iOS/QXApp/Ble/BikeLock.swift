@@ -65,6 +65,14 @@ final class BikeLock: NSObject, ObservableObject {
     /// 同一台外设换了内嵌 MAC，或同一个 MAC 出现在另一台外设上，都视为不可信广播。
     private var deviceMacBindings: [UUID: String] = [:]
     private var macIdentifiers: [String: UUID] = [:]
+    /// 与 Android BleDialog.serverNoByMac 一致：服务端车辆列表下发的「车锁 MAC → 车号」，
+    /// 广播里解不出编号的新锁（如 A310）靠它补全车号。
+    private var serverBikeNoByMac: [String: String] = [:]
+
+    /// 由 AppModel 在拿到附近车辆响应后注入（键统一大写）
+    func setServerMacMap(_ map: [String: String]) {
+        serverBikeNoByMac = map
+    }
 
     override init() {
         super.init()
@@ -491,6 +499,15 @@ extension BikeLock: CBCentralManagerDelegate {
         )
         guard let advertisement = parsed else { return }
         Task { @MainActor in
+            var advertisement = advertisement
+            // 与 Android BleDialog:438-448 一致：广播里解不出编号（A310 等新锁）时，
+            // 用服务端车辆列表下发的 MAC→车号补全；仍补不出就不展示。
+            if advertisement.bikeNo.isEmpty, !advertisement.mac.isEmpty,
+               let resolved = self.serverBikeNoByMac[advertisement.mac.uppercased()],
+               !resolved.isEmpty {
+                advertisement.bikeNo = resolved
+            }
+            guard !advertisement.bikeNo.isEmpty else { return }
             // 与 Android macOwnerMismatch 一致：广播内嵌 MAC 已归属别的车号，这条广播不认
             if !advertisement.mac.isEmpty,
                self.macOwnerConflict?(advertisement.bikeNo, advertisement.mac) == true {

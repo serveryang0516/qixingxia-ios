@@ -54,6 +54,15 @@ enum BikeAdvertisement {
                 return Result(bikeNo: id, brand: "美团", mac: "")
             }
         }
+        // 与 Android BleDialog:438-448 一致：广播里解不出编号（A310 等新锁）时先交出内嵌 MAC，
+        // 由 BikeLock 用服务端「MAC → 车号」补全；仍补不出就不展示。
+        for raw in manufacturerData {
+            guard raw.count >= 2 else { continue }
+            let cid = Int(raw[raw.startIndex]) | (Int(raw[raw.index(after: raw.startIndex)]) << 8)
+            guard isMeituanCompanyId(cid) else { continue }
+            let mac = embeddedMac([UInt8](raw.dropFirst(2)))
+            if !mac.isEmpty { return Result(bikeNo: "", brand: "美团", mac: mac) }
+        }
         return nil
     }
 
