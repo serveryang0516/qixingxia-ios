@@ -218,6 +218,9 @@ final class AppModel: ObservableObject {
     private var bikeInventory: [String: BikePin] = [:]
     private var lastGridCenter: GeoPoint?
     private var gridSampling = false
+    /// 正在跑的那轮采样：拖动地图让视野变了就把它取消，立刻按新中心重采，
+    /// 否则新视角要等上一轮十几秒跑完才轮到。
+    private var samplingTask: Task<Void, Never>?
     /// 采样期间又收到的新中心点：本轮结束后立刻补跑，避免丢弃导致车辆停在旧位置。
     private var pendingNearbyPoint: GeoPoint?
     private var loggedFirstFix = false
@@ -225,13 +228,6 @@ final class AppModel: ObservableObject {
     private var nearbyNotified = false
     /// 与 Android GridSampler.coordSeen 一致：同一坐标只保留第一台车
     private var coordSeen = Set<String>()
-    /// 已经请求过的网格点（按约 60 米取整）。拖动后只补新进入视野的点，
-    /// 不再把整屏重打一遍——之前每次滑动都要等十几秒，等的就是这些重复请求。
-    private var sampledKeys = Set<Int>()
-    /// 上一次采样时的缩放级别：缩放变化超过 0.4 级就整体重铺网格。
-    /// 之前只按「中心移动距离」判断要不要采样，放大/缩小后中心没动就永远不重采，
-    /// 屏幕上一直是按旧视野铺的那层数据，看起来就是「放大了车还是稀的」。
-    private var lastSampledZoom: Double = 0
     /// 列表续航已经请求过的 distId，避免滚动时重复打详情接口
     private var rangeRequested = Set<String>()
     private var bleBatteries: [String: Int] = [:]
@@ -824,11 +820,13 @@ final class AppModel: ObservableObject {
             guard let self else { return }
             await self.performNearbySample(at: point)
             self.gridSampling = false
+            self.samplingTask = nil
             if let next = self.pendingNearbyPoint {
                 self.pendingNearbyPoint = nil
                 await self.refreshNearby(force: true, at: next)
             }
         }
+        samplingTask = worker
         await worker.value
     }
 
@@ -849,16 +847,8 @@ final class AppModel: ObservableObject {
             log("视野移动超过 2500 米，清空已有 \(bikeInventory.count) 辆车重新采样")
             bikeInventory.removeAll()
             coordSeen.removeAll()
-            sampledKeys.removeAll()
         }
         lastGridCenter = point
-        // 缩放变化超过 0.4 级：视野尺度变了，清空「已采点」按新视野整片重铺，
-        // 否则去重会把新视野里的点全部当成采过的跳过，屏幕上就一直是稀的。
-        let zoomChanged = abs(mapZoom - lastSampledZoom) > 0.4
-        if zoomChanged {
-            sampledKeys.removeAll()
-            lastSampledZoom = mapZoom
-        }
 
         let scale = Double(UIScreen.main.scale)
         // 地图首次布局前上报的尺寸可能是 0：若直接乘 scale 会得到 1×1 像素，
@@ -872,9 +862,9 @@ final class AppModel: ObservableObject {
         let metersPerPixel = 156543.03392 * cosLat / pow(2, mapZoom)
         let span = max(width, height) * metersPerPixel
         // 两段式采样：先用 16×16 的粗网格，一两秒内把整屏铺上一层车（滑动后马上能看到），
-        // 再按 130 米点距补细网格。点数配合低并发控制在十几秒内跑完。
+        // 再按 120 米点距补细网格，把整屏铺满。
         // 下限 16：放大后视野变小、点数不能跟着缩到 10 以内，否则点距还是原来那么稀。
-        let maxN = min(36, max(16, Int(ceil(span / 130)) + 1))
+        let maxN = min(40, max(16, Int(ceil(span / 120)) + 1))
         let coarse = await samplePass(count: min(16, maxN), point: point,
                                       width: width, height: height,
                                       metersPerPixel: metersPerPixel, cosLat: cosLat,
@@ -906,14 +896,6 @@ final class AppModel: ObservableObject {
         return raw.contains("distId") || raw.contains("bikeList") || raw.contains("\"code\"")
     }
 
-    /// 采样点去重用的 key：经纬度按约 60 米取整再哈希，同一格只请求一次。
-    private static func gridKey(_ point: GeoPoint) -> Int {
-        let perDegree = 111_320.0
-        let y = Int((point.lat * perDegree / 60).rounded())
-        let x = Int((point.lng * perDegree * max(0.01, cos(point.lat * .pi / 180)) / 60).rounded())
-        return x &* 73_856_093 ^ y
-    }
-
     /// 一轮网格采样：把 count×count 个点铺满当前可视范围，并发请求后合并进 bikeInventory 并上屏。
     /// 返回（点数, 回包条数），供外层日志统计。
     private func samplePass(count: Int, point: GeoPoint, width: Double, height: Double,
@@ -932,25 +914,19 @@ final class AppModel: ObservableObject {
                                        lng: point.lng + Double(dx) * dLng))
             }
         }
-        // 只请求还没采过的点：拖动后新增的往往只有边缘一条，几十个请求就能补上，
-        // 而不是每次都把整屏 1600 个点重打一遍。
-        points = points.filter { !sampledKeys.contains(Self.gridKey($0)) }
         guard !points.isEmpty else { return (0, 0, 0) }
-        for p in points { sampledKeys.insert(Self.gridKey(p)) }
 
         let api = self.api
-        // 16 路并发滑动窗口（HttpTransport 8 个 session × 2 条连接）。
-        // 日志里的规律：4.8 秒打完 1744 个请求（约 360 个/秒）时只回包 1159 条，
-        // 10.4 秒打完同样点数（约 170 个/秒）时回包 3684 条——
-        // 请求打得太密会被中间层挡掉一部分，降速反而拿到的车更多。
-        let maxConcurrent = 16
+        // 64 路并发滑动窗口（HttpTransport 8 个 session × 8 条连接）：
+        // 一次把当前屏幕的网格点全部打出去，不排队等。
+        let maxConcurrent = 64
         var values = [String](repeating: "", count: points.count)
         // 3 轮补采：服务端对同一批并发请求会间歇性返回空/错误（同一区域连续两轮
         // 会出现 1159 条和 3684 条两种回包），失败的点隔 300 毫秒再补一次就能捡回来。
         // 只补「响应不像正常业务回包」的点，确实没车的点不会重复请求。
         var pending = Array(points.indices)
         for attempt in 0..<3 {
-            guard !pending.isEmpty else { break }
+            guard !Task.isCancelled, !pending.isEmpty else { break }
             if attempt > 0 { try? await Task.sleep(nanoseconds: 300_000_000) }
             let queue = pending
             await withTaskGroup(of: (Int, String).self) { group in
@@ -984,6 +960,8 @@ final class AppModel: ObservableObject {
             pending = pending.filter { !Self.looksLikeBikeResponse(values[$0]) }
         }
         let responses = values
+        // 视野已经变了（上一轮的取消）：这批结果直接丢掉，别把旧视野的车混进来
+        guard !Task.isCancelled else { return (points.count, 0, points.count) }
         guard loginGeneration == meituanLoginGeneration else {
             log("登录状态已变化，丢弃旧地图采样结果")
             return (points.count, 0, points.count)
@@ -1167,13 +1145,10 @@ final class AppModel: ObservableObject {
 
     func mapCenterDidChange(_ point: GeoPoint) {
         mapCenter = point
-        // 缩放变化必须重新采样：视野尺度变了，旧网格的点距已经不匹配，
-        // 不重铺就会一直是放大前那层稀疏数据。
-        let zoomChanged = abs(mapZoom - lastSampledZoom) > 0.4
         // 与 Android applyLocation 的跟随分支一致：程序化跟随定位引起的中心变化按
         // 「15 秒或移动 25 米」节流，否则原地 GPS 抖动会让采样每 0.7 秒重跑一轮。
         // 用户拖动地图（中心不在本机位置上）仍走下面的 250ms 防抖。
-        if !zoomChanged, let fix = location.gcj, GeoGeometry.distanceMeters(point, fix) <= 3 {
+        if let fix = location.gcj, GeoGeometry.distanceMeters(point, fix) <= 3 {
             let now = Date()
             let moved = lastFollowCenter.map { GeoGeometry.distanceMeters($0, point) }
                 ?? .greatestFiniteMagnitude
@@ -1185,9 +1160,14 @@ final class AppModel: ObservableObject {
         mapMoveTask = Task { [weak self] in
             // 与 Android 的相机变化回调一致：手势结束后 postDelayed 250ms 就采样，
             // 这里原来是 700ms，等于每次挪地图都多等半秒才发请求。
-            try? await Task.sleep(nanoseconds: 250_000_000)
+            try? await Task.sleep(nanoseconds: 120_000_000)
             guard !Task.isCancelled else { return }
-            await self?.refreshNearby(force: true, at: point)
+            guard let self else { return }
+            // 视野确实挪了（不是 GPS 抖动）：中断正在跑的那轮，立刻按新中心重采。
+            if let last = self.lastGridCenter, GeoGeometry.distanceMeters(last, point) > 150 {
+                self.samplingTask?.cancel()
+            }
+            await self.refreshNearby(force: true, at: point)
         }
     }
 
