@@ -872,10 +872,9 @@ final class AppModel: ObservableObject {
         let metersPerPixel = 156543.03392 * cosLat / pow(2, mapZoom)
         let span = max(width, height) * metersPerPixel
         // 两段式采样：先用 16×16 的粗网格，一两秒内把整屏铺上一层车（滑动后马上能看到），
-        // 再按 120 米点距补细网格。实测 1744 个点回包 3684 条 / 2692 辆，请求本身没问题；
-        // 回包少只会是因为采样中心那片没车（同一次 113 辆就是挪到了没车的区域）。
+        // 再按 130 米点距补细网格。点数配合低并发控制在十几秒内跑完。
         // 下限 16：放大后视野变小、点数不能跟着缩到 10 以内，否则点距还是原来那么稀。
-        let maxN = min(40, max(16, Int(ceil(span / 120)) + 1))
+        let maxN = min(36, max(16, Int(ceil(span / 130)) + 1))
         let coarse = await samplePass(count: min(16, maxN), point: point,
                                       width: width, height: height,
                                       metersPerPixel: metersPerPixel, cosLat: cosLat,
@@ -940,8 +939,11 @@ final class AppModel: ObservableObject {
         for p in points { sampledKeys.insert(Self.gridKey(p)) }
 
         let api = self.api
-        // 48 路并发滑动窗口（HttpTransport 8 个 session × 6 条连接）
-        let maxConcurrent = 48
+        // 16 路并发滑动窗口（HttpTransport 8 个 session × 2 条连接）。
+        // 日志里的规律：4.8 秒打完 1744 个请求（约 360 个/秒）时只回包 1159 条，
+        // 10.4 秒打完同样点数（约 170 个/秒）时回包 3684 条——
+        // 请求打得太密会被中间层挡掉一部分，降速反而拿到的车更多。
+        let maxConcurrent = 16
         var values = [String](repeating: "", count: points.count)
         // 3 轮补采：服务端对同一批并发请求会间歇性返回空/错误（同一区域连续两轮
         // 会出现 1159 条和 3684 条两种回包），失败的点隔 300 毫秒再补一次就能捡回来。

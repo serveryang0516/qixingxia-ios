@@ -49,7 +49,7 @@ import FoundationNetworking
 public final class URLSessionTransport: HttpTransport {
 
     private static let sessionCount = 8
-    private static let connectionsPerSession = 6
+    private static let connectionsPerSession = 2
 
     private let sessions: [URLSession]
     private let indexLock = NSLock()
@@ -63,8 +63,8 @@ public final class URLSessionTransport: HttpTransport {
         let config = URLSessionConfiguration.default
         config.httpShouldUsePipelining = false
         config.requestCachePolicy = .reloadIgnoringLocalCacheData
-        // 每个 session 最多 6 条连接，8 个 session 合计 48：
-        // 实测 1744 个点 10 秒内全部回包，服务端没有限流。
+        // 每个 session 最多 2 条连接，8 个 session 合计 16：
+        // 并发打到 48 时请求密度约 360 个/秒，中途会被挡掉一大半（回包只剩三分之一）。
         config.httpMaximumConnectionsPerHost = connectionsPerSession
         // Android 是 connectTimeout 6s + readTimeout N 秒；这里给每个请求 6+N 的总预算
         config.timeoutIntervalForRequest = 30
