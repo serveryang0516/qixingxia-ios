@@ -324,7 +324,7 @@ final class AppModel: ObservableObject {
         }
         lock.batteryProvider = { [weak self] bikeNo in
             guard let self else { return -1 }
-            return self.bleBatteries[bikeNo]
+            return self.knownBatteryLevel(bikeNo)
                 ?? self.bikes.first(where: { $0.bikeNo == bikeNo })?.battery
                 ?? -1
         }
@@ -1970,6 +1970,20 @@ final class AppModel: ObservableObject {
         rangeRequested.removeAll()
     }
 
+    /// 与 Android BleDialog.detailBattery/detailBatteryAt 一致：详情电量 60 秒内优先，
+    /// 过期后才回退到附近接口的粗粒度电量（安卓 nearby 值不覆盖 detail 值）。
+    private var bleDetailBatteries: [String: Int] = [:]
+    private var bleDetailBatteryAt: [String: Date] = [:]
+
+    private func knownBatteryLevel(_ bikeNo: String, now: Date = Date()) -> Int? {
+        if let at = bleDetailBatteryAt[bikeNo], let level = bleDetailBatteries[bikeNo] {
+            if now.timeIntervalSince(at) < 60 { return level }
+            bleDetailBatteries.removeValue(forKey: bikeNo)
+            bleDetailBatteryAt.removeValue(forKey: bikeNo)
+        }
+        return bleBatteries[bikeNo]
+    }
+
     /// 与 Android BleDialog.setServerPins 一致：服务端车辆列表的「车锁 MAC → 车号」，
     /// 供广播里解不出编号的新锁（A310 等）补全；安卓侧是累积的静态表，这里同样不清空。
     private var serverMacMap: [String: String] = [:]
@@ -2023,7 +2037,9 @@ final class AppModel: ObservableObject {
         let now = Date()
         // 串行只查一台，避免一次给所有车辆并发请求（Android 同一轮只挑一个 target）。
         guard let device = lock.devices.first(where: { item in
-            if bleServerPins[item.bikeNo] == nil, bleBatteries[item.bikeNo] != nil { return false }
+            if bleServerPins[item.bikeNo] == nil, knownBatteryLevel(item.bikeNo, now: now) != nil {
+                return false
+            }
             if let retryAt = bleBatteryRetryAt[item.bikeNo], retryAt > now { return false }
             return true
         }) else { return }
@@ -2042,6 +2058,9 @@ final class AppModel: ObservableObject {
         }
         if level >= 0 {
             bleBatteries[device.bikeNo] = level
+            // 与 Android 一致：详情电量单独记账，60 秒内优先于附近接口的粗粒度值
+            bleDetailBatteries[device.bikeNo] = level
+            bleDetailBatteryAt[device.bikeNo] = Date()
             bleBatteryTries.removeValue(forKey: device.bikeNo)
             bleBatteryRetryAt[device.bikeNo] = Date().addingTimeInterval(60)
             lock.refreshBatteries()
