@@ -502,6 +502,8 @@ final class AppModel: ObservableObject {
     }
 
     func log(_ message: String) {
+        // 与 Android log() 一致：账号未激活时不收日志，避免未登录时的噪声占满日志区
+        guard account.hasLocalAccount else { return }
         let formatter = DateFormatter()
         formatter.dateFormat = "HH:mm:ss"
         // 与 Android 一致：正序追加（最新在末尾），按字符数裁剪到 20000，超出保留最后 12000
