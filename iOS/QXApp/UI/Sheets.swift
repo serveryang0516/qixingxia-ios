@@ -223,9 +223,9 @@ struct AccountLoginSheet: View {
                     Spacer()
                     Button("关闭") { dismiss() }.font(.system(size: 13)).foregroundColor(QXColor.sub)
                 }
-                // 与 Android AuthActivity 副标题一致
+                // 与 Android AuthActivity 副标题一致（13 号 `#8A8F99`）
                 Text("账号开通后使用，全部功能需要联网验证")
-                    .font(.system(size: 12)).foregroundColor(Color(red: 0x8A / 255, green: 0x8F / 255, blue: 0x99 / 255))
+                    .font(.system(size: 13)).foregroundColor(Color(red: 0x8A / 255, green: 0x8F / 255, blue: 0x99 / 255))
                     .multilineTextAlignment(.center).frame(maxWidth: .infinity).padding(.top, 6)
                 accountInput("用户名（3-32 位英文字母）", text: $username, secure: false, maxLength: 32, field: .user)
                     .padding(.top, 16)
@@ -262,10 +262,10 @@ struct AccountLoginSheet: View {
                             .frame(maxWidth: .infinity).padding(.top, 8)
                     }
                 }
-                // 与 Android AuthActivity 脚注一致
+                // 与 Android AuthActivity 脚注一致（11 号 `#979AA3`、上距 18）
                 Text("注册成功后不会自动登录，请等待管理员开通。断网、账号到期或停用时无法使用。")
                     .font(.system(size: 11)).foregroundColor(Color(red: 0x97 / 255, green: 0x9A / 255, blue: 0xA3 / 255))
-                    .multilineTextAlignment(.center).frame(maxWidth: .infinity).padding(.top, 14)
+                    .multilineTextAlignment(.center).frame(maxWidth: .infinity).padding(.top, 18)
             }
             .padding(.horizontal, 22).padding(.top, 20).padding(.bottom, 16)
         }
@@ -302,9 +302,9 @@ struct AccountLoginSheet: View {
         .autocorrectionDisabled().font(.system(size: 15)).foregroundColor(QXColor.text)
         .submitLabel(.done)
         .onSubmit { focus = nil }
-        .padding(.horizontal, 14).frame(height: 46)
-        .background(QXColor.row, in: RoundedRectangle(cornerRadius: 12)).qxEdge(12)
-        .overlay(RoundedRectangle(cornerRadius: 12).stroke(QXColor.edge, lineWidth: 1))
+        // 与 Android AccountLoginDialog.input 一致：白底、圆角 13、单层 1pt `#E3E5E9` 描边、左右 15
+        .padding(.horizontal, 15).frame(height: 46)
+        .background(Color.white, in: RoundedRectangle(cornerRadius: 13)).qxEdge(13)
         .onChange(of: text.wrappedValue) { value in
             if value.count > maxLength { text.wrappedValue = String(value.prefix(maxLength)) }
         }
