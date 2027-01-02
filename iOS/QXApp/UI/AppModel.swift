@@ -1165,10 +1165,10 @@ final class AppModel: ObservableObject {
         }
         let token = meituanToken
         guard !payBlocked else {
-            let due = bills.first(where: { $0.orderId == unpaidOrderId })?.due ?? 0
-            statusText = due > 0
-                ? String(format: "上笔订单待付 %.2f 元，付清后才能继续骑", due)
-                : "上笔订单未支付，付清后才能继续骑"
+            // 与 Android doUnlockAfterAccount:5906-5923 一致：有未支付订单就直接去美团支付，
+            // 没装美团由 openPayment 弹「未安装美团」引导安装，不在这里另写提示。
+            log("开锁被拦：存在未支付订单 \(unpaidOrderId)")
+            openPayment()
             return
         }
         guard (6...12).contains(bikeNo.count), bikeNo.isASCIIDigits else {

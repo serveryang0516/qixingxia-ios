@@ -440,6 +440,8 @@ struct MainView: View {
             railButton("图层") {
                 model.satellite.toggle()
                 Settings.set("map_satellite", model.satellite)
+                // 与 Android toggleLayer 一致：切换后写一条运行日志
+                model.log(model.satellite ? "切换到卫星图" : "切换到标准图")
             }
             railDivider
             railButton("罗盘", active: model.compassEnabled) { model.toggleCompass() }
