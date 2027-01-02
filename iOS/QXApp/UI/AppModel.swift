@@ -1870,6 +1870,7 @@ final class AppModel: ObservableObject {
         if GeoGeometry.isInNoPark(point, fences: fences) {
             statusText = "禁停区无法还车，请先骑出禁停区"
             mapStateText = "⛔ 禁停区2 内，无法还车"
+            log("还车中止：还车坐标位于禁停区2(103)内")
             return
         }
         guard !busy else { return }

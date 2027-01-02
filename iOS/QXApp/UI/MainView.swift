@@ -176,6 +176,7 @@ struct MainView: View {
                                      primary: "仍然还车", secondary: "取消",
                                      onPrimary: {
                     confirmReturnOutsideParking = false
+                    model.log("用户确认：红点不在 P 点内仍继续还车")
                     requestReturn(confirmedOutsideParking: true)
                 }, onSecondary: { confirmReturnOutsideParking = false })
             }
@@ -850,15 +851,23 @@ struct MainView: View {
     private func requestReturn(confirmedOutsideParking: Bool = false) {
         guard model.dropLocked else {
             notice = QXNotice(title: "无法还车", message: "红点当前未锁定。\n\n请先把红点拖到 P 点停车位内，再到「设置 → 红点锁定」锁定红点，然后还车。")
+            model.log("还车已禁止：红点未锁定")
             return
         }
-        if !confirmedOutsideParking, let point = model.dropPoint,
-           !GeoGeometry.isInParking(point, fences: model.fences) {
-            confirmReturnOutsideParking = true
-            return
+        if let point = model.dropPoint {
+            // 与 Android doLockAfterAccount 一致：把红点是否在 P 点内写进日志，方便核对
+            let inPark = GeoGeometry.isInParking(point, fences: model.fences)
+            model.log(String(format: "红点 %.6f,%.6f  在P点内=%@", point.lat, point.lng,
+                             inPark ? "是" : "否"))
+            if !confirmedOutsideParking, !inPark {
+                confirmReturnOutsideParking = true
+                model.log("还车已暂停：红点不在 P 点内，等待用户确认")
+                return
+            }
         }
         if let point = model.dropPoint, GeoGeometry.isInNoPark(point, fences: model.fences) {
             notice = QXNotice(title: "禁停区无法还车", message: "当前还车位置位于禁停区2，请将车辆骑出禁停区后再还车。")
+            model.log("还车中止：还车坐标位于禁停区2(103)内")
             return
         }
         Task { await model.returnBike() }
