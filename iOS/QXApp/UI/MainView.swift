@@ -764,7 +764,6 @@ struct MainView: View {
         // 与 Android card 的点击一致：轻点卡片空白处直接收起（按钮会先吃掉自己的点击）
         .contentShape(Rectangle())
         .onTapGesture { setPanelCollapsed(true) }
-        .opacity(account.hasLocalAccount ? 1 : 0.96)
     }
 
     /// 与 Android setAccountStatus 的三态文案一致
@@ -963,7 +962,8 @@ struct MainView: View {
     }
 
     private func formatDistance(_ value: Double) -> String {
-        value >= 1000 ? String(format: "%.2f km", value / 1000) : String(format: "%.0f m", value)
+        // 与 Android formatDist 一致：1000 米以内取整米，超过按一位小数显示 km
+        value >= 1000 ? String(format: "%.1f km", value / 1000) : String(format: "%.0f m", value)
     }
 
     private func settlementText(_ bill: Bill) -> String {

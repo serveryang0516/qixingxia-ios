@@ -1319,7 +1319,7 @@ struct BikeListSheet: View {
                         }
                         if list.isEmpty {
                             Text(query.isEmpty ? "准星附近暂无车辆，拖动地图再试" : "没有匹配「\(query)」的车辆")
-                                .font(.system(size: 12)).foregroundColor(QXColor.sub)
+                                .font(.system(size: 13)).foregroundColor(QXColor.sub)
                                 .multilineTextAlignment(.center).padding(.vertical, 30)
                                 .frame(maxWidth: .infinity, maxHeight: .infinity).background(Color.white)
                         }
