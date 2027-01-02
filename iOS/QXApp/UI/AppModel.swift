@@ -988,10 +988,22 @@ final class AppModel: ObservableObject {
         fences = GeoGeometry.mergeFences(old: fences, fresh: fresh, center: queryPoint)
         saveFenceCache()
         saveNoParkFences(fences)
+        // 与 Android loadFences 一致：围栏刷新后按新 P 点重刷红点颜色并留一条日志
+        if let drop = dropPoint {
+            log(GeoGeometry.isInParking(drop, fences: fences)
+                ? "还车点在 P 点内，已切换绿色 ✓" : "还车点不在 P 点内")
+        }
         let parkingCount = fences.filter { $0.type == 102 }.count
         let noParkCount = fences.filter { $0.type == 103 }.count
         mapStateText = "地图：已找到 \(parkingCount) 个停车点"
-        log("停车点已加载: \(parkingCount) 个" + (noParkCount > 0 ? "，禁停区 \(noParkCount) 个（红色）" : ""))
+        var typeCounts: [Int: Int] = [:]
+        for fence in fences { typeCounts[fence.type, default: 0] += 1 }
+        let typeText = typeCounts.keys.sorted()
+            .map { "\($0):\(typeCounts[$0] ?? 0)" }
+            .joined(separator: " ")
+        log("停车点已加载: \(parkingCount) 个（判定外扩 \(Int(GeoGeometry.parkingPadMeters)) 米）"
+            + (noParkCount > 0 ? "，禁停区 \(noParkCount) 个（红色）" : "")
+            + "，围栏类型 \(typeText)")
         if dropAutoPlaced, let ref = dropPoint {
             // 初始化时还没有围栏缓存、红点先落在当前坐标的情况；围栏到达后按安卓
             // restoreDrop 的规则吸附到最近的 P 点中心（安卓不设距离上限）。
@@ -1178,25 +1190,11 @@ final class AppModel: ObservableObject {
         dropPoint = point
         dropAutoPlaced = false
         saveDropPoint(point)
-        // 与 Android MapHelper.onMoved 一致：每次拖完都写这三条日志，还车出问题时能确认红点到底落在哪
+        // 与 Android MapHelper.onMoved 一致：只写两条日志 + 一行地图状态，不动顶部状态灯
         let inParking = GeoGeometry.isInParking(point, fences: fences)
         log(inParking ? "关锁位置在停车点内 ✓" : "关锁位置不在停车点 ⚠")
+        mapStateText = inParking ? "地图：✓ 还车点合法" : "地图：⚠ 还车点不在P点"
         log("提示：在「设置」里解锁红点后可直接拖动红点，拖好再锁定即可还车")
-        if GeoGeometry.isInNoPark(point, fences: fences) {
-            mapStateText = "地图：⛔ 禁停区内，无法还车"
-            setStatus("红点位于禁停区，无法还车", .error)
-        } else if GeoGeometry.isInParking(point, fences: fences) {
-            let distance = GeoGeometry.nearestParkingDistance(point, fences: fences)
-            mapStateText = distance >= 0
-                ? String(format: "地图：✓ 停车点内 (%.0f米)", distance) : "地图：✓ 还车点合法"
-            setStatus("红点已在 P 点内，锁定后可还车", .ok)
-        } else {
-            let distance = GeoGeometry.nearestParkingDistance(point, fences: fences)
-            mapStateText = distance >= 0
-                ? String(format: "地图：⚠ 距停车点 %.0f 米", distance) : "地图：⚠ 还车点不在P点"
-            statusText = distance >= 0
-                ? String(format: "红点不在 P 点内，最近约 %.0f 米", distance) : "红点已移动"
-        }
     }
 
     private func saveDropPoint(_ point: GeoPoint) {
@@ -1719,10 +1717,12 @@ final class AppModel: ObservableObject {
     /// 与 Android requireBike / fetchBikeFromState 一致：车牌无效时有订单就先现场拉一次
     /// 订单状态补车牌（多为在美团 App 里开的锁），没有订单才直接提示车牌无效。
     /// 返回 false 时调用方一律中止动作，由这里负责写状态灯与日志。
-    private func requireBike() async -> Bool {
-        guard actionBikeId.isEmpty else { return true }
+    func requireBike() async -> Bool {
+        // 与 Android validBike 一致：只有 6~12 位纯数字才算可用车牌
+        let bike = actionBikeId
+        guard bike.count < 6 || bike.count > 12 || !bike.isASCIIDigits else { return true }
         guard !currentOrderId.isEmpty else {
-            log("车牌号无效，请输入 6~12 位数字")
+            log("车牌号无效：「\(bike)」，请输入 6~12 位数字")
             setStatus("车牌号无效，请核对", .error)
             return false
         }
@@ -2282,22 +2282,28 @@ final class AppModel: ObservableObject {
             ? GeoPoint(lat: previousLat!, lng: previousLng!) : nil
         let probes = GeoGeometry.parkingProbePoints(from: point, fences: fences,
                                                     lastSuccessful: previous)
-        let probeLabels: [String] = probes.map { candidate in
+        let probeLabels: [String] = probes.enumerated().map { index, candidate in
             if let previous, GeoGeometry.distanceMeters(previous, candidate) < 0.5 {
                 return "上次成功点"
             }
             if GeoGeometry.distanceMeters(candidate, point) < 0.5 { return "红点原坐标" }
-            return String(format: "P内(%.1f米)", GeoGeometry.distanceMeters(candidate, point))
+            return String(format: "P内%d(%.1f米)", index + 1, GeoGeometry.distanceMeters(candidate, point))
         }
         var check = ""
         var accepted = false
-        var lastResponse = ""
         // 与 Android doLockReal:6954-6957 一致：还车候选点数量与禁停区数量记一条，便于排障
         let parkCount = fences.filter { $0.type == 102 }.count
         let noParkCount = fences.filter { $0.type == 103 }.count
         log("P 点 \(parkCount) 个，禁停区 \(noParkCount) 个，P 内合规候选点 \(probes.count) 个")
         if probes.isEmpty { log("⚠ 该 P 点可能整体与禁停区重叠，纯坐标还车无法通过") }
-        var pickedLabel = probes.isEmpty ? "红点" : probeLabels[0]
+        // 与 Android doLockReal:6994-6996 一致：探测基准固定取第一个候选点
+        // （上次成功点或最近的 P 内合规点），没有候选才退回红点原坐标。
+        var pickedLabel = "红点原坐标"
+        if let first = probes.first {
+            lat = String(format: "%.7f", first.lat)
+            lng = String(format: "%.7f", first.lng)
+            pickedLabel = probeLabels[0]
+        }
         for start in stride(from: 0, to: probes.count, by: 4) {
             if accepted { break }
             let end = min(start + 4, probes.count)
@@ -2307,7 +2313,6 @@ final class AppModel: ObservableObject {
             for offset in batch.indices {
                 guard let response = batch[offset] else { continue }
                 let index = start + offset
-                lastResponse = response
                 let mpl = JsonScan.findField(response, "mplId")
                 log("探针[\(probeLabels[index])] \(String(format: "%.7f", probes[index].lat)),\(String(format: "%.7f", probes[index].lng)) → code=\(JsonScan.findCode(response))" + (mpl.isEmpty || mpl == "null" ? "" : " mplId=\(mpl)"))
                 if !accepted, MeituanApi.isLockCheckAccepted(response) {
@@ -2320,65 +2325,10 @@ final class AppModel: ObservableObject {
                 }
             }
         }
-        // 阶段 B：8 方向按服务端「距最近停车点」寻优，最多 3 轮（与 Android 一致）
-        if !accepted {
-            var currentDistance = MeituanApi.nearestParkingTextDistance(lastResponse.isEmpty ? nil : lastResponse)
-            var round = 0
-            while round < 3, currentDistance > 0.5 {
-                round += 1
-                let step = max(2.0, min(25.0, currentDistance * 1.5))
-                let baseLat = Double(lat) ?? point.lat
-                let baseLng = Double(lng) ?? point.lng
-                let cosLat = cos(baseLat * .pi / 180)
-                var candidates: [GeoPoint] = []
-                for slot in 0..<8 {
-                    let angle = Double.pi * Double(slot) / 4
-                    candidates.append(GeoPoint(lat: baseLat + (step * cos(angle)) / 111320.0,
-                                               lng: baseLng + (step * sin(angle)) / (111320.0 * cosLat)))
-                }
-                var bestDistance = currentDistance
-                var best: GeoPoint?
-                var hit = false
-                for start in stride(from: 0, to: candidates.count, by: 4) {
-                    if hit { break }
-                    let end = min(start + 4, candidates.count)
-                    let batch = await lockCheckBatch(token: token, bike: bike, order: order,
-                                                     points: Array(candidates[start..<end]))
-                    guard token == meituanToken else { return }
-                    for offset in batch.indices {
-                        guard let response = batch[offset] else { continue }
-                        let slot = start + offset
-                        let distance = MeituanApi.nearestParkingTextDistance(response)
-                        let distanceText = distance < 0 ? "?" : (distance >= 9999 ? "未知" : "\(Int(distance.rounded()))米")
-                        log("寻优\(round)[\(slot * 45)°] \(String(format: "%.7f", candidates[slot].lat)),\(String(format: "%.7f", candidates[slot].lng)) → code=\(JsonScan.findCode(response)) 距停车点=\(distanceText)")
-                        if MeituanApi.isLockCheckAccepted(response) {
-                            accepted = true
-                            hit = true
-                            check = response
-                            pickedLabel = "寻优\(round)_\(slot * 45)°"
-                            lat = String(format: "%.7f", candidates[slot].lat)
-                            lng = String(format: "%.7f", candidates[slot].lng)
-                            log("寻优\(round) 命中可还车坐标 code=\(JsonScan.findCode(response))")
-                            break
-                        }
-                        if distance >= 0, distance < bestDistance {
-                            bestDistance = distance
-                            best = candidates[slot]
-                        }
-                    }
-                }
-                if hit { break }
-                guard let best else {
-                    log("寻优停止：8 个方向都不比当前更接近停车点")
-                    break
-                }
-                lat = String(format: "%.7f", best.lat)
-                lng = String(format: "%.7f", best.lng)
-                currentDistance = bestDistance
-                pickedLabel = "寻优(距\(Int(bestDistance.rounded()))米)"
-                log("寻优第 \(round) 轮收敛到距停车点 \(Int(bestDistance.rounded()))米")
-            }
-        }
+        // 安卓的「阶段 B 8 方向寻优」实际进不去：它的循环条件是 curDist > 0.5，
+        // 而 curDist 取自此时仍为空串的 pickCk（parseNearestDist("") == -1），
+        // 所以线上只会走「候选点 → 一圈 0.4 米细扫 → 蓝牙兜底」，这里保持一致不再多发寻优请求。
+
         // 阶段 C：小半径细扫，兜住「恰好差半米」的普通场景（与 Android 一致）
         if !accepted {
             let baseLat = Double(lat) ?? point.lat
@@ -2407,8 +2357,12 @@ final class AppModel: ObservableObject {
         }
         let submit = GeoPoint(lat: Double(lat) ?? point.lat, lng: Double(lng) ?? point.lng)
         log("实际提交还车坐标 [\(pickedLabel)] \(lat),\(lng)（挪动 \(String(format: "%.1f", GeoGeometry.distanceMeters(point, submit))) 米\(accepted ? "，服务器认可" : "，无认可候选")）")
-        let mplId = accepted ? JsonScan.findField(check, "mplId") : ""
-        let warnCodes = accepted ? JsonScan.findField(check, "warnCodes") : ""
+        // 与 Android doLockReal:7145-7171 一致：warnCodes / mplId 只从「服务器认可的 check 响应」取，
+        // 没有认可候选时两个参数都是空串。
+        log("check  code=\(JsonScan.findCode(check))  \(Self.brief(check))")
+        let mplRaw = JsonScan.findField(check, "mplId")
+        let mplId = (mplRaw == "0" || mplRaw == "null") ? "" : mplRaw
+        let warnCodes = JsonScan.findField(check, "warnCodes")
         // 与 Android MainActivity:7159-7166 一致：禁停区里 std/lock/check 是硬否决，
         // 服务器不认可坐标时直接走车锁蓝牙；蓝牙帧写入并确认订单结束后本次还车到此为止。
         if !accepted {

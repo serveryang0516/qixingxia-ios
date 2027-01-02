@@ -464,8 +464,8 @@ struct MainView: View {
             railButton("账单") { sheet = .bills }
         }
         .padding(.horizontal, 3)
-        .padding(.vertical, 4)
-        .frame(width: 52)
+        .padding(.vertical, 5)
+        .frame(width: 58)
         .background(Color.white.opacity(0.97), in: RoundedRectangle(cornerRadius: 22))
         .qxEdge(22)
         .opacity(account.hasLocalAccount ? 1 : 0.45)
@@ -476,8 +476,8 @@ struct MainView: View {
         Rectangle()
             .fill(Color.black.opacity(0.07))
             .frame(height: 1)
-            .padding(.horizontal, 10)
-            .padding(.vertical, 1)
+            .padding(.horizontal, 12)
+            .padding(.vertical, 2)
     }
 
     private func railButton(_ title: String, active: Bool = false,
@@ -486,10 +486,10 @@ struct MainView: View {
             action()
         } label: {
             Text(title)
-                .font(.system(size: 11, weight: .bold))
+                .font(.system(size: 12, weight: .bold))
                 .foregroundColor(QXColor.text)
                 .frame(maxWidth: .infinity)
-                .frame(height: 30)
+                .frame(height: 34)
                 // 与 Android 一致：开启态只用美团黄底 + 浅灰描边反馈，文案不变。
                 .background(active ? QXColor.yellow : Color.clear,
                             in: RoundedRectangle(cornerRadius: 14))
@@ -880,6 +880,13 @@ struct MainView: View {
     /// 与 Android doLockAfterAccount + doLockReal 的检查顺序一致：
     /// 红点锁定 → P 点（不在 P 点先确认，可「仍然还车」）→ 禁停区2（确认后硬拦）。
     private func requestReturn(confirmedOutsideParking: Bool = false) {
+        // 与 Android doLockAfterAccount 一致：先确认车牌可用（有订单但车牌未知时现场补拉一次），
+        // 再判红点锁定与 P 点，顺序不能颠倒。
+        let bike = model.actionBikeId
+        if bike.count < 6 || bike.count > 12 || !bike.isASCIIDigits {
+            Task { _ = await model.requireBike() }
+            return
+        }
         guard model.dropLocked else {
             notice = QXNotice(title: "无法还车", message: "红点当前未锁定。\n\n请先把红点拖到 P 点停车位内，再到「设置 → 红点锁定」锁定红点，然后还车。")
             model.log("还车已禁止：红点未锁定")
