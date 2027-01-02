@@ -158,6 +158,10 @@ struct DialogHeader: View {
     var titleSize: CGFloat = 18
     /// 作为覆盖层展示时用自定义关闭动作，避免 dismiss 关掉父级页面。
     var onClose: (() -> Void)? = nil
+    /// 关闭按钮尺寸与 ✕ 颜色：Android 登录弹窗是 32×32 / `#8A8F99`，
+    /// 设置、账单、二维码等弹窗是 30×30 / `#5B5F69`。
+    var closeSize: CGFloat = 30
+    var closeColor: Color = Color(red: 0x5B / 255, green: 0x5F / 255, blue: 0x69 / 255)
 
     var body: some View {
         HStack(alignment: .center) {
@@ -171,8 +175,8 @@ struct DialogHeader: View {
             Button {
                 if let onClose { onClose() } else { dismiss() }
             } label: {
-                Text("✕").font(.system(size: 15)).foregroundColor(Color(red: 0x5B / 255, green: 0x5F / 255, blue: 0x69 / 255))
-                    .frame(width: 30, height: 30)
+                Text("✕").font(.system(size: 15)).foregroundColor(closeColor)
+                    .frame(width: closeSize, height: closeSize)
                     .background(Color(red: 0xF5 / 255, green: 0xF6 / 255, blue: 0xF8 / 255), in: Circle())
                     // 与 Android Fx.edge 一致：浅灰 1dp 描边
                     .overlay(Circle().stroke(QXColor.edge, lineWidth: 1))
@@ -221,7 +225,9 @@ struct AccountLoginSheet: View {
                 HStack {
                     Text("骑行侠账号").font(.system(size: 19, weight: .bold)).foregroundColor(QXColor.text)
                     Spacer()
+                    // 与 Android AccountLoginDialog:105-113 一致：左 8 / 上下 4 的点击内边距
                     Button("关闭") { dismiss() }.font(.system(size: 13)).foregroundColor(QXColor.sub)
+                        .padding(.leading, 8).padding(.vertical, 4)
                 }
                 // 与 Android AuthActivity 副标题一致（13 号 `#8A8F99`）
                 Text("账号开通后使用，全部功能需要联网验证")
@@ -479,7 +485,10 @@ struct LoginSheet: View {
         AndroidDialog(widthRatio: 0.92, dim: 0.45, cornerRadius: 22) {
             ScrollView(showsIndicators: false) {
                 VStack(spacing: 0) {
-                    DialogHeader(title: "登录美团账户", subtitle: "登录后可查询订单、开锁与还车", titleSize: 19)
+                    DialogHeader(title: "登录美团账户", subtitle: "登录后可查询订单、开锁与还车", titleSize: 19,
+                                 // 与 Android LoginDialog:179-189 一致：关闭按钮 32×32，✕ 为 #8A8F99
+                                 closeSize: 32,
+                                 closeColor: Color(red: 0x8A / 255, green: 0x8F / 255, blue: 0x99 / 255))
                         .padding(.bottom, 16)
                     HStack(spacing: 0) {
                         modeTab("验证码登录", 0)
@@ -632,7 +641,8 @@ struct LoginSheet: View {
             Text(title).font(.system(size: 14, weight: value == mode ? .bold : .regular))
                 .foregroundColor(value == mode ? QXColor.text
                                               : Color(red: 0x8A / 255, green: 0x8F / 255, blue: 0x99 / 255))
-                .frame(maxWidth: .infinity).frame(height: 42)
+                // 与 Android LoginDialog:198-219 一致：分段容器高 42、内边距 4，所以单个 tab 高 34
+                .frame(maxWidth: .infinity).frame(height: 34)
                 .background(value == mode ? Color.white : Color.clear,
                             in: RoundedRectangle(cornerRadius: 11))
                 // 与 Android styleTab 一致：只有选中的 tab 画描边
@@ -656,8 +666,9 @@ struct LoginSheet: View {
         .padding(.horizontal, 14).padding(.vertical, 10)
         .frame(height: 46)
         .background(Color.white, in: RoundedRectangle(cornerRadius: 12))
+        // 与 Android LoginDialog.mkInput 一致：白底 r12，描边单独用 0xFFE8E9EB（比 Fx.edge 略浅）
         .overlay(RoundedRectangle(cornerRadius: 12)
-            .stroke(QXColor.edge, lineWidth: 1))
+            .stroke(Color(red: 0xE8 / 255, green: 0xE9 / 255, blue: 0xEB / 255), lineWidth: 1))
     }
 
     /// 与 Android 一致：等待手机号输入框出现，1 秒一次，最多 30 次。
