@@ -263,6 +263,8 @@ struct AccountLoginSheet: View {
                 Text(message)
                     .font(.system(size: 12))
                     .foregroundColor(normalMessage ? Color(red: 0x5B / 255, green: 0x5F / 255, blue: 0x69 / 255) : QXColor.red)
+                    // 与 Android AccountLoginDialog:141-148 一致：12 号、行距 3、上距 14
+                    .lineSpacing(3)
                     .multilineTextAlignment(.center).frame(maxWidth: .infinity).padding(.top, 14)
                 if registered {
                     Button {
@@ -315,9 +317,11 @@ struct AccountLoginSheet: View {
         .autocorrectionDisabled().font(.system(size: 15)).foregroundColor(QXColor.text)
         .submitLabel(.done)
         .onSubmit { focus = nil }
-        // 与 Android AccountLoginDialog.input 一致：白底、圆角 13、单层 1pt `#E3E5E9` 描边、左右 15
-        .padding(.horizontal, 15).frame(height: 46)
-        .background(Color.white, in: RoundedRectangle(cornerRadius: 13)).qxEdge(13)
+        // 与 Android AccountLoginDialog.input（154-174）一致：`#F7F8FA` 底、圆角 12、
+        // 单层 1pt `#E3E5E9` 描边、左右 14、高 46。
+        // （AuthActivity 的整屏登录页是白底 r13/左右 15/高 50，那是另一套页面）
+        .padding(.horizontal, 14).frame(height: 46)
+        .background(QXColor.row, in: RoundedRectangle(cornerRadius: 12)).qxEdge(12)
         .onChange(of: text.wrappedValue) { value in
             if value.count > maxLength { text.wrappedValue = String(value.prefix(maxLength)) }
         }
