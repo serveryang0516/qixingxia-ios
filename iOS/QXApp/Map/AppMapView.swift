@@ -225,6 +225,9 @@ struct AMapBikeMapView: UIViewRepresentable {
         /// 本次按下是否真的移动过（纯点一下红点不算拖动）
         private var dropMoved = false
         private var dropStartPoint: CGPoint = .zero
+        /// 按下瞬间红点锚点的屏幕坐标：拖动时按手指位移量平移它，
+        /// 红点就不会先「跳」到手指下面（点边缘抓取时原来会瞬移十几米）。
+        private var dropGrabAnchor: CGPoint = .zero
         private var dropDragGesture: UILongPressGestureRecognizer?
         private var currentFences: [Fence] = []
 
@@ -880,6 +883,7 @@ struct AMapBikeMapView: UIViewRepresentable {
                 dropDragging = true
                 dropMoved = false
                 dropStartPoint = location
+                dropGrabAnchor = mapView.convert(drop.coordinate, toPointTo: mapView)
                 // 按下的瞬间就停掉平移和缩放：红点不会被地图带着跑
                 mapView.isScrollEnabled = false
                 mapView.isZoomEnabled = false
@@ -897,7 +901,11 @@ struct AMapBikeMapView: UIViewRepresentable {
                    hypot(location.x - dropStartPoint.x, location.y - dropStartPoint.y) > 2 {
                     dropMoved = true
                 }
-                let coordinate = mapView.convert(location, toCoordinateFrom: mapView)
+                // 按手指位移量平移红点，而不是直接把红点贴到手指下面：
+                // 抓在红点边缘时（判定圈比圆点大）原来会瞬移十几米。
+                let anchor = CGPoint(x: dropGrabAnchor.x + (location.x - dropStartPoint.x),
+                                     y: dropGrabAnchor.y + (location.y - dropStartPoint.y))
+                let coordinate = mapView.convert(anchor, toCoordinateFrom: mapView)
                 drop.coordinate = coordinate
                 // 拖动过程中不逐帧重建图标（Android 也只在抬手后改色），
                 // 只在 P 点内外状态变化时换图，否则拖动会明显掉帧。
@@ -943,16 +951,22 @@ struct AMapBikeMapView: UIViewRepresentable {
             return dropHit(mapView: mapView, drop: drop, at: touch.location(in: mapView))
         }
 
-        /// 红点命中判定：与 Android installDropDrag 一致，判定中心在坐标点上方 20pt、
-        /// 半径 62pt（安卓按 62dp 算，手指落在红点附近就立刻进入拖动）。
+        /// 红点命中判定：只覆盖红点图标本体再外扩一圈手指余量（约 44pt 直径）。
+        /// 安卓那边是「62dp 半径 + 中心上移 20dp」，红点本体只有 20pt，等于点在离红点
+        /// 一厘米多的地方也会抓走红点；这里按图标实际大小判定，点空白处就正常平移地图。
         private func dropHit(mapView: MAMapView, drop: MAAnnotation, at point: CGPoint) -> Bool {
-            if let view = mapView.view(for: drop), view.bounds.width > 0 {
-                let center = CGPoint(x: view.frame.midX, y: view.frame.midY)
-                if hypot(point.x - center.x, point.y - center.y) < 62 { return true }
+            var center: CGPoint
+            var radius: CGFloat = 22
+            if let view = mapView.view(for: drop), view.bounds.width > 0, let parent = view.superview {
+                // 标注视图的 frame 在标注图层坐标系里，换算到地图坐标系再比
+                center = mapView.convert(view.center, from: parent)
+                radius = max(view.bounds.width, view.bounds.height) / 2 + 12
+            } else {
+                let anchor = mapView.convert(drop.coordinate, toPointTo: mapView)
+                // 与 viewForAnnotation 的 centerOffset 一致：20pt 图标中心在坐标点上方 5.6pt
+                center = CGPoint(x: anchor.x, y: anchor.y - 5.6)
             }
-            let anchor = mapView.convert(drop.coordinate, toPointTo: mapView)
-            let center = CGPoint(x: anchor.x, y: anchor.y - 20)
-            return hypot(point.x - center.x, point.y - center.y) < 62
+            return hypot(point.x - center.x, point.y - center.y) < radius
         }
 
         func gestureRecognizer(_ gestureRecognizer: UIGestureRecognizer,
