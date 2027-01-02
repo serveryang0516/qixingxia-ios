@@ -1288,7 +1288,7 @@ struct BikeListSheet: View {
         // 一次算好：原来 sortedBikes/filteredBikes 是计算属性，body 里被引用 4 次，
         // 上千辆车时每敲一个字符要排序 4 遍，列表输入会明显卡。
         let all = sortedBikes
-        let list = query.isEmpty ? all : all.filter { $0.bikeNo.hasSuffix(query) }
+        let list = query.isEmpty ? all : all.filter { model.bikeNumber($0).hasSuffix(query) }
         ZStack {
             AndroidDialog(widthRatio: 0.94, placement: .bottom, dim: 0.25, landscapeRatio: 0.94) {
                 VStack(spacing: 0) {
@@ -1375,7 +1375,7 @@ struct BikeListSheet: View {
     private func bikeRow(_ bike: BikePin) -> some View {
         HStack(spacing: 6) {
             VStack(alignment: .leading, spacing: 4) {
-                Text("编号 " + (bike.bikeNo.isEmpty ? bike.distId : bike.bikeNo))
+                Text("编号 " + model.bikeNumber(bike))
                     .font(.system(size: 15, weight: .bold)).foregroundColor(QXColor.text)
                     .lineLimit(1)
                     .minimumScaleFactor(0.85)
@@ -1389,12 +1389,13 @@ struct BikeListSheet: View {
                     .padding(.trailing, 4)
             }
             // Android 顺序：距离 → 蓝牙图标 → 二维码 → 响铃
-            if model.bleMap.supports(bikeNo: bike.bikeNo, mac: bike.mac) {
+            if model.bleMap.supports(bikeNo: model.bikeNumber(bike), mac: bike.mac) {
                 // 蓝牙标记只占 14，不再额外留前后间距，否则编号会被挤到换行
                 BluetoothGlyph().frame(width: 14, height: 14)
             }
             Button {
-                let number = bike.bikeNo.isEmpty ? bike.distId : bike.bikeNo
+                // 与 Android bikeNoOf 一致：只拿到 distId 的车也能用解码出的 10 位编号
+                let number = model.bikeNumber(bike)
                 // 与 Android 一致：非 10 位编号不打开二维码弹窗（提示走气泡，列表页盖住状态灯）
                 guard number.count == 10, number.isASCIIDigits else {
                     model.showToast("该车辆编号无效，无法生成二维码")
@@ -1435,14 +1436,16 @@ struct BikeListSheet: View {
     }
 
     private func locateBike(_ bike: BikePin) {
-        guard bike.bikeNo.count == 10 else {
+        // 与 Android 列表行一致：编号取 bikeNoOf（含 distId 本地解码），不是只看服务端车号
+        let number = model.bikeNumber(bike)
+        guard number.count == 10 else {
             model.showToast("该车没有可用于直查的 10 位编号")
             return
         }
-        model.addSearchHistory(bike.bikeNo)
+        model.addSearchHistory(number)
         dismiss()
-        model.log("附近列表选择 \(bike.bikeNo)，查询当前位置")
-        Task { await model.locateBike(number: bike.bikeNo) }
+        model.log("附近列表选择 \(number)，查询当前位置")
+        Task { await model.locateBike(number: number) }
     }
 
     private func rangeText(_ value: Double) -> String {
@@ -1468,11 +1471,12 @@ struct BikeListSheet: View {
             }
             return
         }
-        if let target = sortedBikes.first(where: { $0.bikeNo.hasSuffix(value) }) {
-            model.log("搜索 \(value) → 定位到 \(target.bikeNo)")
+        if let target = sortedBikes.first(where: { model.bikeNumber($0).hasSuffix(value) }) {
+            let number = model.bikeNumber(target)
+            model.log("搜索 \(value) → 定位到 \(number)")
             model.selectBike(target, moveMap: true)
             // 与 Android 列表「定位」按钮一致：命中附近车辆后弹一句已定位提示
-            model.showToast("已定位到车辆 \(target.bikeNo)")
+            model.showToast("已定位到车辆 \(number)")
             dismiss()
         } else {
             // 与 Android 一致：没有匹配时把筛选设成输入值，列表显示「没有匹配」

@@ -1060,6 +1060,17 @@ final class AppModel: ObservableObject {
         statusText = "已刷新当前地图区域 · \(bikes.count) 辆"; statusTone = .ok
     }
 
+    /// 与 Android bikeNoOf 一致：优先服务端车号，其次从 distId 本地解码，
+    /// 再退回蓝牙广播记录（服务端只给了 MAC 的车），最后才用 distId 兜底。
+    /// 列表展示、响铃、编号直查都用这个结果，避免只拿到 distId 的车显示成 11 位。
+    func bikeNumber(_ bike: BikePin) -> String {
+        var number = bike.bikeNo
+        if number.isEmpty { number = DistIdDecoder.decode(bike.distId) }
+        if number.isEmpty, !bike.mac.isEmpty { number = bleMap.bikeOfMac(bike.mac) }
+        if number.isEmpty { number = bike.distId }
+        return number
+    }
+
     func selectBike(_ bike: BikePin, moveMap: Bool = false) {
         selectionGuardUntil = Date().addingTimeInterval(10)
         let number = bike.bikeNo.isEmpty ? bike.distId : bike.bikeNo
@@ -1853,8 +1864,8 @@ final class AppModel: ObservableObject {
         }
         let chosen = bike ?? selectedBike
         var number = inputBikeNo.trimmingCharacters(in: .whitespacesAndNewlines)
-        // 指定了车辆就以它为准，避免响铃打到输入框里的另一辆车上。
-        if let chosen, !chosen.bikeNo.isEmpty { number = chosen.bikeNo }
+        // 指定了车辆就以它为准，避免响铃打到输入框里的另一辆车上（编号规则同 Android bikeNoOf）。
+        if let chosen { number = bikeNumber(chosen) }
         if number.isEmpty { number = currentBikeNo }
         // 先按 Android validBike 校验编码框里的编号（6~12 位数字），再决定是否换成 distId。
         // 之前是先替换成 distId 再校验「必须全数字」，而 distId 是 36 进制字母表编码出来的
@@ -1867,7 +1878,8 @@ final class AppModel: ObservableObject {
         }
         var target = number
         // 响铃接口要的是 distId（11 位、以 8 开头）；只有选中车与编码框是同一台时才用 distId
-        if let chosen, chosen.bikeNo == number,
+        if let chosen,
+           chosen.bikeNo == number || DistIdDecoder.decode(chosen.distId) == number,
            chosen.distId.count == 11, chosen.distId.hasPrefix("8") {
             target = chosen.distId
         }
