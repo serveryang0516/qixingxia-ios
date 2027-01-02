@@ -636,14 +636,13 @@ struct MainView: View {
     private var gpsButtons: some View {
         VStack(spacing: 0) {
             gpsButton
-            railDivider
+            railDivider(landscape: false)
             lastBikeButton
         }
-        .padding(.horizontal, 3)
-        .padding(.vertical, 3)
-        .frame(width: 42)
-        .background(Color.white.opacity(0.97), in: RoundedRectangle(cornerRadius: 18))
-        .qxEdge(18)
+        // 与 Android btnLocate 一致：48×48 目标、白 97%、r16 + 1pt 描边
+        .frame(width: 48)
+        .background(Color.white.opacity(0.97), in: RoundedRectangle(cornerRadius: 16))
+        .qxEdge(16)
     }
 
     /// 定位上一个车辆：列表 / 列表搜索 / 扫码 / 蓝牙 / 准星自动贴车 定位过的最后一辆车，
@@ -654,7 +653,7 @@ struct MainView: View {
         } label: {
             SimpleBikeGlyph()
                 .scaleEffect(0.82)
-                .frame(width: 32, height: 32)
+                .frame(width: 48, height: 48)
                 .contentShape(Rectangle())
         }
         .buttonStyle(QXPressStyle())
@@ -669,7 +668,7 @@ struct MainView: View {
         } label: {
             GPSTargetIcon()
                 .scaleEffect(0.62)
-                .frame(width: 32, height: 32)
+                .frame(width: 48, height: 48)
                 .contentShape(Rectangle())
         }
         .buttonStyle(QXPressStyle())
