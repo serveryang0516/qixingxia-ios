@@ -165,6 +165,8 @@ struct MainView: View {
                 BikeInputDialog(isPresented: $showBikeInput, initialValue: model.inputBikeNo) { value in
                     model.inputBikeNo = value
                     Settings.set("pinned_bike", value)
+                    // 与 Android 手动输入弹窗的确定按钮一致：写一条运行日志
+                    model.log("手动输入编号 \(value)")
                 }
             }
 
