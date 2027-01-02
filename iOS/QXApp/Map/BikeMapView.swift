@@ -773,9 +773,13 @@ enum MapArt {
                         ? UIColor(red: 0xF2 / 255, green: 0x71 / 255, blue: 0x1C / 255, alpha: 1)
                         : UIColor(red: 0x12 / 255, green: 0xB7 / 255, blue: 0x6A / 255, alpha: 1)
                 color.setFill()
-                UIBezierPath(roundedRect: CGRect(x: barX, y: barY,
-                                                 width: max(0.7, barW * level), height: barH),
-                             cornerRadius: 2).fill()
+                // 与 Android PinFactory:209 一致：填充宽度不超过 2px（约 0.67pt）时不画，避免 0% 还留一条细线
+                let filled = barW * level
+                if filled > 0.67 {
+                    UIBezierPath(roundedRect: CGRect(x: barX, y: barY,
+                                                     width: filled, height: barH),
+                                 cornerRadius: 2).fill()
+                }
                 let pct = "\(pin.battery)%" as NSString
                 let pctAttributes: [NSAttributedString.Key: Any] = [
                     .font: UIFont.systemFont(ofSize: 3.67, weight: .bold),
