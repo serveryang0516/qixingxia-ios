@@ -560,6 +560,22 @@ final class AppModel: ObservableObject {
         }
     }
 
+    /// 与 Android setAccountStatus 的「重试」动作一致：重新在线校验一次账号，
+    /// 失败时把原因留在卡片上（成功则由 AccountSession 清掉 lastError）。
+    func retryAccountCheck() {
+        guard !accountActionBusy else { return }
+        accountActionBusy = true
+        Task {
+            defer { accountActionBusy = false }
+            statusText = "正在登录…"
+            let result = await account.validate()
+            log("账号在线复核：\(result.ok ? "通过" : result.error)")
+            if !result.ok, result.error != "NETWORK" {
+                statusText = "登录失败：" + AccountSession.message(for: result.error)
+            }
+        }
+    }
+
     /// 开锁、还车和临停操作与 Android 一样，必须先完成一次新的在线校验。
     func validateAccountForAction() async -> Bool {
         guard account.hasLocalAccount else {

@@ -732,19 +732,31 @@ struct MainView: View {
         .opacity(account.hasLocalAccount ? 1 : 0.96)
     }
 
+    /// 与 Android setAccountStatus 的三态文案一致
+    private var accountBarStatus: String {
+        if account.hasStoredSession && !account.autoLogin { return "未登录（已关闭自动登录）" }
+        if !account.lastError.isEmpty { return "登录失败：" + AccountSession.message(for: account.lastError) }
+        return "未登录"
+    }
+
     private var accountBar: some View {
         VStack(spacing: 0) {
             HStack {
-                Text(account.lastError.isEmpty ? "未登录" : AccountSession.message(for: account.lastError))
+                Text(accountBarStatus)
                     .font(.system(size: 12))
                     .foregroundColor(Color(red: 0x6B / 255, green: 0x53 / 255, blue: 0))
                     .lineLimit(1)
                 Spacer()
                 Button {
-                    model.accountLoginPassive = false
-                    sheet = .accountLogin
+                    // 与 Android setAccountStatus 的动作一致：登录失败时按钮是「重试」，重跑一次在线校验
+                    if account.lastError.isEmpty {
+                        model.accountLoginPassive = false
+                        sheet = .accountLogin
+                    } else {
+                        model.retryAccountCheck()
+                    }
                 } label: {
-                    Text("立即登录")
+                    Text(account.lastError.isEmpty ? "立即登录" : "重试")
                         .font(.system(size: 12, weight: .bold))
                         .padding(.horizontal, 12)
                         .padding(.vertical, 5)
