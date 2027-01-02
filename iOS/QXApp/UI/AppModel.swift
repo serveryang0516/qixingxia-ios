@@ -861,16 +861,16 @@ final class AppModel: ObservableObject {
         let cosLat = max(0.01, cos(point.lat * .pi / 180))
         let metersPerPixel = 156543.03392 * cosLat / pow(2, mapZoom)
         let span = max(width, height) * metersPerPixel
-        // 两段式采样：先用 20×20 的粗网格，一两秒内把整屏铺上一层车（滑动后马上能看到），
-        // 再按 60 米点距补细网格（56×56，最多 3136 个点），把整屏铺到最密。
-        // 下限 20：放大后视野变小、点数不能跟着缩，否则点距还是原来那么稀。
-        let maxN = min(56, max(20, Int(ceil(span / 60)) + 1))
-        let coarse = await samplePass(count: min(20, maxN), point: point,
+        // 两段式采样：先用 24×24 的粗网格，一两秒内把整屏铺上一层车（滑动后马上能看到），
+        // 再按 40 米点距补细网格（72×72，最多 5184 个点），把整屏铺到最密。
+        // 下限 24：放大后视野变小、点数不能跟着缩，否则点距还是原来那么稀。
+        let maxN = min(72, max(24, Int(ceil(span / 40)) + 1))
+        let coarse = await samplePass(count: min(24, maxN), point: point,
                                       width: width, height: height,
                                       metersPerPixel: metersPerPixel, cosLat: cosLat,
                                       loginGeneration: loginGeneration)
         var result = coarse
-        if maxN > 20, !Task.isCancelled {
+        if maxN > 24, !Task.isCancelled {
             let fine = await samplePass(count: maxN, point: point,
                                         width: width, height: height,
                                         metersPerPixel: metersPerPixel, cosLat: cosLat,
@@ -917,9 +917,9 @@ final class AppModel: ObservableObject {
         guard !points.isEmpty else { return (0, 0, 0) }
 
         let api = self.api
-        // 96 路并发滑动窗口（HttpTransport 12 个 session × 8 条连接）：
-        // 网格加密到 3136 个点后仍然要一次打出去，不排队等。
-        let maxConcurrent = 96
+        // 128 路并发滑动窗口（HttpTransport 16 个 session × 8 条连接）：
+        // 网格加密到 5000+ 个点后仍然要一次打出去，不排队等。
+        let maxConcurrent = 128
         var values = [String](repeating: "", count: points.count)
         // 3 轮补采：服务端对同一批并发请求会间歇性返回空/错误（同一区域连续两轮
         // 会出现 1159 条和 3684 条两种回包），失败的点隔 300 毫秒再补一次就能捡回来。
