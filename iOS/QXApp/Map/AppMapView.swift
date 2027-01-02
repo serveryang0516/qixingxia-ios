@@ -374,28 +374,30 @@ struct AMapBikeMapView: UIViewRepresentable {
         }
 
         private func updateBikes(_ bikes: [BikePin], version: Int,
-                                 selectedDistId: String?, ble bleBikes: [String]) {
+                                 selectedDistId: String?, ble bleBikes: [String],
+                                 pickAfter: Bool = true) {
             guard let mapView else { return }
             cachedBikes = bikes
             cachedBle = bleBikes
             cachedSelectedDistId = selectedDistId
             cachedVersion = version
-            // 只显示当前视野（外扩一半）内的车：屏幕外的车如果也建 annotation，
+            // 只显示当前视野内的车：屏幕外的车如果也建 annotation，
             // 采样累计到一两千辆后，SDK 每帧都要为这些看不见的图标做布局，
             // 拖动就会明显发卡 —— 这是「车多就卡」的主因。
+            // 这里按 ±1 屏取（视野外的邻居区域也留着），拖动不超过半屏都不必重建。
             let region = mapView.region
-            let halfLat = max(region.span.latitudeDelta * 0.75, 1e-6)
-            let halfLng = max(region.span.longitudeDelta * 0.75, 1e-6)
+            let halfLat = max(region.span.latitudeDelta, 1e-6)
+            let halfLng = max(region.span.longitudeDelta, 1e-6)
             // 版本号由 AppModel 在数据真正变化时 +1，这里 O(1) 判断即可。
             // 原来每帧对上千辆车做哈希，车辆一多拖动就发卡。
             var hasher = Hasher()
             hasher.combine(version)
             hasher.combine(selectedDistId ?? "")
             hasher.combine(bleBikes.count)
-            // 视野也进签名（约 20 米粒度）：拖到新区域后要按新视野重新挑选车标
-            hasher.combine(Int((region.center.latitude * 5000).rounded()))
-            hasher.combine(Int((region.center.longitude * 5000).rounded()))
-            hasher.combine(Int((region.span.latitudeDelta * 50000).rounded()))
+            // 视野也进签名（约 40 米粒度）：拖到新区域后要按新视野重新挑选车标
+            hasher.combine(Int((region.center.latitude * 2500).rounded()))
+            hasher.combine(Int((region.center.longitude * 2500).rounded()))
+            hasher.combine(Int((region.span.latitudeDelta * 20000).rounded()))
             let signature = hasher.finalize()
             guard signature != lastBikesSignature else { return }
             lastBikesSignature = signature
@@ -527,7 +529,9 @@ struct AMapBikeMapView: UIViewRepresentable {
 
             // 与 Android 相机变化后 900/1800/3000ms 的三次补判一致：车是采样回来才上屏的，
             // 手势结束时准星下面可能还没有图标，车辆数据到位后再判一次才是真正的「压到即选中」。
-            pickCrosshair(mapView, userPicked: false, notifyEmpty: false, pad: 12)
+            if pickAfter {
+                pickCrosshair(mapView, userPicked: false, notifyEmpty: false, pad: 12)
+            }
         }
 
         /// 分帧把车标加进地图：每帧最多 120 个。采样一次回来几百上千辆，
@@ -839,9 +843,14 @@ struct AMapBikeMapView: UIViewRepresentable {
             lastReportedCenter = center
             onMapCenter(GeoPoint(lat: center.latitude, lng: center.longitude))
             // 视野变了就按新视野重新挑选要显示的车标：拖动到新区域后立刻能看到那里的车，
-            // 不必等下一轮采样回来。只处理视野内的车，开销与总车辆数无关。
-            updateBikes(cachedBikes, version: cachedVersion,
-                        selectedDistId: cachedSelectedDistId, ble: cachedBle)
+            // 不必等下一轮采样回来。必须放到下一个 runloop：在 regionDidChange 回调里
+            // 同步增删标注 / 改选中状态，高德和 SwiftUI 都在更新中，真机上会直接闪退。
+            DispatchQueue.main.async { [weak self] in
+                guard let self, self.mapView != nil else { return }
+                self.updateBikes(self.cachedBikes, version: self.cachedVersion,
+                                 selectedDistId: self.cachedSelectedDistId,
+                                 ble: self.cachedBle, pickAfter: false)
+            }
 
             let size = mapView.bounds.size
             // 布局完成前 bounds 为 0，上报 0 会让采样网格退化成 6×6 个点。
