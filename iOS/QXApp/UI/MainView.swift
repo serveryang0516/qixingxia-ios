@@ -497,20 +497,20 @@ struct MainView: View {
                 // 与 Android loadFencesManual 一致：无 Token / 无进行中订单都不发请求
                 // Android 这两句走 setMapState（底部「地图：xxx」），不进顶部 tvState
                 guard !model.meituanToken.isEmpty else {
-                    model.mapStateText = "地图：无 Token，无法查停车点"
+                    model.setMapState("地图：无 Token，无法查停车点")
                     model.log("请先获取 Token 再刷新 P 点")
                     return
                 }
                 guard !model.currentOrderId.isEmpty else {
-                    model.mapStateText = "地图：需有进行中订单才能查停车点"
+                    model.setMapState("地图：需有进行中订单才能查停车点")
                     model.log("P 点查询需要活跃订单，请先开锁")
                     return
                 }
                 model.log("手动刷新 P 点…")
-                model.mapStateText = "地图：正在刷新 P 点…"
+                model.setMapState("地图：正在刷新 P 点…")
                 Task {
                     let refreshed = await model.refreshFences(at: nil, force: true)
-                    model.mapStateText = refreshed ? "地图：P 点已刷新" : "地图：未获取到最新 P 点，已保留现有围栏"
+                    model.setMapState(refreshed ? "地图：P 点已刷新" : "地图：未获取到最新 P 点，已保留现有围栏")
                 }
             }
             railDivider(landscape: landscape)
@@ -997,7 +997,7 @@ struct MainView: View {
         if let point = model.dropPoint, GeoGeometry.isInNoPark(point, fences: model.fences) {
             // 与 Android showNoParkZoneDialog 一致：状态灯与地图状态行同时写明原因
             model.setStatus("禁停区无法还车，请先骑出禁停区", .error)
-            model.mapStateText = "地图：⛔ 禁停区2 内，无法还车"
+            model.setMapState("地图：⛔ 禁停区2 内，无法还车")
             notice = QXNotice(title: "禁停区无法还车", message: "当前还车位置位于禁停区2，请将车辆骑出禁停区后再还车。")
             model.log("还车中止：还车坐标位于禁停区2(103)内")
             return
@@ -1080,7 +1080,7 @@ struct MainView: View {
         case .settings: SettingsSheet(onOpen: { next in sheet = next })
         case .about: AboutSheet()
         case .qr: QrCodeSheet()
-        case .log: LogSheet()
+        case .log: LogSheet(store: model.logs)
         case .scan: ScanSheet()
         }
     }

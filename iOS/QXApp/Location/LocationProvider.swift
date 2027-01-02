@@ -19,8 +19,8 @@ final class LocationProvider: NSObject, ObservableObject {
     override init() {
         super.init()
         manager.delegate = self
-        manager.desiredAccuracy = kCLLocationAccuracyBest
-        manager.distanceFilter = 3
+        manager.desiredAccuracy = kCLLocationAccuracyNearestTenMeters
+        manager.distanceFilter = 10
         manager.headingFilter = 2
         // 与 Android 前台服务常驻定位一致：声明了 location 后台模式后允许后台继续定位
         manager.allowsBackgroundLocationUpdates = true
@@ -61,6 +61,13 @@ final class LocationProvider: NSObject, ObservableObject {
         } else {
             compassNotice = "当前设备不支持罗盘"
         }
+    }
+
+    /// 省电：有进行中订单时用最高精度、3 米距离过滤（跟随地图、还车判定都要实时位置）；
+    /// 空闲时降到十米精度、10 米过滤，避免站着不动也持续唤醒 GPS、每秒把主界面刷一遍。
+    func setRiding(_ riding: Bool) {
+        manager.desiredAccuracy = riding ? kCLLocationAccuracyBest : kCLLocationAccuracyNearestTenMeters
+        manager.distanceFilter = riding ? 3 : 10
     }
 
     /// 上报接口用的字符串坐标（保留 6 位）

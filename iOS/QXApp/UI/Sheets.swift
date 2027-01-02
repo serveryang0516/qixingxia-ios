@@ -1840,6 +1840,10 @@ struct SettingsSheet: View {
 struct LogSheet: View {
     @EnvironmentObject private var model: AppModel
     @Environment(\.qxDialogMaxHeight) private var dialogMaxHeight
+    /// 日志单独一个 LogStore：只有这个页面会随日志变化刷新，主界面不受影响
+    @ObservedObject var store: LogStore
+
+    init(store: LogStore) { _store = ObservedObject(wrappedValue: store) }
 
     var body: some View {
         AndroidDialog(widthRatio: 0.9) {
@@ -1847,13 +1851,13 @@ struct LogSheet: View {
                 DialogHeader(title: "运行日志", titleSize: 17)
                 ScrollViewReader { proxy in
                     ScrollView {
-                        Text(model.logs.isEmpty ? "暂无日志" : model.logs.joined(separator: "\n"))
+                        Text(store.lines.isEmpty ? "暂无日志" : store.text)
                             .font(.system(size: 10, design: .monospaced)).foregroundColor(Color(red: 0x5B / 255, green: 0x5F / 255, blue: 0x69 / 255))
                             .textSelection(.enabled).frame(maxWidth: .infinity, alignment: .leading).padding(10)
                             .id("log-end")
                     }
                     // 与 Android 一致：新日志追加在末尾，并自动滚到底部
-                    .onChange(of: model.logs.count) { _ in
+                    .onChange(of: store.lines.count) { _ in
                         proxy.scrollTo("log-end", anchor: .bottom)
                     }
                     .onAppear { proxy.scrollTo("log-end", anchor: .bottom) }
@@ -1861,7 +1865,7 @@ struct LogSheet: View {
                 .frame(height: logHeight).background(QXColor.row, in: RoundedRectangle(cornerRadius: 12)).qxEdge(12).padding(.top, 10)
                 Button {
                     // 与 Android SettingsDialog 一致：复制结果用气泡提示（状态灯在日志弹窗后面看不见）
-                    UIPasteboard.general.string = model.logs.joined(separator: "\n")
+                    UIPasteboard.general.string = store.text
                     model.showToast(UIPasteboard.general.string == nil ? "剪贴板不可用" : "日志已复制")
                 } label: {
                     Text("复制全部日志")

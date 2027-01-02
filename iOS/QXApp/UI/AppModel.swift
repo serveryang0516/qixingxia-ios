@@ -4,6 +4,42 @@ import UIKit
 import CoreLocation
 import Combine
 
+/// 运行日志：从 AppModel 拆出来独立发布，只有打开日志页的 Sheet 会跟着刷新。
+/// 原来日志是 AppModel 的 @Published，采样一轮十几条日志等于把整个主界面 body 重算十几遍。
+@MainActor
+final class LogStore: ObservableObject {
+    @Published private(set) var lines: [String] = []
+    /// 时间戳格式器只建一次：原来每条日志都 new 一个 DateFormatter
+    private static let formatter: DateFormatter = {
+        let formatter = DateFormatter()
+        formatter.dateFormat = "HH:mm:ss"
+        return formatter
+    }()
+    /// 与 Android 一致：按字符数裁剪到 20000，超出保留最后 12000。
+    /// 这里增量维护总长度，不再每写一条就把整个数组 reduce 一遍。
+    private var chars = 0
+
+    func append(_ message: String) {
+        let line = "\(Self.formatter.string(from: Date()))  \(message)"
+        lines.append(line)
+        chars += line.count + 1
+        guard chars > 20_000 else { return }
+        var drop = 0
+        while chars > 12_000, drop < lines.count {
+            chars -= lines[drop].count + 1
+            drop += 1
+        }
+        if drop > 0 { lines.removeFirst(drop) }
+    }
+
+    func clear() {
+        lines.removeAll()
+        chars = 0
+    }
+
+    var text: String { lines.joined(separator: "\n") }
+}
+
 /// 应用总状态：把 QXCore 的接口、定位、蓝牙和账号串起来。
 @MainActor
 final class AppModel: ObservableObject {
@@ -45,10 +81,13 @@ final class AppModel: ObservableObject {
     /// 顶部状态灯（Android tvState）：只放短状态。初始值同样对齐安卓的「● 检测中」
     @Published var statusText = "检测中"
     /// 状态灯语气（对应 Android setState 的 ok 参数）：决定「●」那一行的颜色
-    enum StatusTone { case normal, ok, error, neutral }
+    enum StatusTone: Equatable { case normal, ok, error, neutral }
     @Published private(set) var statusTone: StatusTone = .normal
-    /// 与 Android setState 一致：写状态灯的同时决定颜色（成功绿 / 失败红 / 超时灰 / 默认深黄）
+    /// 与 Android setState 一致：写状态灯的同时决定颜色（成功绿 / 失败红 / 超时灰 / 默认深黄）。
+    /// 文案和语气都没变时直接返回：采样循环、订单轮询每秒都会重复写同一句，
+    /// 每次都发布会让整个主界面 body 白重算一遍（地图、卡片、弹窗全在里面）。
     func setStatus(_ text: String, _ tone: StatusTone = .normal) {
+        if statusText == text, statusTone == tone { return }
         statusText = text
         statusTone = tone
     }
@@ -57,10 +96,22 @@ final class AppModel: ObservableObject {
     /// 上一个定位/选中的车辆编号：列表、列表搜索、扫码、蓝牙、准星自动贴车都会记录，
     /// 供地图右侧「定位上一个车辆」按钮一键重新定位。
     @Published private(set) var lastBikeNo = ""
-    @Published var mapStateText = "地图：初始化"
+    @Published private(set) var mapStateText = "地图：初始化"
+    /// 与 setStatus 同样的去重写入：地图状态每轮采样都会写一次，值没变就不发布
+    func setMapState(_ text: String) {
+        if mapStateText == text { return }
+        mapStateText = text
+    }
     @Published var busy = false
     @Published var ridingSeconds: Int = 0
-    @Published var currentOrderId = ""
+    /// 有进行中订单时把定位切换成高精度（还车点、跟随都需要实时位置），
+    /// 空闲时降到十米精度、10 米距离过滤，省掉大量 GPS 唤醒与无用的界面刷新。
+    @Published var currentOrderId = "" {
+        didSet {
+            guard oldValue.isEmpty != currentOrderId.isEmpty else { return }
+            location.setRiding(!currentOrderId.isEmpty)
+        }
+    }
     @Published var currentBikeNo = ""
     @Published var currentBikeId = ""
     @Published var pricing = Pricing()
@@ -108,7 +159,10 @@ final class AppModel: ObservableObject {
     /// focus 之后是否恢复 GPS 跟随：回到我的位置为 true，定位到指定车辆为 false
     @Published var focusFollowGPS = true
     @Published var searchHistory: [String] = []
-    @Published private(set) var logs: [String] = []
+    /// 运行日志不再挂在 AppModel 的 @Published 上：原来每写一条日志都会让主界面
+    /// body 重算（地图、卡片、弹窗全在内），采样一轮十几条日志就成了明显的掉帧来源。
+    /// 现在单独一个 LogStore，只有打开日志页的 Sheet 会跟着刷新。
+    let logs = LogStore()
     @Published var bleUploadEnabled = true {
         didSet {
             Settings.set("ble_upload_on", bleUploadEnabled)
@@ -294,7 +348,7 @@ final class AppModel: ObservableObject {
         if !restored.isEmpty {
             fences = restored
             let parkingCount = restored.filter { $0.type == 102 }.count
-            if parkingCount > 0 { mapStateText = "地图：已恢复 \(parkingCount) 个停车点" }
+            if parkingCount > 0 { setMapState("地图：已恢复 \(parkingCount) 个停车点") }
         }
         if let lat = Double(Settings.string("drop_lat")),
            let lng = Double(Settings.string("drop_lng")) {
@@ -521,26 +575,27 @@ final class AppModel: ObservableObject {
     func log(_ message: String) {
         // 与 Android log() 一致：账号未激活时不收日志，避免未登录时的噪声占满日志区
         guard account.hasLocalAccount else { return }
-        let formatter = DateFormatter()
-        formatter.dateFormat = "HH:mm:ss"
-        // 与 Android 一致：正序追加（最新在末尾），按字符数裁剪到 20000，超出保留最后 12000
-        logs.append("\(formatter.string(from: Date()))  \(message)")
-        var total = logs.reduce(0) { $0 + $1.count + 1 }
-        if total > 20000 {
-            while total > 12000, !logs.isEmpty {
-                total -= logs[0].count + 1
-                logs.removeFirst()
-            }
-        }
+        logs.append(message)
     }
 
-    /// 重算哪些车在地图上显示蓝牙标识
+    /// 重算哪些车在地图上显示蓝牙标识。
+    /// 仍走一次加锁的批量查询（逐车 supports 会 N 次加锁），但去掉多余的数组拷贝，
+    /// 且集合没变化就不发布（`bleVisibleBikeNos` 也是 @Published，重复赋值会多触发一轮 body）。
     private func refreshBleVisibility() {
-        bleVisibleBikeNos = bleMap.supportedBikeNos(bikes.map(\.bikeNo))
-        bleVisibleList = bikes.map(\.bikeNo).filter { bleVisibleBikeNos.contains($0) }
+        var nos: [String] = []
+        nos.reserveCapacity(bikes.count)
+        for bike in bikes { nos.append(bike.bikeNo) }
+        let visibleSet = bleMap.supportedBikeNos(nos)
+        if visibleSet != bleVisibleBikeNos { bleVisibleBikeNos = visibleSet }
+        var visibleList: [String] = []
+        visibleList.reserveCapacity(min(visibleSet.count, bikes.count))
+        for bike in bikes where visibleSet.contains(bike.bikeNo) {
+            visibleList.append(bike.bikeNo)
+        }
+        bleVisibleList = visibleList
     }
 
-    func clearLogs() { logs.removeAll() }
+    func clearLogs() { logs.clear() }
 
     /// 与 Android captureSession 一致：服务端在开锁/订单响应里可能下发 bikeSessionId，
     /// 后续 prepareLock、lock/query 必须带同一个会话号，否则服务器认不出当前订单、不下发车锁帧。
@@ -779,7 +834,7 @@ final class AppModel: ObservableObject {
         // Android fetchOne 入队后还会复查 paused，这里同样再判一次
         guard !busy else { return }
         let startedAt = Date()
-        mapStateText = "地图：网格采样中…"
+        setMapState("地图：网格采样中…")
         let loginGeneration = meituanLoginGeneration
         if let lastGridCenter, GeoGeometry.distanceMeters(lastGridCenter, point) > 2500 {
             // 清空是「视野整体搬家」，正常跟随时不会触发；一旦看到这条日志频繁出现，
@@ -918,7 +973,7 @@ final class AppModel: ObservableObject {
             let store = bleMap
             Task.detached(priority: .utility) { store.putMany(pairs) }
         }
-        mapStateText = "地图：显示 \(bikes.count) / 累计 \(bikeInventory.count) 辆"
+        setMapState("地图：显示 \(bikes.count) / 累计 \(bikeInventory.count) 辆")
         // 带上耗时和请求数：用户反馈「挪一下要等很久」时，可直接从日志判断
         // 时间花在网络上还是排在队列里，不必再猜。
         let cost = String(format: "%.1f", Date().timeIntervalSince(startedAt))
@@ -995,7 +1050,7 @@ final class AppModel: ObservableObject {
         }
         let parkingCount = fences.filter { $0.type == 102 }.count
         let noParkCount = fences.filter { $0.type == 103 }.count
-        mapStateText = "地图：已找到 \(parkingCount) 个停车点"
+        setMapState("地图：已找到 \(parkingCount) 个停车点")
         var typeCounts: [Int: Int] = [:]
         for fence in fences { typeCounts[fence.type, default: 0] += 1 }
         let typeText = typeCounts.keys.sorted()
@@ -1174,7 +1229,7 @@ final class AppModel: ObservableObject {
         lastFollowCenter = nil
         // 与 Android backToMyLocation 一致
         log(String(format: "回到 GPS 位置 %.6f,%.6f", point.lat, point.lng))
-        mapStateText = "地图：已定位"
+        setMapState("地图：已定位")
     }
 
     func setDropLocked(_ locked: Bool) {
@@ -1193,7 +1248,7 @@ final class AppModel: ObservableObject {
         // 与 Android MapHelper.onMoved 一致：只写两条日志 + 一行地图状态，不动顶部状态灯
         let inParking = GeoGeometry.isInParking(point, fences: fences)
         log(inParking ? "关锁位置在停车点内 ✓" : "关锁位置不在停车点 ⚠")
-        mapStateText = inParking ? "地图：✓ 还车点合法" : "地图：⚠ 还车点不在P点"
+        setMapState(inParking ? "地图：✓ 还车点合法" : "地图：⚠ 还车点不在P点")
         log("提示：在「设置」里解锁红点后可直接拖动红点，拖好再锁定即可还车")
     }
 
@@ -2191,7 +2246,7 @@ final class AppModel: ObservableObject {
         }
         if GeoGeometry.isInNoPark(point, fences: fences) {
             setStatus("禁停区无法还车，请先骑出禁停区", .error)
-            mapStateText = "地图：⛔ 禁停区2 内，无法还车"
+            setMapState("地图：⛔ 禁停区2 内，无法还车")
             log("还车中止：还车坐标位于禁停区2(103)内")
             return
         }
@@ -2272,7 +2327,7 @@ final class AppModel: ObservableObject {
         if GeoGeometry.isInNoPark(point, fences: fences) {
             log("还车中止：最新围栏显示还车坐标位于禁停区2(103)内")
             setStatus("禁停区无法还车，请先骑出禁停区", .error)
-            mapStateText = "地图：⛔ 禁停区2 内，无法还车"
+            setMapState("地图：⛔ 禁停区2 内，无法还车")
             return
         }
         // 与 Android MainActivity:6907-6918 一致：距离用服务端 fenceQuery 返回的 mplDistance
@@ -2281,10 +2336,10 @@ final class AppModel: ObservableObject {
         if parkDistance >= 0 {
             if parkDistance > 30 {
                 log("⚠ 距最近停车点 \(Int(parkDistance.rounded())) 米，还车可能收调度费")
-                mapStateText = "地图：⚠ 距停车点 \(Int(parkDistance.rounded())) 米"
+                setMapState("地图：⚠ 距停车点 \(Int(parkDistance.rounded())) 米")
             } else {
                 log("✓ 在停车点内（距 \(Int(parkDistance.rounded())) 米），不会收调度费")
-                mapStateText = "地图：✓ 停车点内 (\(Int(parkDistance.rounded()))米)"
+                setMapState("地图：✓ 停车点内 (\(Int(parkDistance.rounded()))米)")
             }
         }
         let previousLat = Double(Settings.string("lock_ok_lat"))

@@ -293,7 +293,7 @@ struct AMapBikeMapView: UIViewRepresentable {
 
             updateFences(fences)
             updateBikes(bikes, version: bikeRenderVersion,
-                        selectedDistId: selectedDistId, ble: Set(bleBikes))
+                        selectedDistId: selectedDistId, ble: bleBikes)
             updateDrop(dropPoint, locked: dropLocked, fences: fences)
 
             if focusVersion != lastFocusVersion {
@@ -361,17 +361,19 @@ struct AMapBikeMapView: UIViewRepresentable {
         }
 
         private func updateBikes(_ bikes: [BikePin], version: Int,
-                                 selectedDistId: String?, ble: Set<String>) {
+                                 selectedDistId: String?, ble bleBikes: [String]) {
             guard let mapView else { return }
             // 版本号由 AppModel 在数据真正变化时 +1，这里 O(1) 判断即可。
             // 原来每帧对上千辆车做哈希，车辆一多拖动就发卡。
             var hasher = Hasher()
             hasher.combine(version)
             hasher.combine(selectedDistId ?? "")
-            hasher.combine(ble.count)
+            hasher.combine(bleBikes.count)
             let signature = hasher.finalize()
             guard signature != lastBikesSignature else { return }
             lastBikesSignature = signature
+            // 集合按需构造：放在上面的短路之后，避免每次 body 更新都白建一个 Set
+            let ble = Set(bleBikes)
 
             var wanted: [String: BikePin] = [:]
             var clusterKeys = Set<String>()
