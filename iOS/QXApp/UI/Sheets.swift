@@ -1832,6 +1832,8 @@ struct AboutSheet: View {
             }
             .accessibilityLabel("关闭").frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topTrailing).padding(14)
         }
+        // 与 Android AboutDialog.hero 的 setCornerRadii 一致：只有下方两角 28，上方随整页 26 圆角
+        .clipShape(BottomRoundedShape(radius: 28))
     }
 
     private var card: some View {
@@ -1940,8 +1942,26 @@ struct AboutSheet: View {
     }
 }
 
-struct AboutHeroArt: View {
-    private static let ink = Color(red: 0x3A / 255, green: 0x33 / 255, blue: 0x25 / 255)
+/// 只有下方两个角圆角（对应 Android GradientDrawable.setCornerRadii 底部 28）
+struct BottomRoundedShape: Shape {
+    let radius: CGFloat
+    func path(in rect: CGRect) -> Path {
+        var path = Path()
+        let r = min(radius, min(rect.width, rect.height) / 2)
+        path.move(to: CGPoint(x: rect.minX, y: rect.minY))
+        path.addLine(to: CGPoint(x: rect.maxX, y: rect.minY))
+        path.addLine(to: CGPoint(x: rect.maxX, y: rect.maxY - r))
+        path.addQuadCurve(to: CGPoint(x: rect.maxX - r, y: rect.maxY),
+                          control: CGPoint(x: rect.maxX, y: rect.maxY))
+        path.addLine(to: CGPoint(x: rect.minX + r, y: rect.maxY))
+        path.addQuadCurve(to: CGPoint(x: rect.minX, y: rect.maxY - r),
+                          control: CGPoint(x: rect.minX, y: rect.maxY))
+        path.closeSubpath()
+        return path
+    }
+}
+
+struct AboutHeroArt: View {    private static let ink = Color(red: 0x3A / 255, green: 0x33 / 255, blue: 0x25 / 255)
     private static let pinFill = Color(red: 1, green: 0xF3 / 255, blue: 0xC4 / 255)
 
     var body: some View {
