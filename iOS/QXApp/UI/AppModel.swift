@@ -1270,6 +1270,7 @@ final class AppModel: ObservableObject {
         }
         guard (6...12).contains(bikeNo.count), bikeNo.isASCIIDigits else {
             setStatus("请先输入或扫描车牌号", .error)
+            log("车牌号无效：\(bikeNo)")
             return
         }
         // 与 Android MainActivity:5938-5942 一致：账号校验期间编码栏被改过时，
@@ -1294,6 +1295,7 @@ final class AppModel: ObservableObject {
         let lat = String(format: "%.7f", point.lat)
         let lng = String(format: "%.7f", point.lng)
 
+        log("开锁 \(bikeNo)")
         setStatus("正在校验车辆", .normal)
         let check = await unlockCheckWithRetry(token: token, bike: bikeNo, lat: lat, lng: lng)
         guard token == meituanToken else { return }
@@ -2577,7 +2579,7 @@ final class AppModel: ObservableObject {
             }
             try? await Task.sleep(nanoseconds: 150_000_000)
         }
-        log("蓝牙：未取到关锁帧，改远程关锁")
+        bleTip("未取到关锁帧，改远程关锁")
         return (false, "")
     }
 
@@ -2592,7 +2594,7 @@ final class AppModel: ObservableObject {
         if !mac.isEmpty, mac != "null", !owner.isEmpty, owner != bleBike { return false }
         if lock.connectedBikeNo != bleBike {
             guard await lock.connect(bikeNo: bleBike, hintMac: bleMap.macOfBike(bleBike), timeout: 4) else {
-                log(bleMap.macOfBike(bleBike).isEmpty
+                bleTip(bleMap.macOfBike(bleBike).isEmpty
                     ? "未发现车锁蓝牙广播，改远程关锁" : "未连上车锁蓝牙，改远程关锁")
                 return false
             }
@@ -2605,7 +2607,7 @@ final class AppModel: ObservableObject {
         guard expectedToken == meituanToken else { return false }
         guard written else {
             // 与 Android 一致：写失败只提示并回退远程，不上报失败 btupload
-            setStatus("车锁蓝牙写入失败，改远程关锁", .error)
+            bleTip("车锁蓝牙写入失败，改远程关锁")
             return false
         }
         _ = await api.btUpload(token: expectedToken, bikeId: bike, orderId: order,
@@ -3132,34 +3134,14 @@ final class AppModel: ObservableObject {
         }
     }
 
+    /// 与 Android logout 一致：只清 Token 与登录探测缓存，
+    /// 车辆、账单、订单等本地状态保留（安卓退出登录同样不清 Bills 与车辆缓存）。
     func clearMeituanLogin() {
         meituanLoginGeneration += 1
         rejectedProbeTokens.removeAll()
         meituanToken = ""
         Settings.set("tok", "")
-        bikes = []
-        bikeInventory.removeAll()
-        bleBatteries.removeAll()
-        bills = []
-        saveBills()
-        unpaidOrderId = ""
-        currentOrderId = ""
-        currentBikeId = ""
-        currentBikeNo = ""
-        tempLocked = false
-        selectedBike = nil
-        findTarget = nil
-        compassEnabled = false
-        location.setCompassActive(false)
-        lastSettlement = nil
-        lastRideSnapshot = ""
-        lastActionAt = .distantPast
-        lastBillsAt = .distantPast
-        lastSettleAt = .distantPast
-        lastNearbyAt = .distantPast
-        meituanInstallPrompt = false
-        Settings.set("temp_lock_oid", "")
-        stopRideTimer()
+        log("已退出登录，Token 已清除")
         setStatus("美团登录已清除", .normal)
     }
 }
