@@ -988,7 +988,9 @@ final class AppModel: ObservableObject {
             if let nearest = GeoGeometry.nearestParkingCenter(ref, fences: fences) {
                 dropPoint = nearest
                 saveDropPoint(nearest)
-                log(String(format: "还车点已摆到最近 P 点中心 %.6f,%.6f", nearest.lat, nearest.lng))
+                let distance = GeoGeometry.distanceMeters(ref, nearest)
+                log(String(format: "还车点已摆到最近 P 点中心 %.6f,%.6f（距 %.0f 米）",
+                           nearest.lat, nearest.lng, distance))
             }
             dropAutoPlaced = false
         } else if dropPoint == nil {
@@ -1005,7 +1007,9 @@ final class AppModel: ObservableObject {
         if let nearest = GeoGeometry.nearestParkingCenter(point, fences: fences) {
             dropPoint = nearest
             saveDropPoint(nearest)
-            log(String(format: "还车点已摆到最近 P 点中心 %.6f,%.6f", nearest.lat, nearest.lng))
+            let distance = GeoGeometry.distanceMeters(point, nearest)
+            log(String(format: "还车点已摆到最近 P 点中心 %.6f,%.6f（距 %.0f 米）",
+                       nearest.lat, nearest.lng, distance))
         } else {
             dropPoint = point
             saveDropPoint(point)

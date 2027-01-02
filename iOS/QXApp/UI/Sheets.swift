@@ -2178,6 +2178,8 @@ struct ScanSheet: View {
     private var hintSubText: String {
         if scanner.hint == "需要相机权限" { return "也可以点「相册」识别已有二维码图片" }
         if scanner.hint == "未识别二维码" { return "只支持美团单车车身上的二维码" }
+        // 与 Android ScanActivity:711-718 一致：框外与不支持的码给的副标题是同一句
+        if scanner.hint == "请将车辆二维码放入中央扫描框" { return "只支持美团单车车身上的二维码" }
         return tipSub
     }
 
