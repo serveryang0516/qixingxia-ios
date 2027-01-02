@@ -1011,9 +1011,14 @@ final class CoreTests: XCTestCase {
         XCTAssertNil(MeituanApi.parseSettlement(
             #"HTTP500 {"code":0,"shouldPay":2}"#, orderId: "O1", bikeNo: "B1", startMs: 0, endMs: 1
         ))
-        XCTAssertEqual(MeituanApi.applySettlePage(
+        // 与 Android applySettleAmount 一致：拦截页金额覆盖不校验 HTTP 状态码与业务码，
+        // 只要原文里抓到合法 unpaidFee 就按权威金额覆盖（待付 0 + 抵扣 2 元 → 已付清）。
+        let settled = MeituanApi.applySettlePage(
             #"HTTP500 {"code":0,"unpaidFee":0,"deductionFee":200}"#, orderId: "O1", to: [bill]
-        ), [bill])
+        )
+        XCTAssertEqual(settled.first?.fee, 2)
+        XCTAssertEqual(settled.first?.actualPay, 2)
+        XCTAssertTrue(settled.first?.paid ?? false)
         // 与 Android 一致：失效判定不看状态码，只要响应体带 code:250 就判 EXPIRED
         XCTAssertTrue(MeituanApi.isTokenExpiredResponse(#"HTTP500 {"code":250}"#))
         XCTAssertTrue(MeituanApi.isTokenExpiredResponse(#"HTTP200 {"code":250}"#))
@@ -1029,10 +1034,15 @@ final class CoreTests: XCTestCase {
             #"HTTP200 {"code":0,"orderId":"OTHER","shouldPay":2}"#,
             orderId: "O1", bikeNo: "B1", startMs: 0, endMs: 1
         ))
-        XCTAssertEqual(MeituanApi.applySettlePage(
+        // 与 Android applySettleAmount 一致：拦截页回包里的 orderId 不参与校验，
+        // 金额按当前未支付订单覆盖（这里 O1 应被 OTHER 回包里的金额覆盖）。
+        let settled = MeituanApi.applySettlePage(
             #"HTTP200 {"code":0,"orderId":"OTHER","unpaidFee":0,"deductionFee":200}"#,
             orderId: "O1", to: [original]
-        ), [original])
+        )
+        XCTAssertEqual(settled.first?.fee, 2)
+        XCTAssertEqual(settled.first?.actualPay, 2)
+        XCTAssertTrue(settled.first?.paid ?? false)
         XCTAssertNotNil(MeituanApi.parseSettlement(
             #"HTTP200 {"code":0,"orderId":"O1","shouldPay":2}"#,
             orderId: "O1", bikeNo: "B1", startMs: 0, endMs: 1

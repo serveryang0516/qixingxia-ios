@@ -1352,20 +1352,9 @@ public final class MeituanApi {
     /// 用拦截页权威金额（分）覆盖对应订单，并保存支付地址。
     public static func applySettlePage(_ raw: String?, orderId: String,
                                        to bills: [Bill]) -> [Bill] {
-        guard !orderId.isEmpty, let raw, hasSuccessfulTransportStatus(raw) else { return bills }
-        let code = responseCode(raw)
-        // 拦截页来自 H5 白名单，成功码可能是 200；Android 端完全不校验业务码。
-        guard code.isEmpty || code == "0" || code == "102200" || code == "200" else { return bills }
-        var result = bills
-        let root = jsonObject(from: raw)
-        if let root {
-            let responseOrderId = textValue(firstJSONValue(root, keys: ["orderId", "orderid"]))
-            guard responseOrderId.isEmpty || responseOrderId == "null" || responseOrderId == orderId else {
-                return bills
-            }
-        }
-        // 与 Android applySettleAmount 一致：unpaidFee 缺失或不是纯数字时整段不改，
-        // 只有服务端明确返回数值（含 0）才当成权威金额。
+        guard !orderId.isEmpty else { return bills }
+        // 与 Android applySettleAmount 一致：HTTP 状态、业务码、返回的 orderId 一律不校验，
+        // 只要原文里能抓到合法的 unpaidFee，就按权威金额覆盖本机账单。
         guard let info = settlePageInfo(raw) else { return bills }
         let unpaid = info.unpaid
         let deduction = info.deduction
@@ -1373,6 +1362,7 @@ public final class MeituanApi {
         // 与 Android syncSettlePage 一致：只有 http 收银台才存成支付地址，
         // 其他链接记日志不采用，避免把用户带错页面。
         let strongPayUrl = isCashierURL(payUrl)
+        var result = bills
 
         for index in result.indices where result[index].orderId == orderId {
             // 与 Android Bills.setAmount 一致：应付 = 待付 + 抵扣，实付 = 抵扣
@@ -1387,14 +1377,38 @@ public final class MeituanApi {
     }
 
     /// 拦截页里的权威金额（元）与支付地址；unpaidFee 缺失或非法时返回 nil。
+    /// 与 Android applySettleAmount 一致：直接从原文按字段名抓，不要求整包是合法 JSON；
     /// deductionFee 缺失/非法按 0（Android centsOf 同样吞掉异常）。
     public static func settlePageInfo(_ raw: String?) -> (unpaid: Double, deduction: Double, payURL: String)? {
-        guard let raw, let root = jsonObject(from: raw),
-              let unpaidCents = strictNumber(firstJSONValue(root, keys: ["unpaidFee"])),
-              unpaidCents >= 0 else { return nil }
-        let deductionCents = strictNumber(firstJSONValue(root, keys: ["deductionFee"]))
-            .flatMap { $0 >= 0 ? $0 : nil } ?? 0
+        let unpaidRaw = rawField(raw, "unpaidFee").trimmingCharacters(in: .whitespaces)
+        guard !unpaidRaw.isEmpty,
+              unpaidRaw.range(of: #"^\d+(?:\.\d+)?$"#, options: .regularExpression) != nil else {
+            return nil
+        }
+        let unpaidCents = Double(unpaidRaw) ?? 0
+        let deductionCents = Double(rawField(raw, "deductionFee")
+            .trimmingCharacters(in: .whitespaces)) ?? 0
         return (unpaidCents / 100, deductionCents / 100, pickPayURL(raw))
+    }
+
+    /// 与 Android Api.findField 一致：先从原文抓 `"key":"字符串"`，
+    /// 再退回 `"key":裸数字`（只吃数字、小数点与负号），不要求整包是合法 JSON。
+    public static func rawField(_ raw: String?, _ key: String) -> String {
+        guard let raw, !raw.isEmpty else { return "" }
+        let quoted = "\"\(key)\":\""
+        if let range = raw.range(of: quoted), let end = raw[range.upperBound...].firstIndex(of: "\"") {
+            return String(raw[range.upperBound..<end])
+        }
+        let bare = "\"\(key)\":"
+        if let range = raw.range(of: bare) {
+            var value = ""
+            for character in raw[range.upperBound...] {
+                guard "0123456789.-".contains(character) else { break }
+                value.append(character)
+            }
+            return value
+        }
+        return ""
     }
 
     /// 与 Android syncSettlePage 的 strong 判定一致：http 收银台才算可用的支付地址
