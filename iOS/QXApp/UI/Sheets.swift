@@ -73,12 +73,10 @@ struct AndroidDialog<Content: View>: View {
             // fullScreenCover 里系统有时已按键盘收缩过几何高度，那种情况不能再扣一次，
             // 否则弹窗会被压成只剩一条（用几何高度是否已小于窗口高度来判断）。
             let topInset = QXScreenInsets.top
-            // 安卓窗口不含底部导航栏（只让状态栏透明），弹窗的 10dp 底边距是相对导航栏上沿的；
-            // iOS 对应的是 home indicator 那条安全区，所以可用高度同样扣掉底部安全区，
-            // 否则贴底弹窗会连文字一起压进 iPhone 底部的横条区域。
-            let bottomInset = keyboard.height > 0 ? 0 : QXScreenInsets.bottom
             let shrunkBySystem = geo.size.height < QXScreenInsets.windowHeight - 1
-            let available = max(240, geo.size.height - (shrunkBySystem ? 0 : keyboard.height) - topInset - bottomInset)
+            // 与安卓一致：弹窗可用区域就是整块窗口（安卓窗口铺满整屏，贴底弹窗只留 10dp）。
+            // 不扣底部安全区，否则所有二级界面都会整体被顶高 34pt。
+            let available = max(240, geo.size.height - (shrunkBySystem ? 0 : keyboard.height) - topInset)
             let landscape = geo.size.width > geo.size.height
             // 与 Android 一致：默认贴底的应用横屏也贴底，蓝牙面板横屏（Android setGravity CENTER）改居中
             let anchor: QXDialogPlacement =
@@ -129,8 +127,6 @@ enum QXScreenInsets {
     }
 
     static var top: CGFloat { window?.safeAreaInsets.top ?? 0 }
-
-    static var bottom: CGFloat { window?.safeAreaInsets.bottom ?? 0 }
 
     static var windowHeight: CGFloat { window?.bounds.height ?? 0 }
 }
@@ -1185,10 +1181,11 @@ struct BleSheet: View {
         .onDisappear { model.lock.stopScan() }
     }
 
-    /// 与 Android BleDialog:245 一致：竖屏屏高 36%、横屏 42%
+    /// 与 Android BillsDialog:79 一致：min(360, max(150, 屏高-190))，与账单/车辆列表窗口同高
     private var listHeight: CGFloat {
         let screen = UIScreen.main.bounds
-        return screen.height * (screen.width > screen.height ? 0.42 : 0.36)
+        if screen.width > screen.height { return screen.height * 0.42 }
+        return min(360, max(150, screen.height - 190))
     }
 
     /// 与 Android BleDialog:311 一致：权限未授予时提示关闭并重开面板
@@ -1423,13 +1420,14 @@ struct BikeListSheet: View {
         .task { model.resetRangeRequests() }
     }
 
-    /// 与 Android showBikeList 一致：竖屏列表占屏高 30%，横屏按剩余高度算（最低 80）
+    /// 与 Android BillsDialog:79 一致：min(360, max(150, 屏高-190))。
+    /// 附近车辆 / 蓝牙 / 账单三个列表类弹窗统一用同一个列表高，窗口大小才一致。
     private var listHeight: CGFloat {
         let screen = UIScreen.main.bounds
         if screen.width > screen.height {
             return max(80, (dialogMaxHeight > 0 ? dialogMaxHeight : screen.height) - 210)
         }
-        return screen.height * 0.30
+        return min(360, max(150, screen.height - 190))
     }
 
     private var historyRow: some View {
@@ -2133,6 +2131,8 @@ struct QrCodeSheet: View {
     /// 与 Android QrGenDialog 的 tip 文案一致：生成成功后固定为「已生成，可点…」
     @State private var tip = "只支持 10 位数字编号，生成内容与车身二维码一致"
     @State private var rendered: UIImage?
+    /// 内容真实高度：竖屏贴合内容，键盘弹起/横屏放不下时改成内部滚动
+    @State private var contentHeight: CGFloat = 0
     @FocusState private var inputFocused: Bool
     private let direct: Bool
     private let onClose: (() -> Void)?
@@ -2146,6 +2146,10 @@ struct QrCodeSheet: View {
 
     var body: some View {
         AndroidDialog(widthRatio: 0.88, dismissOnDim: onClose == nil) {
+            // 与 Android QrGenDialog 一致：内容装在 ScrollView 里（窗口 WRAP_CONTENT +
+            // SOFT_INPUT_ADJUST_RESIZE）。键盘弹起后可用高度只剩 300 多，卡片不滚动就会
+            // 顶到状态栏、底部的生成/保存按钮被键盘盖住。
+            ScrollView(showsIndicators: false) {
             VStack(spacing: 0) {
                 DialogHeader(title: direct ? "车辆二维码" : "生成二维码", titleSize: 17, onClose: onClose)
                 if !direct {
@@ -2213,6 +2217,16 @@ struct QrCodeSheet: View {
                 if !saveMessage.isEmpty { Text(saveMessage).font(.system(size: 11)).foregroundColor(QXColor.sub).padding(.top, 8) }
             }
             .padding(.horizontal, 18).padding(.vertical, 16)
+            .background(GeometryReader { proxy in
+                Color.clear.preference(key: QXContentHeightKey.self, value: proxy.size.height)
+            })
+            }
+            // 竖屏贴合内容（Android WRAP_CONTENT），放不下（横屏/键盘弹起）时内部滚动
+            .frame(maxHeight: contentHeight > 0
+                   ? min(contentHeight,
+                         dialogMaxHeight > 0 ? max(180, dialogMaxHeight) : UIScreen.main.bounds.height * 0.78)
+                   : nil)
+            .onPreferenceChange(QXContentHeightKey.self) { contentHeight = $0 }
         }
         .onAppear {
             if direct {
@@ -2231,16 +2245,16 @@ struct QrCodeSheet: View {
     }
 
     /// 二维码预览的固定尺寸：宽度取弹窗内宽，高度按 680:770 等比。
-    /// 横屏可用高度只有 300 多时按剩余高度封顶（安卓是窗口固定 0.88 屏高 + ScrollView 内滚动）。
+    /// 只按屏幕算、不看键盘：键盘弹起时由外层 ScrollView 滚动，
+    /// 否则二维码会被压成一条，与安卓「窗口缩小 + 内容滚动」不一致。
     private var previewSize: CGSize {
         let screen = UIScreen.main.bounds
-        let dialogWidth = screen.width > screen.height
-            ? min(screen.width * 0.72, 560)
-            : screen.width * 0.88
+        let landscape = screen.width > screen.height
+        let dialogWidth = landscape ? min(screen.width * 0.72, 560) : screen.width * 0.88
         let inner = max(120, dialogWidth - 36)
         var height = inner * 770 / 680
-        if dialogMaxHeight > 0 {
-            height = min(height, max(120, dialogMaxHeight - 260))
+        if landscape, dialogMaxHeight > 0 {
+            height = min(height, max(120, dialogMaxHeight - 200))
         }
         return CGSize(width: height * 680 / 770, height: height)
     }
