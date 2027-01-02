@@ -267,6 +267,13 @@ struct MainView: View {
                 if sheet == nil { sheet = .accountLogin }
             }
         }) { item in sheetContent(item) }
+        // 与 Android showNeedLogin 一致：没有美团 token 时点开锁先弹「请先登录」
+        .alert("请先登录", isPresented: $model.needLoginPrompt) {
+            Button("去登录") { sheet = .login }
+            Button("取消", role: .cancel) {}
+        } message: {
+            Text("还没有获取到美团 token，登录后才能开锁、查账单。")
+        }
     }
 
     private var topBar: some View {
@@ -323,7 +330,7 @@ struct MainView: View {
 
             // Android tvState：11sp，整行宽度
             Button { model.resume() } label: {
-                Text("● \(model.statusText.isEmpty ? (model.meituanToken.isEmpty ? "未登录" : "已就绪 · token \(model.meituanToken.count) 位") : model.statusText)")
+                Text("● \(model.statusText)")
                     .font(.system(size: 11))
                     .foregroundColor(Color(red: 0x6B / 255, green: 0x53 / 255, blue: 0))
                     .lineLimit(1)

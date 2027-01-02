@@ -42,8 +42,8 @@ final class AppModel: ObservableObject {
     /// 之前每辆车都单独加锁查询，上千辆时明显掉帧。
     @Published private(set) var bleVisibleBikeNos: Set<String> = []
     @Published var fences: [Fence] = []
-    /// 顶部状态灯（Android tvState）：只放短状态
-    @Published var statusText = ""
+    /// 顶部状态灯（Android tvState）：只放短状态。初始值同样对齐安卓的「● 检测中」
+    @Published var statusText = "检测中"
     /// 底部气泡（Android Fx.toast）：放状态灯装不下的长文案
     @Published var toast: QXToast?
     /// 上一个定位/选中的车辆编号：列表、列表搜索、扫码、蓝牙、准星自动贴车都会记录，
@@ -71,6 +71,8 @@ final class AppModel: ObservableObject {
         let message: String
     }
     @Published var accountLoginRequested = false
+    /// 与 Android showNeedLogin 一致：没有美团 token 时点开锁弹「请先登录」
+    @Published var needLoginPrompt = false
     /// 与 Android AccountLoginDialog 的 passive 一致：账号被在线校验判失效时被动打开
     @Published var accountLoginPassive = false
     @Published var inputBikeNo = ""
@@ -371,14 +373,29 @@ final class AppModel: ObservableObject {
                 statusText = "未登录（已关闭自动登录）"
             }
             let token = meituanToken
-            if !token.isEmpty {
+            if token.isEmpty {
+                // 与 Android setTokenState("EMPTY") 一致
+                statusText = "未取到 Token"
+            } else {
                 let state = await api.verifyToken(token)
                 log("美团登录态检查：\(state)")
-                if state == "EXPIRED", token == meituanToken {
-                    meituanLoginGeneration += 1
-                    meituanToken = ""
-                    Settings.set("tok", "")
-                    statusText = "Token 已失效，请重新登录"
+                if token == meituanToken {
+                    switch state {
+                    case "OK":
+                        // 与 Android setTokenState("OK") 一致
+                        statusText = "Token 有效"
+                    case "EXPIRED":
+                        meituanLoginGeneration += 1
+                        meituanToken = ""
+                        Settings.set("tok", "")
+                        statusText = "Token 已失效，请重新登录"
+                    case "EMPTY":
+                        statusText = "未取到 Token"
+                    default:
+                        // 与 Android 一致：网络抖动导致的检测失败不算 Token 失效，
+                        // 保持中性提示，点状态灯可重试
+                        statusText = "Token 检测超时，点此重试"
+                    }
                 }
             }
             startRefreshLoop()
@@ -1211,6 +1228,8 @@ final class AppModel: ObservableObject {
         guard await validateAccountForAction() else { return }
         guard !meituanToken.isEmpty else {
             statusText = "未登录"
+            log("未取到 token，已弹窗提示先登录")
+            needLoginPrompt = true
             return
         }
         let token = meituanToken
