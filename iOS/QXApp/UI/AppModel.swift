@@ -1868,7 +1868,8 @@ final class AppModel: ObservableObject {
             return nil
         }
         guard !meituanToken.isEmpty else {
-            setStatus("未获取美团登录态，请先登录", .error)
+            // 与 Android searchBikeByNumber 一致：这类提示走底部气泡（Fx.toast），不占用状态灯
+            showToast("未获取美团登录态，请先登录")
             log("编号直查失败：未获取 Token")
             return nil
         }
@@ -1892,24 +1893,29 @@ final class AppModel: ObservableObject {
                                                  lat: "39.50728053412758", lng: "121.32520526647568")
         guard token == meituanToken else { return nil }
         let code = MeituanApi.responseCode(raw)
+        // 与 Android 一致：服务端 message/msg 既用于失败提示，也写进日志
+        let serverMessage = JsonScan.findField(raw, "message").nilIfEmpty
+            ?? JsonScan.findField(raw, "msg").nilIfEmpty
         guard code == "0" else {
             if raw.hasPrefix("ERR") {
-                setStatus("网络连接失败，请稍后重试", .error)
+                showToast("网络连接失败，请稍后重试")
                 log("编号直查 \(number)：网络失败")
             } else if MeituanApi.isTokenExpiredResponse(raw) {
                 _ = handleTokenExpiry(raw, expectedToken: token)
-                setStatus("美团登录已失效，请重新登录", .error)
+                showToast("美团登录已失效，请重新登录")
                 log("编号直查失败：登录态失效")
             } else if raw.hasPrefix("HTTP"), !raw.hasPrefix("HTTP200") {
                 let http = raw.count >= 7 ? String(raw.prefix(7)) : "响应异常"
-                statusText = "找车请求失败（\(http)）"; statusTone = .error
+                showToast("找车请求失败（\(http)）")
                 log("编号直查失败：\(http)")
             } else if code == "601" {
-                setStatus("当前区域未开通，无法查询该车", .error)
-                log("编号直查 \(number) 失败：code=\(code)")
+                showToast("当前区域未开通，无法查询该车")
+                log("编号直查 \(number) 失败：code=\(code)"
+                    + (serverMessage.map { " " + $0 } ?? ""))
             } else {
-                statusText = self.actionError(raw, fallback: "找车失败，请稍后重试", expectedToken: token); statusTone = .error
-                log("编号直查 \(number) 失败：code=\(code)")
+                showToast(serverMessage ?? "找车失败，请稍后重试")
+                log("编号直查 \(number) 失败：code=\(code)"
+                    + (serverMessage.map { " " + $0 } ?? ""))
             }
             return nil
         }
@@ -1917,7 +1923,7 @@ final class AppModel: ObservableObject {
         var target = pins.first(where: { $0.bikeNo == number || DistIdDecoder.decode($0.distId) == number })
         if target == nil, pins.count == 1 { target = pins[0] }
         guard var target else {
-            statusText = "未找到编号「\(number)」的车辆"; statusTone = .error
+            showToast("未找到编号「\(number)」的车辆")
             log("编号直查 \(number)：服务端返回空列表")
             return nil
         }
@@ -1942,7 +1948,8 @@ final class AppModel: ObservableObject {
         }
         var foundTip = "已定位到车辆 \(number)\n\(distanceHint)"
         if !compassEnabled { foundTip += "\n点右侧「罗盘」开始找车" }
-        statusText = foundTip; statusTone = .ok
+        // 与 Android Fx.toastLong 一致：多行长提示走底部气泡，状态灯保留 selectBike 的「已选 xxx」
+        showToast(foundTip, long: true)
         log("编号直查 \(number)：已标出服务端位置，\(distanceHint)，"
             + "电量 " + (target.battery >= 0 ? "\(target.battery)%" : "未知"))
         return target
