@@ -211,7 +211,6 @@ struct AccountLoginSheet: View {
     @State private var normalMessage = true
     @State private var busy = false
     @State private var registered = false
-    @State private var updateURL = ""
     @State private var showUpdate = false
     private enum Field { case user, password }
     @FocusState private var focus: Field?
@@ -233,14 +232,15 @@ struct AccountLoginSheet: View {
                 accountInput("密码（8-12 位）", text: $password, secure: true, maxLength: 12, field: .password)
                     .padding(.top, 10)
                 Button { submit(register: false) } label: {
-                    Text(busy ? "登录中…" : "登录")
+                    // 与 Android AccountLoginDialog 一致：按钮文字固定，进度只写在状态行
+                    Text("登录")
                         .font(.system(size: 15, weight: .bold)).foregroundColor(QXColor.text)
                         .frame(maxWidth: .infinity).frame(height: 46)
                         .background(QXColor.yellow, in: RoundedRectangle(cornerRadius: 23)).qxEdge(23)
                 }
                 .disabled(busy).padding(.top, 16)
                 Button { submit(register: true) } label: {
-                    Text(busy ? "请稍候…" : "注册")
+                    Text("注册")
                         .font(.system(size: 15, weight: .bold))
                         .foregroundColor(Color(red: 0x5B / 255, green: 0x5F / 255, blue: 0x69 / 255))
                         .frame(maxWidth: .infinity).frame(height: 44)
@@ -269,17 +269,16 @@ struct AccountLoginSheet: View {
             }
             .padding(.horizontal, 22).padding(.top, 20).padding(.bottom, 16)
         }
-        // 与 Android AccountLoginDialog:258-260 一致：服务端停止旧版请求时的更新弹窗
+        // 与 Android AccountLoginDialog:253-267 一致：服务端停止旧版请求时的更新提示
         .overlay {
             if showUpdate {
                 MeituanConfirmDialog(
                     title: "需要更新骑行侠",
-                    message: "请安装 v6.60（versionCode \(account.latestVersion)）或更高版本。服务端已停止接受旧版请求，更新后才能登录。",
-                    primary: "下载并安装",
+                    // 服务端下发的是安卓安装包，iOS 不能拿它安装，只提示回原渠道取包
+                    message: "请安装 v6.60（versionCode \(account.latestVersion)）或更高版本。服务端已停止接受旧版请求，更新后才能登录。\n\n请回到你安装时使用的分发渠道获取新版本安装包，覆盖安装即可，不需要退出账号。",
+                    primary: "知道了",
                     secondary: nil,
-                    onPrimary: {
-                        if let url = URL(string: updateURL) { UIApplication.shared.open(url) }
-                    }, onSecondary: {})
+                    onPrimary: { showUpdate = false }, onSecondary: {})
             }
         }
         .onAppear {
@@ -352,8 +351,7 @@ struct AccountLoginSheet: View {
                     dismiss()
                 }
             } else if result.updateRequired {
-                // 与 Android AuthActivity 一致：服务端要求更新时给出下载入口
-                updateURL = result.updateURL
+                // 与 Android AccountLoginDialog 一致：服务端要求更新时给出提示
                 message = "当前版本已停止服务，必须更新后使用"
                 normalMessage = false
                 showUpdate = true
