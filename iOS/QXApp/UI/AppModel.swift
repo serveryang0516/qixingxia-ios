@@ -624,7 +624,7 @@ final class AppModel: ObservableObject {
             lastRideSnapshot = ""
             stopRideTimer()
             statusText = "订单已结束，可在账单中查看"
-            log("服务端确认订单已结束")
+            log("同步：订单已结束")
             await refreshNearby(force: true)
             await loadBills(showBusy: false)
             return
@@ -636,9 +636,13 @@ final class AppModel: ObservableObject {
         tempLocked = Settings.string("temp_lock_oid") == state.orderId
         let identity = state.resolvedBikeIdentity(
             previousOrder: previousOrder, previousBikeId: currentBikeId, previousBikeNo: currentBikeNo)
+        // 与 Android syncState:4756-4772 一致：新学到的车牌、首次拿到订单各记一条日志
+        let learnedBikeNo = !identity.bikeNo.isEmpty && identity.bikeNo != currentBikeNo
         currentOrderId = state.orderId
         currentBikeId = identity.bikeId
         currentBikeNo = identity.bikeNo
+        if learnedBikeNo { log("同步：当前车牌 \(identity.bikeNo)") }
+        if previousOrder.isEmpty { log("同步：已开锁，开始计时") }
         let hasServerStart = state.startedAt > 0
         if rideTimer == nil || previousOrder != state.orderId {
             let start = hasServerStart
