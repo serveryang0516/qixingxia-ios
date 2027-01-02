@@ -822,13 +822,11 @@ final class CoreTests: XCTestCase {
         XCTAssertEqual(paid[0].actualPay, 2, accuracy: 0.000_001)
         XCTAssertFalse(paid[0].settling)
 
+        // 与 Android 一致：unpaidFee 缺失时整段不改，非 http 收银台也不存为支付地址
         let missing = MeituanApi.applySettlePage(
             #"{"deductionFee":200,"payLink":"alipays://platformapi/startapp"}"#, orderId: "O1", to: [original]
         )
-        XCTAssertEqual(missing[0].fee, original.fee)
-        XCTAssertEqual(missing[0].actualPay, original.actualPay)
-        XCTAssertTrue(missing[0].estimated)
-        XCTAssertEqual(missing[0].payUrl, "alipays://platformapi/startapp")
+        XCTAssertEqual(missing[0], original)
     }
 
     func testLockResponseAcceptanceAndPhysicalConfirmation() {
@@ -1055,7 +1053,7 @@ final class CoreTests: XCTestCase {
         ), [])
     }
 
-    func testSettlePageMissingDeductionPreservesTotalAndPaidState() {
+    func testSettlePageMissingDeductionFallsBackToUnpaidOnly() {
         var original = Bill()
         original.orderId = "O1"
         original.fee = 2
@@ -1063,19 +1061,22 @@ final class CoreTests: XCTestCase {
         original.settling = true
         original.estimated = true
 
+        // 与 Android Bills.setAmount 一致：deductionFee 缺失按 0，应付只按待付算
         let unpaid = MeituanApi.applySettlePage(
             #"HTTP200 {"code":0,"unpaidFee":50}"#, orderId: "O1", to: [original]
         )[0]
-        XCTAssertEqual(unpaid.fee, 2, accuracy: 0.000_001)
-        XCTAssertEqual(unpaid.actualPay, 1.5, accuracy: 0.000_001)
+        XCTAssertEqual(unpaid.fee, 0.5, accuracy: 0.000_001)
+        XCTAssertEqual(unpaid.actualPay, 0, accuracy: 0.000_001)
         XCTAssertEqual(unpaid.due, 0.5, accuracy: 0.000_001)
         XCTAssertFalse(unpaid.paid)
+        XCTAssertTrue(unpaid.settling)
+        XCTAssertFalse(unpaid.estimated)
 
         let paid = MeituanApi.applySettlePage(
             #"HTTP200 {"code":0,"unpaidFee":0}"#, orderId: "O1", to: [original]
         )[0]
-        XCTAssertEqual(paid.fee, 2, accuracy: 0.000_001)
-        XCTAssertEqual(paid.actualPay, 2, accuracy: 0.000_001)
+        XCTAssertEqual(paid.fee, 0, accuracy: 0.000_001)
+        XCTAssertEqual(paid.actualPay, 0, accuracy: 0.000_001)
         XCTAssertTrue(paid.paid)
         XCTAssertEqual(paid.due, 0)
     }

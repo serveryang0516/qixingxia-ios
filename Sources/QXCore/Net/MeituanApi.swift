@@ -1371,32 +1371,44 @@ public final class MeituanApi {
                 return bills
             }
         }
-        let unpaidCents = root.flatMap {
-            strictNumber(firstJSONValue($0, keys: ["unpaidFee"]))
-        }.flatMap { $0 >= 0 ? $0 : nil }
-        let deductionCents = root.flatMap {
-            strictNumber(firstJSONValue($0, keys: ["deductionFee"]))
-        }.flatMap { $0 >= 0 ? $0 : nil }
-        let payUrl = pickPayURL(raw)
+        // 与 Android applySettleAmount 一致：unpaidFee 缺失或不是纯数字时整段不改，
+        // 只有服务端明确返回数值（含 0）才当成权威金额。
+        guard let info = settlePageInfo(raw) else { return bills }
+        let unpaid = info.unpaid
+        let deduction = info.deduction
+        let payUrl = info.payURL
+        // 与 Android syncSettlePage 一致：只有 http 收银台才存成支付地址，
+        // 其他链接记日志不采用，避免把用户带错页面。
+        let strongPayUrl = isCashierURL(payUrl)
 
         for index in result.indices where result[index].orderId == orderId {
-            if let unpaidCents {
-                let unpaid = unpaidCents / 100
-                if let deductionCents {
-                    let deduction = deductionCents / 100
-                    result[index].fee = unpaid + deduction
-                    result[index].actualPay = deduction
-                } else {
-                    if result[index].fee <= 0 { result[index].fee = unpaid }
-                    result[index].actualPay = max(result[index].fee - unpaid, 0)
-                }
-                result[index].paid = unpaid <= 0.005 + 1e-12
-                result[index].settling = !result[index].paid
-                result[index].estimated = false
-            }
-            if !payUrl.isEmpty { result[index].payUrl = payUrl }
+            // 与 Android Bills.setAmount 一致：应付 = 待付 + 抵扣，实付 = 抵扣
+            result[index].fee = unpaid + deduction
+            result[index].actualPay = deduction
+            result[index].paid = deduction + 0.005 + 1e-12 >= unpaid + deduction
+            result[index].settling = !result[index].paid
+            result[index].estimated = false
+            if strongPayUrl { result[index].payUrl = payUrl }
         }
         return result
+    }
+
+    /// 拦截页里的权威金额（元）与支付地址；unpaidFee 缺失或非法时返回 nil。
+    /// deductionFee 缺失/非法按 0（Android centsOf 同样吞掉异常）。
+    public static func settlePageInfo(_ raw: String?) -> (unpaid: Double, deduction: Double, payURL: String)? {
+        guard let raw, let root = jsonObject(from: raw),
+              let unpaidCents = strictNumber(firstJSONValue(root, keys: ["unpaidFee"])),
+              unpaidCents >= 0 else { return nil }
+        let deductionCents = strictNumber(firstJSONValue(root, keys: ["deductionFee"]))
+            .flatMap { $0 >= 0 ? $0 : nil } ?? 0
+        return (unpaidCents / 100, deductionCents / 100, pickPayURL(raw))
+    }
+
+    /// 与 Android syncSettlePage 的 strong 判定一致：http 收银台才算可用的支付地址
+    public static func isCashierURL(_ url: String) -> Bool {
+        let lower = url.lowercased()
+        guard lower.hasPrefix("http") else { return false }
+        return ["pay", "cashier", "settle"].contains { lower.contains($0) }
     }
 
     /// 与 Android 一致：check 只排除鉴权、无订单和明确位置拒绝，其余业务码允许继续探测。

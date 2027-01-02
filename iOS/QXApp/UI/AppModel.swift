@@ -2578,7 +2578,26 @@ final class AppModel: ObservableObject {
         guard token == meituanToken, orderId == unpaidOrderId,
               contentVersion == billsContentVersion else { return }
         if handleTokenExpiry(raw, expectedToken: token) { return }
-        guard !raw.hasPrefix("ERR") else { return }
+        guard !raw.hasPrefix("ERR") else {
+            log("未支付拦截页失败: \(String(raw.prefix(200)))")
+            return
+        }
+        // 与 Android syncSettlePage 一致：拦截页原文、权威金额和支付地址都写日志
+        log("未支付拦截页 querySettePage: \(String(raw.prefix(200)))")
+        if let info = MeituanApi.settlePageInfo(raw) {
+            log("拦截页金额：待付 \(String(format: "%.2f", info.unpaid)) 元"
+                + "（原价 \(String(format: "%.2f", info.unpaid + info.deduction))"
+                + "，抵扣 \(String(format: "%.2f", info.deduction))）"
+                + (info.unpaid <= 0.005 ? "，已全额抵扣，不拦截开锁" : ""))
+        }
+        let pay = MeituanApi.pickPayURL(raw)
+        if MeituanApi.isCashierURL(pay) {
+            log("未支付订单支付地址：\(pay)")
+        } else if !pay.isEmpty {
+            log("拦截页链接（未采用）：\(pay)")
+        } else {
+            log("拦截页里没有支付地址，点击按钮仍打开美团 App")
+        }
         bills = MeituanApi.applySettlePage(raw, orderId: orderId, to: bills)
         saveBills()
         refreshUnpaid()
