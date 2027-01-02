@@ -2069,7 +2069,9 @@ struct ScanSheet: View {
                 VStack(spacing: 7) {
                     Text(albumBusy ? "正在识别图片…" : scanner.hint)
                         .font(.system(size: 14)).foregroundColor(.white)
-                    Text(hintSubText).font(.system(size: 11)).foregroundColor(.white.opacity(0.6))
+                    // 与 Android ScanActivity:1270-1271 一致：识别相册图片时给引擎加载说明
+                    Text(albumBusy ? "首次识别会加载引擎，请稍候" : hintSubText)
+                        .font(.system(size: 11)).foregroundColor(.white.opacity(0.6))
                 }
                 .multilineTextAlignment(.center).padding(.horizontal, 30)
                 .position(x: geo.size.width / 2, y: hole.maxY + 47)

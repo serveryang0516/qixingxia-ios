@@ -2632,6 +2632,8 @@ final class AppModel: ObservableObject {
         guard due > 0.005 else { return }
         let amount = String(format: "%.2f", due)
         log("未支付拦截生效：订单 \(unpaidOrderId)，待付 \(amount) 元")
+        // 与 Android checkUnpaid 一致：欠费提醒同时记一条信用分提示
+        log("⚠ 欠费可能导致信用分下降、下次无法扫码")
         showToast("上笔订单待付 \(amount) 元，付清后才能继续骑")
     }
 
