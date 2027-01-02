@@ -1267,10 +1267,16 @@ struct BikeListSheet: View {
                         .overlay(Capsule().stroke(QXColor.edge, lineWidth: 1))
                         .onTapGesture {
                             if deletingHistory == item {
-                                model.removeSearchHistory(item); deletingHistory = ""
+                                model.removeSearchHistory(item)
+                                deletingHistory = ""
+                                // 与 Android 一致：删完收起「更多」展开状态
+                                historyExpanded = false
                             } else { query = item; locate() }
                         }
-                        .onLongPressGesture { deletingHistory = item }
+                        .onLongPressGesture {
+                            deletingHistory = item
+                            model.log("长按历史编码 \(item)，再点一次即可删除")
+                        }
                 }
                 if model.searchHistory.count > 3 {
                     Button(historyExpanded ? "收起" : "更多") { historyExpanded.toggle() }
@@ -1353,6 +1359,7 @@ struct BikeListSheet: View {
         }
         model.addSearchHistory(bike.bikeNo)
         dismiss()
+        model.log("附近列表选择 \(bike.bikeNo)，查询当前位置")
         Task { await model.locateBike(number: bike.bikeNo) }
     }
 

@@ -1146,11 +1146,14 @@ final class AppModel: ObservableObject {
     func removeSearchHistory(_ value: String) {
         searchHistory.removeAll { $0 == value }
         Settings.set("bike_hist", searchHistory.joined(separator: ","))
+        // 与 Android drawHist 一致：删除后写一条日志
+        log("已删除搜索历史 \(value)")
     }
 
     func clearSearchHistory() {
         searchHistory.removeAll()
         Settings.set("bike_hist", "")
+        log("搜索历史已清空")
     }
 
     // MARK: - 开锁
@@ -1715,16 +1718,21 @@ final class AppModel: ObservableObject {
         guard code == "0" else {
             if raw.hasPrefix("ERR") {
                 statusText = "网络连接失败，请稍后重试"
+                log("编号直查 \(number)：网络失败")
             } else if MeituanApi.isTokenExpiredResponse(raw) {
                 _ = handleTokenExpiry(raw, expectedToken: token)
                 statusText = "美团登录已失效，请重新登录"
+                log("编号直查失败：登录态失效")
             } else if raw.hasPrefix("HTTP"), !raw.hasPrefix("HTTP200") {
                 let http = raw.count >= 7 ? String(raw.prefix(7)) : "响应异常"
                 statusText = "找车请求失败（\(http)）"
+                log("编号直查失败：\(http)")
             } else if code == "601" {
                 statusText = "当前区域未开通，无法查询该车"
+                log("编号直查 \(number) 失败：code=\(code)")
             } else {
                 statusText = self.actionError(raw, fallback: "找车失败，请稍后重试", expectedToken: token)
+                log("编号直查 \(number) 失败：code=\(code)")
             }
             return nil
         }
@@ -1733,6 +1741,7 @@ final class AppModel: ObservableObject {
         if target == nil, pins.count == 1 { target = pins[0] }
         guard var target else {
             statusText = "未找到编号「\(number)」的车辆"
+            log("编号直查 \(number)：服务端返回空列表")
             return nil
         }
         target.bikeNo = number
