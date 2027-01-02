@@ -544,7 +544,7 @@ struct LoginSheet: View {
                         if !model.meituanToken.isEmpty {
                             Button("退出登录") {
                                 model.clearMeituanLogin()
-                                model.statusText = "已退出登录，Token 已清除"
+                                model.setStatus("已退出登录，Token 已清除", .normal)
                                 MeituanLoginView.clearMeituanCookies { dismiss() }
                             }
                             .font(.system(size: 13)).foregroundColor(QXColor.sub)
@@ -988,7 +988,7 @@ struct BleSheet: View {
                                     // 与 Android MainActivity:2381-2391 一致：只有 10 位编号才直查车辆位置，
                                     // 其余只提示，不写入编号框、不当成有效选择。
                                     guard device.bikeNo.count == 10 else {
-                                        model.statusText = "该车没有可用于直查的 10 位编号"
+                                        model.setStatus("该车没有可用于直查的 10 位编号", .normal)
                                         return
                                     }
                                     model.log("蓝牙列表选择 \(device.bikeNo)，查询当前位置")
@@ -1315,7 +1315,7 @@ struct BikeListSheet: View {
                 let number = bike.bikeNo.isEmpty ? bike.distId : bike.bikeNo
                 // 与 Android 一致：非 10 位编号不打开二维码弹窗
                 guard number.count == 10, number.isASCIIDigits else {
-                    model.statusText = "该车辆编号无效，无法生成二维码"
+                    model.setStatus("该车辆编号无效，无法生成二维码", .error)
                     return
                 }
                 qrBikeNo = number
@@ -1330,7 +1330,7 @@ struct BikeListSheet: View {
                 model.selectBike(bike)
                 // 与 Android 一致：未登录不发送响铃指令
                 guard !model.meituanToken.isEmpty else {
-                    model.statusText = "未登录，无法响铃"
+                    model.setStatus("未登录，无法响铃", .error)
                     model.log("响铃失败：未获取 Token")
                     return
                 }
@@ -1354,7 +1354,7 @@ struct BikeListSheet: View {
 
     private func locateBike(_ bike: BikePin) {
         guard bike.bikeNo.count == 10 else {
-            model.statusText = "该车没有可用于直查的 10 位编号"
+            model.setStatus("该车没有可用于直查的 10 位编号", .normal)
             return
         }
         model.addSearchHistory(bike.bikeNo)
@@ -1392,7 +1392,7 @@ struct BikeListSheet: View {
         } else {
             // 与 Android 一致：没有匹配时把筛选设成输入值，列表显示「没有匹配」
             query = value
-            model.statusText = "附近没有匹配「\(value)」的车辆"
+            model.setStatus("附近没有匹配「\(value)」的车辆", .error)
             model.log("搜索 \(value)：附近未找到")
         }
     }
@@ -1603,14 +1603,14 @@ struct SettingsSheet: View {
             Spacer(minLength: 4)
             pill("解锁", active: !model.dropLocked, color: QXColor.red, width: 52) {
                 if !model.dropLocked {
-                    model.statusText = "红点已是解锁状态"
+                    model.setStatus("红点已是解锁状态", .normal)
                 } else {
                     model.setDropLocked(false)
                 }
             }
             pill("锁定", active: model.dropLocked, color: Color(red: 0x2F / 255, green: 0x6B / 255, blue: 1), width: 52) {
                 if model.dropLocked {
-                    model.statusText = "红点已锁定"
+                    model.setStatus("红点已锁定", .ok)
                 } else {
                     model.setDropLocked(true)
                 }
@@ -1681,7 +1681,7 @@ struct LogSheet: View {
                     // UIPasteboard 不抛错：没有日志可复制时按 Android 的复制失败分支提示
                     let text = model.logs.joined(separator: "\n")
                     guard !text.isEmpty else {
-                        model.statusText = "复制失败"
+                        model.setStatus("复制失败", .error)
                         return
                     }
                     UIPasteboard.general.string = text
@@ -2238,13 +2238,13 @@ struct ScanSheet: View {
         Settings.set("pinned_bike", bikeNo)
         scanner.stop()
         dismiss()
-        model.statusText = "扫码成功，正在查询车辆位置"
+        model.setStatus("扫码成功，正在查询车辆位置", .ok)
         model.log("扫码得到车牌 \(bikeNo)，先查询车辆位置")
         if bikeNo.count == 10 {
             Task { await model.locateBike(number: bikeNo) }
         } else {
             model.log("扫码编号 \(bikeNo) 不是 10 位，暂不支持位置直查")
-            model.statusText = "该编号暂不支持位置直查，可核对后手动操作"
+            model.setStatus("该编号暂不支持位置直查，可核对后手动操作", .error)
         }
     }
 

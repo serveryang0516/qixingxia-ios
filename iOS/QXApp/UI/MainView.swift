@@ -69,7 +69,7 @@ struct MainView: View {
                     if userPicked, model.compassEnabled {
                         let number = bike.bikeNo.count == 10 ? bike.bikeNo : bike.distId
                         guard number.count == 10, number.isASCIIDigits else {
-                            model.statusText = "该车没有可用于直查的 10 位编号"
+                            model.setStatus("该车没有可用于直查的 10 位编号", .normal)
                             return
                         }
                         model.log("罗盘地图点选 \(number)，查询当前位置")
@@ -89,7 +89,7 @@ struct MainView: View {
                     model.mapWidth = width
                     model.mapHeight = height
                 },
-                onNoBikeAtCrosshair: { model.statusText = "准星附近没有车辆，拖动地图再试" },
+                onNoBikeAtCrosshair: { model.setStatus("准星附近没有车辆，拖动地图再试", .error) },
                 onMapTouched: { model.mapTouchedByUser() }
             )
             .ignoresSafeArea()
@@ -332,7 +332,7 @@ struct MainView: View {
             Button { model.resume() } label: {
                 Text("● \(model.statusText)")
                     .font(.system(size: 11))
-                    .foregroundColor(Color(red: 0x6B / 255, green: 0x53 / 255, blue: 0))
+                    .foregroundColor(statusColor)
                     .lineLimit(1)
                     .truncationMode(.tail)
                     .frame(maxWidth: .infinity, alignment: .leading)
@@ -753,6 +753,16 @@ struct MainView: View {
         return "未登录"
     }
 
+    /// 与 Android setState 一致：成功绿、失败红、检测超时灰，其余沿用默认深黄
+    private var statusColor: Color {
+        switch model.statusTone {
+        case .ok: return QXColor.green
+        case .error: return QXColor.red
+        case .neutral: return Color(red: 0x97 / 255, green: 0x9A / 255, blue: 0xA3 / 255)
+        case .normal: return Color(red: 0x6B / 255, green: 0x53 / 255, blue: 0)
+        }
+    }
+
     private var accountBar: some View {
         VStack(spacing: 0) {
             HStack {
@@ -868,7 +878,7 @@ struct MainView: View {
         }
         if let point = model.dropPoint, GeoGeometry.isInNoPark(point, fences: model.fences) {
             // 与 Android showNoParkZoneDialog 一致：状态灯与地图状态行同时写明原因
-            model.statusText = "禁停区无法还车，请先骑出禁停区"
+            model.setStatus("禁停区无法还车，请先骑出禁停区", .error)
             model.mapStateText = "地图：⛔ 禁停区2 内，无法还车"
             notice = QXNotice(title: "禁停区无法还车", message: "当前还车位置位于禁停区2，请将车辆骑出禁停区后再还车。")
             model.log("还车中止：还车坐标位于禁停区2(103)内")
