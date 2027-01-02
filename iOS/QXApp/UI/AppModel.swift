@@ -661,7 +661,8 @@ final class AppModel: ObservableObject {
             guard !currentOrderId.isEmpty else { return }
             let endedOrder = currentOrderId
             let endedBike = actionBikeId
-            await recordSettlement(raw, orderId: endedOrder, bikeNo: endedBike, expectedToken: token)
+            await recordSettlement(raw, orderId: endedOrder, bikeNo: endedBike,
+                                   expectedToken: token, localReturn: false)
             guard token == meituanToken else { return }
             currentOrderId = ""
             currentBikeId = ""
@@ -2794,8 +2795,11 @@ final class AppModel: ObservableObject {
     }
 
     /// 服务端没直接给结算字段时，用官方结束页补拉；仍无金额就不编造本地账单。
+    /// `localReturn` 区分两条路径：本地还车（Android showFee，没账单时副标题显示估算）
+    /// 与外部还车（Android fetchExternalBill，拉不到只记日志，不显示估算）。
     private func recordSettlement(_ raw: String?, orderId: String, bikeNo: String,
-                                  expectedToken: String? = nil) async {
+                                  expectedToken: String? = nil,
+                                  localReturn: Bool = true) async {
         guard !orderId.isEmpty else { return }
         if let expectedToken, expectedToken != meituanToken { return }
         let token = expectedToken ?? meituanToken
@@ -2812,10 +2816,14 @@ final class AppModel: ObservableObject {
                                               startMs: startMs, endMs: endMs)
         }
         guard var bill else {
-            // 与 Android showFee 一致：服务端没给账单时副标题显示本地估算金额，
-            // 但估算值不写入历史账单，避免把估算当成真实账单展示。
-            log("费用：本地估算（服务端未返回账单）")
-            presentSettlementFee(String(format: "估算 %.1f 元", estimatedFee))
+            // 与 Android showFee 一致：本地还车没拿到账单时副标题显示本地估算金额，
+            // 但估算值不写入历史账单；外部还车（Android fetchExternalBill）只记日志。
+            if localReturn {
+                log("费用：本地估算（服务端未返回账单）")
+                presentSettlementFee(String(format: "估算 %.1f 元", estimatedFee))
+            } else {
+                log("补拉结算：响应无应付金额，不记账单")
+            }
             return
         }
         if let expectedToken, expectedToken != meituanToken { return }
