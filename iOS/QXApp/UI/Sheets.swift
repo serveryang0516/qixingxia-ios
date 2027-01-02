@@ -1388,7 +1388,10 @@ struct BikeListSheet: View {
         }
         if let target = sortedBikes.first(where: { $0.bikeNo.hasSuffix(value) }) {
             model.log("搜索 \(value) → 定位到 \(target.bikeNo)")
-            model.selectBike(target, moveMap: true); dismiss()
+            model.selectBike(target, moveMap: true)
+            // 与 Android 列表「定位」按钮一致：命中附近车辆后弹一句已定位提示
+            model.showToast("已定位到车辆 \(target.bikeNo)")
+            dismiss()
         } else {
             // 与 Android 一致：没有匹配时把筛选设成输入值，列表显示「没有匹配」
             query = value
