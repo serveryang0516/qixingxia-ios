@@ -2258,15 +2258,23 @@ struct ScanSheet: View {
 
                 if !pendingBikeNo.isEmpty {
                     if resultCollapsed {
+                        // 与 Android resultPill 一致：72×30 透明命中区、横条 40×5（圆角 2）、
+                        // 距底 14，点一下或上滑 20 都能展开。
                         Button {
                             withAnimation(.easeOut(duration: 0.2)) { resultCollapsed = false }
                             scanner.pauseAnalysis()
                         } label: {
                             Capsule().fill(Color(red: 0xB4 / 255, green: 0xBA / 255, blue: 0xC4 / 255))
-                                .frame(width: 40, height: 5).frame(width: 96, height: 28)
+                                .frame(width: 40, height: 5).frame(width: 72, height: 30)
+                                .contentShape(Rectangle())
                         }
+                        .simultaneousGesture(DragGesture(minimumDistance: 8).onEnded { value in
+                            guard value.translation.height < -20 else { return }
+                            withAnimation(.easeOut(duration: 0.2)) { resultCollapsed = false }
+                            scanner.pauseAnalysis()
+                        })
                         .frame(width: geo.size.width, height: geo.size.height, alignment: .bottom)
-                        .padding(.bottom, 12)
+                        .padding(.bottom, 14)
                     } else {
                         ScanResultPanel(bikeNo: pendingBikeNo,
                                         onConfirm: confirmResult,
@@ -2316,7 +2324,7 @@ struct ScanSheet: View {
         Task {
             let payload = await scanner.recognize(image); albumBusy = false
             if let payload {
-                handlePayload(payload)
+                handlePayload(payload, fromAlbum: true)
             } else if image.cgImage == nil {
                 // 与 Android ScanActivity 一致：图片本身读不出来时单独提示
                 scanner.setHint("图片读取失败")
@@ -2408,7 +2416,7 @@ struct ScanSheet: View {
         }
     }
 
-    private func handlePayload(_ payload: String) {
+    private func handlePayload(_ payload: String, fromAlbum: Bool = false) {
         // 与 Android 一致：只接受美团单车车身二维码直链，其它一律按未识别处理
         guard BikePayloadParser.isMobikeLink(payload) else {
             scanner.setHint("未识别二维码")
@@ -2428,7 +2436,9 @@ struct ScanSheet: View {
         resultCollapsed = false
         scanner.pauseAnalysis()
         scanner.setHint("已识别")
-        tipSub = "点下方卡片「确定」"
+        // 与 Android 一致：只有相册识别会追加「点下方卡片「确定」」，
+        // 实时取景识别（ScanActivity:705/757）只改主提示，副标题保持原样。
+        if fromAlbum { tipSub = "点下方卡片「确定」" }
     }
 
     private func confirmResult() {
