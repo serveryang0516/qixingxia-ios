@@ -112,8 +112,9 @@ final class AppModel: ObservableObject {
     @Published var bleUploadEnabled = true {
         didSet {
             Settings.set("ble_upload_on", bleUploadEnabled)
-            // 与 Android SettingsDialog 一致：切换后立即提示，开启时补传当天数据
-            statusText = bleUploadEnabled ? "已开启自动上传" : "已关闭自动上传"; statusTone = .ok
+            // 与 Android SettingsDialog 一致：切换后立即提示，开启时补传当天数据。
+            // 设置页是全屏覆盖，提示走底部气泡（Fx.toast），状态灯在那里看不到。
+            showToast(bleUploadEnabled ? "已开启自动上传" : "已关闭自动上传")
             // 与 Android setBleUploadEnabled 一致：开关本身也写运行日志
             log(bleUploadEnabled ? "蓝牙数据自动上传已开启" : "蓝牙数据自动上传已关闭")
             if bleUploadEnabled {
@@ -1155,8 +1156,9 @@ final class AppModel: ObservableObject {
     func setDropLocked(_ locked: Bool) {
         dropLocked = locked
         Settings.set("droplock", locked ? "1" : "0")
-        // 与 Android SettingsDialog 一致：按「切换后的状态」给提示
-        statusText = locked ? "红点已锁定，可还车" : "红点已解锁，可拖动"; statusTone = .ok
+        // 与 Android SettingsDialog 一致：按「切换后的状态」给提示，走底部气泡
+        // （设置页全屏覆盖，状态灯看不到）
+        showToast(locked ? "红点已锁定，可还车" : "红点已解锁，可拖动")
         log(locked ? "红点已锁定，拖动无效" : "红点已解锁，可拖动到 P 点")
     }
 
@@ -1591,22 +1593,24 @@ final class AppModel: ObservableObject {
         // 与 Android 一致：指令长度不足 20 的帧直接放弃，不连接车锁
         guard command.count >= 20, command != "null" else { return }
         guard lock.bluetoothReady else {
-            statusText = "蓝牙未开启，直接远程\(action)"
+            // 与 Android bleAssist 一致：蓝牙开关、连接、写入的结果都走 bleTip（只记日志），
+            // 不覆盖主状态行，主流程继续远程开锁/还车。
+            bleTip("蓝牙未开启，直接远程\(action)")
             return
         }
         // 与 Android macOwnerMismatch 一致：这个 MAC 已归属别的车号时不写，宁可不用蓝牙
         let owner = bleMap.bikeOfMac(mac)
         if !mac.isEmpty, !owner.isEmpty, owner != bikeNo { return }
-        setStatus("正在连接车锁蓝牙…", .normal)
+        log("正在连接车锁蓝牙…")
         // 与 Android bleAssist 一致：先做 1200ms 定向探测扫描，连上给 2500ms
         // （开锁时车锁多半还没唤醒，扫描给太长会白等，连接给太短会在唤醒前就判失败）
         let connected = await lock.connect(bikeNo: bikeNo, hintMac: mac, timeout: 2.5, scanTimeout: 1.2)
         guard expectedToken == meituanToken else { return }
         guard connected else {
             // 与 Android 一致：本机没有该车 MAC 记录且扫不到，按「未发现广播」提示
-            statusText = bleMap.macOfBike(bikeNo).isEmpty
+            bleTip(bleMap.macOfBike(bikeNo).isEmpty
                 ? "未发现车锁蓝牙广播，改远程\(action)"
-                : "未连上车锁蓝牙，继续远程\(action)"
+                : "未连上车锁蓝牙，继续远程\(action)")
             return
         }
         bleMap.putObserved(bikeNo: bikeNo, mac: mac)
@@ -1614,7 +1618,7 @@ final class AppModel: ObservableObject {
         let written = await lock.write(command: command)
         guard expectedToken == meituanToken else { return }
         guard written else {
-            statusText = "车锁蓝牙写入失败，改远程\(action)"; statusTone = .error
+            bleTip("车锁蓝牙写入失败，改远程\(action)")
             return
         }
         _ = await api.btUpload(token: expectedToken, bikeId: bikeNo, orderId: currentOrderId,
@@ -1630,10 +1634,10 @@ final class AppModel: ObservableObject {
                                    bikeSession: bikeSession, uuid: uuid)
         }
         guard expectedToken == meituanToken else { return }
-        // 与 Android bleTip 一致：有回包和没回包用不同提示
-        statusText = frames.isEmpty
+        // 与 Android bleTip 一致：有回包和没回包用不同提示（只记日志）
+        bleTip(frames.isEmpty
             ? "\(action)指令已写入车锁，暂未收到回包"
-            : "\(action)成功，车锁已回包"
+            : "\(action)成功，车锁已回包")
     }
 
     /// 与 Android awaitBleFrames 一致：等到回包在连续 700ms 内不再增长再上报，
@@ -3117,10 +3121,12 @@ final class AppModel: ObservableObject {
 
     func refreshBleVehicles() async {
         guard account.hasLocalAccount else {
-            setStatus("请先登录后再更新", .error)
+            // 与 Android refreshBleVehicles 一致：设置页动作全部用底部气泡（Fx.toast），
+            // 设置页是全屏覆盖，写状态灯用户看不到。
+            showToast("请先登录后再更新")
             return
         }
-        setStatus("正在从云端更新蓝牙车辆数据…", .normal)
+        showToast("正在从云端更新蓝牙车辆数据…")
         log("开始从云端更新蓝牙车辆数据")
         if !account.hasValidSession {
             let result = await account.validate()
@@ -3128,7 +3134,7 @@ final class AppModel: ObservableObject {
                 // 与 Android refreshBleVehicles 一致：网络问题提示稍后重试，其余用错误码文案
                 let message = result.error == "NETWORK" ? "网络不可用，请稍后重试"
                     : AccountSession.message(for: result.error)
-                statusText = message
+                showToast(message)
                 log("蓝牙车辆数据更新失败：\(message)")
                 return
             }
@@ -3136,17 +3142,18 @@ final class AppModel: ObservableObject {
         switch await account.fetchBleVehicles() {
         case .network:
             // 与 Android 一致：请求异常按网络异常提示
-            setStatus("更新失败：网络异常", .error)
+            showToast("更新失败：网络异常")
             log("蓝牙车辆数据更新失败：网络异常")
             return
         case .failure(let error):
             let message = error.isEmpty ? "更新失败，请稍后重试" : AccountSession.message(for: error)
-            statusText = message
+            showToast(message)
             log("蓝牙车辆数据更新失败：\(message)")
             return
         case .ok(let lines):
             let added = bleMap.mergeCloud(lines)
-            statusText = lines.isEmpty ? "云端暂无蓝牙车辆数据" : "云端共 \(lines.count) 条，本次新增 \(added) 条"
+            showToast(lines.isEmpty ? "云端暂无蓝牙车辆数据"
+                : "云端共 \(lines.count) 条，本次新增 \(added) 条")
             log("蓝牙车辆数据更新完成：云端 \(lines.count) 条，新增 \(added) 条")
         }
     }
@@ -3174,8 +3181,9 @@ final class AppModel: ObservableObject {
 
     func uploadBleSeen(manual: Bool = true) async {
         guard manual || bleUploadEnabled else { return }
+        // 与 Android uploadBleSeenNow 一致：设置页触发的手动上传全部走底部气泡（Fx.toast）
         guard account.hasLocalAccount else {
-            if manual { statusText = "请先登录后再上传"; statusTone = .error }
+            if manual { showToast("请先登录后再上传") }
             return
         }
         let formatter = DateFormatter()
@@ -3183,13 +3191,13 @@ final class AppModel: ObservableObject {
         let today = formatter.string(from: Date())
         if !manual && Settings.string("ble_seen_day") == today { return }
         guard !bleUploadRunning else {
-            if manual { statusText = "正在上传，请稍候" }
+            if manual { showToast("正在上传，请稍候") }
             return
         }
         let pairs = bleMap.seenPairs()
         if pairs.isEmpty {
             if manual {
-                setStatus("本机暂无蓝牙扫描记录", .normal)
+                showToast("本机暂无蓝牙扫描记录")
                 log("手动上传：本机暂无蓝牙记录")
             } else {
                 // 与 Android maybeUploadBleSeen 一致：当天没有记录也记下日期，避免每次回前台重试。
@@ -3200,7 +3208,7 @@ final class AppModel: ObservableObject {
         bleUploadRunning = true
         defer { bleUploadRunning = false }
         if manual {
-            statusText = "开始上传 \(pairs.count) 条蓝牙记录…"
+            showToast("开始上传 \(pairs.count) 条蓝牙记录…")
             log("手动上传蓝牙记录 \(pairs.count) 条")
         }
         if !account.hasValidSession {
@@ -3208,7 +3216,7 @@ final class AppModel: ObservableObject {
             guard result.ok else {
                 // 与 Android 手动上传一致：失败时带上具体原因
                 let reason = result.error == "NETWORK" ? "网络不可用" : AccountSession.message(for: result.error)
-                if manual { statusText = "上传失败：" + reason; statusTone = .error }
+                if manual { showToast("上传失败：" + reason) }
                 log((manual ? "手动上传失败：" : "蓝牙记录上传失败：") + reason)
                 return
             }
@@ -3219,7 +3227,7 @@ final class AppModel: ObservableObject {
                 // 登录态还在却上传失败算异常，否则只是服务端没确认
                 let reason = account.hasValidSession ? "" : "上传异常"
                 if manual {
-                    statusText = reason.isEmpty ? "上传失败，请稍后重试" : "上传失败：" + reason; statusTone = .error
+                    showToast(reason.isEmpty ? "上传失败，请稍后重试" : "上传失败：" + reason)
                 }
                 log((manual ? "手动上传失败：" : "蓝牙记录上传失败：")
                     + (reason.isEmpty ? "服务端未确认" : reason))
@@ -3229,7 +3237,7 @@ final class AppModel: ObservableObject {
         Settings.set("ble_seen_day", today)
         if manual {
             // 与 Android uploadBleSeenNow 一致：手动上传成功才提示
-            setStatus("蓝牙记录已上传", .ok)
+            showToast("蓝牙记录已上传")
             log("手动上传完成：\(pairs.count) 条")
         } else {
             log("蓝牙车辆数据已上传 \(pairs.count) 条")

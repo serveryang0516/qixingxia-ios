@@ -1686,14 +1686,15 @@ struct SettingsSheet: View {
             Spacer(minLength: 4)
             pill("解锁", active: !model.dropLocked, color: QXColor.red, width: 52) {
                 if !model.dropLocked {
-                    model.setStatus("红点已是解锁状态", .normal)
+                    // 与 Android SettingsDialog 一致：已是该状态时用气泡提示，不写状态灯
+                    model.showToast("红点已是解锁状态")
                 } else {
                     model.setDropLocked(false)
                 }
             }
             pill("锁定", active: model.dropLocked, color: Color(red: 0x2F / 255, green: 0x6B / 255, blue: 1), width: 52) {
                 if model.dropLocked {
-                    model.setStatus("红点已锁定", .ok)
+                    model.showToast("红点已锁定")
                 } else {
                     model.setDropLocked(true)
                 }
