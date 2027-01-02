@@ -52,7 +52,8 @@ final class ScanController: NSObject, ObservableObject {
                 if granted {
                     if self.configureIfNeeded() { self.resume() }
                 } else {
-                    self.hint = "相机权限未开启"
+                    // 与 Android ScanActivity:517 一致：拒绝授权时提示「需要相机权限」
+                    self.hint = "需要相机权限"
                 }
             }
         }
@@ -150,10 +151,14 @@ final class ScanController: NSObject, ObservableObject {
     private func handle(codes: [VNBarcodeObservation]) {
         guard running, analysisEnabled else { return }
         var sawOutsideFrame = false
+        var sawUnsupported = false
         for item in codes {
             guard let code = item.payloadStringValue, !code.isEmpty else { continue }
             // 与 Android 一致：只认美团单车车身二维码直链
-            guard BikePayloadParser.isMobikeLink(code) else { continue }
+            guard BikePayloadParser.isMobikeLink(code) else {
+                sawUnsupported = true
+                continue
+            }
             // 与 Android isInScanFrame 一致：二维码中心必须落在中央取景框内
             guard Self.isInScanFrame(item.boundingBox) else {
                 sawOutsideFrame = true
@@ -165,8 +170,11 @@ final class ScanController: NSObject, ObservableObject {
             onCode?(code)
             return
         }
+        // 与 Android ScanActivity:711-718 一致：框外优先提示放入框内，其次提示不是美团码
         if sawOutsideFrame {
             hint = "请将车辆二维码放入中央扫描框"
+        } else if sawUnsupported {
+            hint = "未识别二维码"
         }
     }
 

@@ -2008,7 +2008,7 @@ struct ScanSheet: View {
     @State private var showAlbum = false
     @State private var albumBusy = false
     @State private var lineProgress: CGFloat = 0
-    @State private var tipSub = "也可以点「相册」识别已有二维码图片"
+    @State private var tipSub = "也可以点「相册」，识别相册里的二维码截图"
     @State private var pendingBikeNo = ""
     @State private var resultCollapsed = false
 
@@ -2062,7 +2062,7 @@ struct ScanSheet: View {
                 VStack(spacing: 7) {
                     Text(albumBusy ? "正在识别图片…" : scanner.hint)
                         .font(.system(size: 14)).foregroundColor(.white)
-                    Text(tipSub).font(.system(size: 11)).foregroundColor(.white.opacity(0.6))
+                    Text(hintSubText).font(.system(size: 11)).foregroundColor(.white.opacity(0.6))
                 }
                 .multilineTextAlignment(.center).padding(.horizontal, 30)
                 .position(x: geo.size.width / 2, y: hole.maxY + 47)
@@ -2112,7 +2112,7 @@ struct ScanSheet: View {
                     if pendingBikeNo.isEmpty {
                         scanner.resumeAnalysis()
                         scanner.setHint("将二维码放入框内，即可自动识别")
-                        tipSub = "也可以点「相册」识别已有二维码图片"
+                        tipSub = "也可以点「相册」，识别相册里的二维码截图"
                     }
                     return
                 }
@@ -2137,6 +2137,13 @@ struct ScanSheet: View {
     }
 
     /// 与 Android ScanActivity 一致：相册为空时给出明确提示，而不是弹一个空面板
+    /// 与 Android ScanActivity:517-518 / 715-716 一致：按提示语给出对应的副标题
+    private var hintSubText: String {
+        if scanner.hint == "需要相机权限" { return "也可以点「相册」识别已有二维码图片" }
+        if scanner.hint == "未识别二维码" { return "只支持美团单车车身上的二维码" }
+        return tipSub
+    }
+
     private func openAlbum() {
         let status = PHPhotoLibrary.authorizationStatus(for: .readWrite)
         if status == .authorized || status == .limited,
