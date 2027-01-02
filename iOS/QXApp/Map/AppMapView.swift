@@ -212,6 +212,15 @@ struct AMapBikeMapView: UIViewRepresentable {
             // batteryFlag==1 会让电量条强制变红（Android PinFactory.bike），外观指纹必须带上
             return "\(bike.battery)|\(bike.batteryFlag)|\(selected ? 1 : 0)|\(flagged ? 1 : 0)|\(count)|\(suffix)"
         }
+
+        /// 车是否落在地图裁剪范围（视野外扩 1.5 屏）内。
+        /// 视野还没就绪时一律返回 true，避免首帧把车全部裁掉、地图上一辆车都没有。
+        static func inCrop(_ bike: BikePin, _ ready: Bool, _ center: CLLocationCoordinate2D,
+                           _ halfLat: Double, _ halfLng: Double) -> Bool {
+            guard ready else { return true }
+            return abs(bike.lat - center.latitude) <= halfLat
+                && abs(bike.lng - center.longitude) <= halfLng
+        }
         private var dropAnnotation: MAPointAnnotation?
         private var meAnnotation: MAPointAnnotation?
         private var parkingAnnotations: [MAPointAnnotation] = []
@@ -230,16 +239,16 @@ struct AMapBikeMapView: UIViewRepresentable {
         private var currentFences: [Fence] = []
 
         private var lastBikesSignature: Int?
-        /// 最近一次收到的车辆数据：视野变了要按新视野重新挑选要显示的车，
-        /// 不能再等下一轮采样才更新（否则拖到新区域后地图上还是旧视野那批车）。
-        private var cachedBikes: [BikePin] = []
-        private var cachedBle: [String] = []
-        private var cachedSelectedDistId: String?
-        private var cachedVersion = 0
         /// 待添加的车标队列：采样一次回来上千辆，如果在一帧里全 addAnnotation 出去，
         /// 这一帧就会卡住（用户看到的就是「加载中地图卡顿」）。这里分帧添加。
         private var pendingAddQueue: [MAPointAnnotation] = []
         private var addScheduled = false
+        /// 裁剪范围用「上一次区域回调」的视野，而不是当场读 mapView.region：
+        /// 首帧 updateUIView 时地图还没 attach 完成，读 region 会踩到未初始化状态而崩。
+        private var cropCenter = CLLocationCoordinate2D(latitude: 39.5072782, longitude: 121.3251621)
+        private var cropSpanLat = 0.012
+        private var cropSpanLng = 0.012
+        private var cropReady = false
         private var lastFencesSignature: Int?
         private var lastDropKey: String?
         private var lastSatellite: Bool?
@@ -374,30 +383,22 @@ struct AMapBikeMapView: UIViewRepresentable {
         }
 
         private func updateBikes(_ bikes: [BikePin], version: Int,
-                                 selectedDistId: String?, ble bleBikes: [String],
-                                 pickAfter: Bool = true) {
+                                 selectedDistId: String?, ble bleBikes: [String]) {
             guard let mapView else { return }
-            cachedBikes = bikes
-            cachedBle = bleBikes
-            cachedSelectedDistId = selectedDistId
-            cachedVersion = version
-            // 只显示当前视野内的车：屏幕外的车如果也建 annotation，
+            // 只显示当前视野附近的车：屏幕外的车如果也建 annotation，
             // 采样累计到一两千辆后，SDK 每帧都要为这些看不见的图标做布局，
             // 拖动就会明显发卡 —— 这是「车多就卡」的主因。
-            // 这里按 ±1 屏取（视野外的邻居区域也留着），拖动不超过半屏都不必重建。
-            let region = mapView.region
-            let halfLat = max(region.span.latitudeDelta, 1e-6)
-            let halfLng = max(region.span.longitudeDelta, 1e-6)
+            // 视野取回调缓存值（±1.5 屏，留足拖动余量），不在这里读 mapView.region。
+            let halfLat = cropSpanLat * 1.5
+            let halfLng = cropSpanLng * 1.5
             // 版本号由 AppModel 在数据真正变化时 +1，这里 O(1) 判断即可。
             // 原来每帧对上千辆车做哈希，车辆一多拖动就发卡。
+            // 注意：视野不进签名 —— 拖动时重建标注要成百上千次增删，
+            // 主线程会被拖死（表现为卡死闪退）。视野内的车由采样结果驱动重建。
             var hasher = Hasher()
             hasher.combine(version)
             hasher.combine(selectedDistId ?? "")
             hasher.combine(bleBikes.count)
-            // 视野也进签名（约 40 米粒度）：拖到新区域后要按新视野重新挑选车标
-            hasher.combine(Int((region.center.latitude * 2500).rounded()))
-            hasher.combine(Int((region.center.longitude * 2500).rounded()))
-            hasher.combine(Int((region.span.latitudeDelta * 20000).rounded()))
             let signature = hasher.finalize()
             guard signature != lastBikesSignature else { return }
             lastBikesSignature = signature
@@ -407,9 +408,7 @@ struct AMapBikeMapView: UIViewRepresentable {
             // 也叠在一起看不清，砍掉能把绘制量直接减半。按「视野内」数量判断，
             // 因为屏幕上真正要画的只有视野内这些车。
             var visibleCount = 0
-            for bike in bikes
-            where abs(bike.lat - region.center.latitude) <= halfLat
-                && abs(bike.lng - region.center.longitude) <= halfLng {
+            for bike in bikes where Self.inCrop(bike, cropReady, cropCenter, halfLat, halfLng) {
                 visibleCount += 1
             }
             let showLabels = visibleCount <= 400
@@ -419,8 +418,7 @@ struct AMapBikeMapView: UIViewRepresentable {
             // 本帧要新加的车标先攒着，循环结束后分帧加进地图
             var pendingAdds: [MAPointAnnotation] = []
             for bike in bikes {
-                guard abs(bike.lat - region.center.latitude) <= halfLat,
-                      abs(bike.lng - region.center.longitude) <= halfLng else { continue }
+                guard Self.inCrop(bike, cropReady, cropCenter, halfLat, halfLng) else { continue }
                 guard !bike.distId.isEmpty || !bike.bikeNo.isEmpty else { continue }
                 if max(1, bike.count) > 1 {
                     let key = Self.coordinateKey(lat: bike.lat, lng: bike.lng)
@@ -529,9 +527,7 @@ struct AMapBikeMapView: UIViewRepresentable {
 
             // 与 Android 相机变化后 900/1800/3000ms 的三次补判一致：车是采样回来才上屏的，
             // 手势结束时准星下面可能还没有图标，车辆数据到位后再判一次才是真正的「压到即选中」。
-            if pickAfter {
-                pickCrosshair(mapView, userPicked: false, notifyEmpty: false, pad: 12)
-            }
+            pickCrosshair(mapView, userPicked: false, notifyEmpty: false, pad: 12)
         }
 
         /// 分帧把车标加进地图：每帧最多 120 个。采样一次回来几百上千辆，
@@ -842,20 +838,20 @@ struct AMapBikeMapView: UIViewRepresentable {
             }
             lastReportedCenter = center
             onMapCenter(GeoPoint(lat: center.latitude, lng: center.longitude))
-            // 视野变了就按新视野重新挑选要显示的车标：拖动到新区域后立刻能看到那里的车，
-            // 不必等下一轮采样回来。必须放到下一个 runloop：在 regionDidChange 回调里
-            // 同步增删标注 / 改选中状态，高德和 SwiftUI 都在更新中，真机上会直接闪退。
-            DispatchQueue.main.async { [weak self] in
-                guard let self, self.mapView != nil else { return }
-                self.updateBikes(self.cachedBikes, version: self.cachedVersion,
-                                 selectedDistId: self.cachedSelectedDistId,
-                                 ble: self.cachedBle, pickAfter: false)
-            }
+            // 这里刻意不动标注：拖动过程中每次都按新视野增删几百个标注，
+            // 主线程会被拖死（真机表现为卡死闪退）。视野内的车改由采样驱动重建：
+            // 拖动结束 250ms 后采样回来，数据一变 apply 就会按新视野重新挑选。
 
             let size = mapView.bounds.size
             // 布局完成前 bounds 为 0，上报 0 会让采样网格退化成 6×6 个点。
             guard size.width > 1, size.height > 1 else { return }
             let span = mapView.region.span
+            // 记下裁剪用的视野：updateBikes 里不再当场读 mapView.region（首帧会崩），
+            // 只用这里缓存的值判断哪些车在视野附近。
+            cropCenter = center
+            cropSpanLat = max(span.latitudeDelta, 1e-5)
+            cropSpanLng = max(span.longitudeDelta, 1e-5)
+            cropReady = true
             // 上报给采样器的 zoom 必须和 AppModel 的“像素”换算一致：
             // bounds 是 point，先除以屏幕 scale 得到每像素米数，否则采样网格会比屏幕大 3 倍。
             let scale = max(1.0, Double(UIScreen.main.scale))
