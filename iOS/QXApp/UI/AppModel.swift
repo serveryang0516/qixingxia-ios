@@ -616,7 +616,7 @@ final class AppModel: ObservableObject {
         }
         accountActionBusy = true
         defer { accountActionBusy = false }
-        setStatus("账号校验中…", .normal)
+        setStatus("账号校验中…", .ok)
         let result = await account.validate()
         guard result.ok else {
             statusText = result.error == "NETWORK" ? "网络不可用，请稍后重试" : AccountSession.message(for: result.error); statusTone = .error
@@ -722,7 +722,7 @@ final class AppModel: ObservableObject {
             markLocalBillsPaidWhileRiding()
         }
         if previousOrder != state.orderId || previousTemp != tempLocked {
-            statusText = tempLocked ? "骑行中（临停）" : "骑行中"
+            statusText = tempLocked ? "骑行中（临停）" : "骑行中"; statusTone = .ok
         }
     }
 
@@ -1326,9 +1326,8 @@ final class AppModel: ObservableObject {
         if currentOrderId.isEmpty { currentOrderId = MeituanApi.orderId(from: check) }
         currentBikeNo = bikeNo
         currentBikeId = bikeNo
-        // 与 Android noteRidingBike/setState 一致：订单已建立但计时未开始时先显示「已开锁 <车号>」
-        statusText = "已开锁 " + bikeNo; statusTone = .ok
-        log("车锁已响应，正在确认订单…")
+        // 与 Android :6072-6074 一致：命令一受理就先给反馈，后面还要轮询确认订单
+        setStatus("车锁已响应，正在确认订单…", .ok)
 
         var btCommand = JsonScan.findField(check, "btCommand")
         if btCommand.count <= 10 || btCommand == "null" {
@@ -1411,7 +1410,7 @@ final class AppModel: ObservableObject {
             lastActionAt = Date()
         }
         log("服务端尚未确认开锁订单，App 会继续同步状态")
-        setStatus("开锁结果待确认，请勿重复操作", .normal)
+        setStatus("开锁结果待确认，请勿重复操作", .error)
     }
 
     /// 开锁校验提示车辆仍在订单中时，按 Android 流程解除临停并恢复骑行态。
@@ -1469,7 +1468,7 @@ final class AppModel: ObservableObject {
         Settings.set("pinned_bike", bikeNo)
         if rideTimer == nil { startRideTimer() }
         lastActionAt = Date()
-        statusText = code == "627" ? "骑行中（无需开锁）" : "骑行中 · 等待车锁响应"
+        statusText = code == "627" ? "骑行中（无需开锁）" : "骑行中 · 等待车锁响应"; statusTone = .ok
         log("开锁校验提示车辆仍在本账号订单中，已自动解除临停")
         markLocalBillsPaidWhileRiding()
         return true
@@ -1622,7 +1621,7 @@ final class AppModel: ObservableObject {
             if !oid.isEmpty { currentOrderId = oid }
         }
         guard !currentOrderId.isEmpty else {
-            setStatus("当前没有进行中的订单", .normal)
+            setStatus("当前没有进行中的订单", .error)
             log("临时锁车取消：当前没有进行中的订单")
             return
         }
@@ -1664,7 +1663,7 @@ final class AppModel: ObservableObject {
     func tempUnlock() async {
         guard await validateAccountForAction() else { return }
         guard !meituanToken.isEmpty, !currentOrderId.isEmpty, !actionBikeId.isEmpty else {
-            setStatus("当前没有进行中的订单", .normal)
+            setStatus("当前没有进行中的订单", .error)
             tempLocked = false
             Settings.set("temp_lock_oid", "")
             return
@@ -1695,7 +1694,7 @@ final class AppModel: ObservableObject {
             // Android 在 627 分支会确保骑行计时已启动（重启后临停恢复的场景）
             if rideTimer == nil { startRideTimer() }
             lastActionAt = Date()
-            statusText = code == "627" ? "骑行中（无需开锁）" : "骑行中 · 等待车锁响应"
+            statusText = code == "627" ? "骑行中（无需开锁）" : "骑行中 · 等待车锁响应"; statusTone = .ok
             Haptics.success()
             log(code == "627" ? "车辆已在骑行中，临停状态已复位" : "继续骑行指令已受理 · 帧长 \(btCommand.count)")
         } else {
@@ -1963,7 +1962,7 @@ final class AppModel: ObservableObject {
         if actionBikeId.isEmpty {
             if !currentOrderId.isEmpty {
                 log("车牌未知，正在从订单状态同步…")
-                setStatus("正在获取车牌，请 1 秒后重试", .normal)
+                setStatus("正在获取车牌，请 1 秒后重试", .error)
                 let raw = await api.rideState(token: meituanToken, bikeSession: bikeSession, uuid: uuid)
                 captureBikeSession(raw)
                 if MeituanApi.isRideStateSuccess(raw) {
@@ -2038,7 +2037,7 @@ final class AppModel: ObservableObject {
             lastRideSnapshot = ""
             stopRideTimer()
             lastActionAt = Date()
-            setStatus("当前没有进行中的订单，无需还车", .normal)
+            setStatus("当前没有进行中的订单，无需还车", .error)
             log("还车取消：服务端无活跃订单")
             return
         }
@@ -2385,7 +2384,7 @@ final class AppModel: ObservableObject {
             setStatus("关锁指令已受理，正在等待车锁确认", .ok)
             attempt += 1
         }
-        setStatus("关锁指令已受理，订单待确认", .ok)
+        setStatus("关锁指令已受理，订单待确认", .error)
         log("车锁可能尚未唤醒，请勿重复提交，App 会继续同步订单状态")
         lastActionAt = Date()
     }
@@ -2530,7 +2529,7 @@ final class AppModel: ObservableObject {
                                type: "2", success: true, responseInfo: "0", btData: command,
                                bikeSession: bikeSession, uuid: uuid)
         guard expectedToken == meituanToken else { return false }
-        log("蓝牙帧已写入，订单待确认")
+        setStatus("蓝牙帧已写入，订单待确认", .error)
         let frames = await awaitLockFrames()
         if !frames.isEmpty {
             guard expectedToken == meituanToken else { return false }
