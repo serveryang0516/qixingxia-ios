@@ -15,7 +15,7 @@ import ImageIO
 final class ScanController: NSObject, ObservableObject {
 
     @Published private(set) var lastCode = ""
-    @Published private(set) var hint = "把车锁二维码放入取景框"
+    @Published private(set) var hint = "将二维码放入框内，即可自动识别"
     @Published private(set) var running = false
     @Published private(set) var torchOn = false
 
@@ -84,8 +84,9 @@ final class ScanController: NSObject, ObservableObject {
     }
 
     private func setTorch(_ on: Bool) {
+        // 与 Android ScanActivity:595/604 一致：没有闪光灯与切换失败都给同一句提示
         guard let device = captureDevice ?? AVCaptureDevice.default(for: .video), device.hasTorch else {
-            hint = "当前设备手电筒不可用"
+            hint = "手电筒不可用"
             return
         }
         do {
@@ -94,7 +95,7 @@ final class ScanController: NSObject, ObservableObject {
             device.unlockForConfiguration()
             torchOn = on
         } catch {
-            hint = "手电筒切换失败"
+            hint = "手电筒不可用"
         }
     }
 
