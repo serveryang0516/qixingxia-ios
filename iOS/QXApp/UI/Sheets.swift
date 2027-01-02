@@ -676,8 +676,11 @@ struct LoginSheet: View {
                 model.log("等待 DOM 超时(30s)")
                 return false
             }
-            if attempt % 5 == 0 { model.log("等待页面元素… \(attempt)s") }
-            tip = "等待页面就绪… \(attempt)s"
+            if attempt % 5 == 1 {
+                // 与 Android sendCodeWait 一致：只在 1/6/11… 秒刷新等待文案，不每秒跳数字
+                model.log("等待页面元素… \(attempt)s")
+                tip = "等待页面就绪… \(attempt)s"
+            }
             try? await Task.sleep(nanoseconds: 1_000_000_000)
         }
     }
@@ -688,7 +691,6 @@ struct LoginSheet: View {
         guard !busy else { return }
         busy = true
         defer { busy = false }
-        if !webVisible { webVisible = true }
         tip = "等待页面就绪…"
         guard await waitForPhoneInput() else { return }
         tip = "发送中…"

@@ -1323,7 +1323,16 @@ final class AppModel: ObservableObject {
         // 与 Android 一致：车辆仍在本账号订单里（骑行/临停）时自动恢复，不把用户卡在错误提示。
         if ["505", "500", "102504"].contains(checkCode) {
             setStatus("订单仍在你名下，尝试解除临停", .normal)
-            if await recoverRidingOrder(bikeNo: bikeNo, token: token, check: check) { return }
+            let recovery = await recoverRidingOrder(bikeNo: bikeNo, token: token, check: check)
+            if recovery.ok { return }
+            if !recovery.failure.isEmpty {
+                // 与 Android MainActivity:6017-6018 一致：失败原因取临时解锁回包，不是 check 回包
+                log("临时解锁失败 → " + Self.brief(recovery.failure))
+                statusText = actionError(recovery.failure, fallback: "临时解锁失败",
+                                         expectedToken: token)
+                statusTone = .error
+                return
+            }
             statusText = actionError(check, fallback: "车辆仍在你的订单中", expectedToken: token); statusTone = .error
             return
         }
@@ -1512,16 +1521,18 @@ final class AppModel: ObservableObject {
     }
 
     /// 开锁校验提示车辆仍在订单中时，按 Android 流程解除临停并恢复骑行态。
-    private func recoverRidingOrder(bikeNo: String, token: String, check: String) async -> Bool {
+    /// 失败时带回临时解锁接口的原文，供调用方按 Android:6017-6018 展示失败原因。
+    private func recoverRidingOrder(bikeNo: String, token: String,
+                                    check: String) async -> (ok: Bool, failure: String) {
         var order = MeituanApi.orderId(from: check)
         if order.isEmpty { order = currentOrderId }
         if order.isEmpty {
             let stateRaw = await api.rideState(token: token, bikeSession: bikeSession, uuid: uuid)
-            guard token == meituanToken else { return false }
+            guard token == meituanToken else { return (false, "") }
             captureBikeSession(stateRaw)
-            guard MeituanApi.isRideStateSuccess(stateRaw) else { return false }
+            guard MeituanApi.isRideStateSuccess(stateRaw) else { return (false, "") }
             let state = MeituanApi.parseRideState(stateRaw)
-            guard !state.orderId.isEmpty else { return false }
+            guard !state.orderId.isEmpty else { return (false, "") }
             order = state.orderId
             let identity = state.resolvedBikeIdentity(
                 previousOrder: currentOrderId, previousBikeId: currentBikeId, previousBikeNo: currentBikeNo)
@@ -1533,15 +1544,16 @@ final class AppModel: ObservableObject {
                 startRideTimer(at: stored)
             }
         }
-        guard let point = location.gcj else { return false }
+        guard let point = location.gcj else { return (false, "") }
         let lat = String(format: "%.7f", point.lat)
         let lng = String(format: "%.7f", point.lng)
-        let bike = currentBikeNo.isEmpty ? bikeNo : currentBikeNo
+        // 与 Android MainActivity:5970 一致：解除临停打的是这次要开的车，不是订单里记的车
+        let bike = bikeNo
         let raw = await api.tempUnlock(token: token, bike: bike, lat: lat, lng: lng,
                                        orderId: order, bikeSession: bikeSession, uuid: uuid)
-        guard token == meituanToken else { return false }
+        guard token == meituanToken else { return (false, "") }
         let code = MeituanApi.responseCode(raw)
-        guard code == "0" || code == "102200" || code == "627" else { return false }
+        guard code == "0" || code == "102200" || code == "627" else { return (false, raw) }
         let btCommand = JsonScan.findField(raw, "btCommand")
         var mac = JsonScan.findField(raw, "macAddress")
         if mac.isEmpty || mac == "null" { mac = JsonScan.findField(raw, "btMacAddress") }
@@ -1550,7 +1562,7 @@ final class AppModel: ObservableObject {
         if frameReady, macReady {
             await sendRideCommandFrame(btCommand, bikeNo: bike, mac: mac,
                                        action: "恢复骑行", expectedToken: token)
-            guard token == meituanToken else { return false }
+            guard token == meituanToken else { return (false, "") }
         } else {
             // 与 Android 临时解锁分支一致：帧或车锁 MAC 缺失都只走远程
             bleTip(lock.bluetoothReady
@@ -1569,7 +1581,7 @@ final class AppModel: ObservableObject {
         statusText = code == "627" ? "骑行中（无需开锁）" : "骑行中 · 等待车锁响应"; statusTone = .ok
         log("开锁校验提示车辆仍在本账号订单中，已自动解除临停")
         markLocalBillsPaidWhileRiding()
-        return true
+        return (true, "")
     }
 
     /// 与 Android Bills.markAllPaid 一致：能骑上车说明美团侧没有欠费拦截，清掉本机残留标记。
