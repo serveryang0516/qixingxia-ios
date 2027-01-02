@@ -221,7 +221,7 @@ final class AppModel: ObservableObject {
         Haptics.nearby()
         let number = findTarget?.bikeNo ?? ""
         // 与 Android 一致：这句只弹 toast（Fx.toastLong），不写顶部状态灯
-        showToast("已接近车辆 \(number)，约 \(Int(distance.rounded())) 米")
+        showToast("已接近车辆 \(number)，约 \(Int(distance.rounded())) 米", long: true)
         log("靠近车辆 \(number)，本机距离约 \(Int(distance.rounded())) 米")
     }
 
@@ -485,9 +485,10 @@ final class AppModel: ObservableObject {
         updatePrompt = nil
     }
 
-    /// 与 Android Fx.toast 一致：只弹气泡，不动顶部状态灯
-    func showToast(_ text: String) {
-        toast = QXToast(text: text)
+    /// 与 Android Fx.toast 一致：只弹气泡，不动顶部状态灯。
+    /// Android 对重要提示用 toastLong（约 3.5 秒），这里用 long 区分。
+    func showToast(_ text: String, long: Bool = false) {
+        toast = QXToast(text: text, seconds: long ? 3.5 : 2.0)
     }
 
     /// 与 Android MainActivity:5638-5656 的 brief 一致：日志里只留响应头 11 个字符、
@@ -2693,7 +2694,7 @@ final class AppModel: ObservableObject {
         log("未支付拦截生效：订单 \(unpaidOrderId)，待付 \(amount) 元")
         // 与 Android checkUnpaid 一致：欠费提醒同时记一条信用分提示
         log("⚠ 欠费可能导致信用分下降、下次无法扫码")
-        showToast("上笔订单待付 \(amount) 元，付清后才能继续骑")
+        showToast("上笔订单待付 \(amount) 元，付清后才能继续骑", long: true)
     }
 
     /// 服务端没直接给结算字段时，用官方结束页补拉；仍无金额就不编造本地账单。

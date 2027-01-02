@@ -245,7 +245,7 @@ struct MainView: View {
         .onChange(of: model.toast) { item in
             guard let item else { return }
             model.toast = nil
-            showToastBubble(item.text)
+            showToastBubble(item.text, seconds: item.seconds)
         }
         .onChange(of: model.accountLoginRequested) { requested in
             guard requested else { return }
@@ -361,9 +361,9 @@ struct MainView: View {
         showToastBubble(value)
     }
 
-    private func showToastBubble(_ text: String) {
+    private func showToastBubble(_ text: String, seconds: Double = 2.4) {
         toastText = text
-        DispatchQueue.main.asyncAfter(deadline: .now() + 2.4) {
+        DispatchQueue.main.asyncAfter(deadline: .now() + seconds) {
             if toastText == text { toastText = "" }
         }
     }
@@ -976,6 +976,8 @@ struct QXNotice {
 struct QXToast: Equatable {
     let id = UUID()
     let text: String
+    /// 与 Android Fx.toast(LENGTH_SHORT≈2s) / toastLong(LENGTH_LONG≈3.5s) 对齐
+    var seconds: Double = 2.0
 }
 
 struct MeituanConfirmDialog: View {

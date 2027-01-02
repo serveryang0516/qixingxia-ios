@@ -2165,9 +2165,9 @@ struct ScanSheet: View {
             scanner.stop()
             dismiss()
             if result.error == "CLIENT_UPDATE_REQUIRED" {
-                model.showToast("请先更新到最新版本")
+                model.showToast("请先更新到最新版本", long: true)
             } else {
-                model.showToast(AccountSession.message(for: result.error))
+                model.showToast(AccountSession.message(for: result.error), long: true)
                 model.accountLoginPassive = true
                 model.accountLoginRequested = true
             }
