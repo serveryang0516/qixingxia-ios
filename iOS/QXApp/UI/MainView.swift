@@ -465,7 +465,6 @@ struct MainView: View {
     private func railButton(_ title: String, active: Bool = false,
                             action: @escaping () -> Void) -> some View {
         Button {
-            Haptics.tap()
             action()
         } label: {
             Text(title)
@@ -551,7 +550,6 @@ struct MainView: View {
 
     private var foldHandle: some View {
         Button {
-            Haptics.tap()
             withAnimation(.easeOut(duration: 0.26)) { panelCollapsed.toggle() }
         } label: {
             Capsule()
@@ -588,7 +586,6 @@ struct MainView: View {
     /// 再走一次服务端编号直查并跳到它。
     private var lastBikeButton: some View {
         Button {
-            Haptics.tap()
             Task { await model.locateLastBike() }
         } label: {
             SimpleBikeGlyph()
@@ -604,7 +601,6 @@ struct MainView: View {
 
     private var gpsButton: some View {
         Button {
-            Haptics.tap()
             model.focusOnUser()
         } label: {
             GPSTargetIcon()
@@ -658,7 +654,6 @@ struct MainView: View {
                     .padding(.trailing, 12)
                     .frame(maxWidth: .infinity, alignment: .leading)
                 Button {
-                    Haptics.tap()
                     Task { await model.ring() }
                 } label: {
                     Text("响铃")
@@ -672,7 +667,6 @@ struct MainView: View {
                 .opacity(account.hasLocalAccount ? 1 : 0.45)
                 .padding(.trailing, 8)
                 Button {
-                    Haptics.tap()
                     sheet = .scan
                 } label: {
                     Text("扫码")
@@ -806,8 +800,6 @@ struct MainView: View {
     private func mainButton(_ title: String, primary: Bool, size: CGFloat,
                             action: @escaping () -> Void) -> some View {
         Button {
-            // 主操作按钮与 Android Fx.pressStrong 一致，用更重的触觉反馈
-            Haptics.strong()
             action()
         } label: {
             Text(title)
@@ -821,7 +813,8 @@ struct MainView: View {
                 .overlay(RoundedRectangle(cornerRadius: 26)
                     .stroke(QXColor.edge, lineWidth: 1))
         }
-        .buttonStyle(QXPressStyle())
+        // 主操作按钮与 Android Fx.pressStrong 一致，用更重的触觉反馈
+        .buttonStyle(QXPressStyle(strong: true))
         .disabled(model.busy || !account.hasLocalAccount)
         .opacity(model.busy ? 0.5 : 1)
         .frame(maxWidth: .infinity)
@@ -972,14 +965,25 @@ struct QXNotice {
 }
 
 /// 与 Android Fx.press 一致：按下缩小到 0.94、透明度 0.72（70ms），
-/// 松开回弹到原大小（110ms）。安卓所有按钮都挂了这个反馈，这里做成统一样式。
+/// 松开回弹到原大小（110ms），按下同时给一次触觉反馈。
+/// 安卓所有按钮都挂了这个反馈，这里做成统一样式。
 struct QXPressStyle: ButtonStyle {
+
+    /// 主操作按钮对应 Android Fx.pressStrong：更重的触觉反馈
+    var strong = false
+
     func makeBody(configuration: Configuration) -> some View {
         configuration.label
             .scaleEffect(configuration.isPressed ? 0.94 : 1)
             .opacity(configuration.isPressed ? 0.72 : 1)
             .animation(.easeOut(duration: configuration.isPressed ? 0.07 : 0.11),
                        value: configuration.isPressed)
+            // 与 Android Fx.press 的 performHapticFeedback 一致：按下就震一下，
+            // 普通按钮轻触、主操作按钮稍重；松开不震。
+            .onChange(of: configuration.isPressed) { pressed in
+                guard pressed else { return }
+                if strong { Haptics.strong() } else { Haptics.tap() }
+            }
     }
 }
 
@@ -1013,20 +1017,20 @@ struct MeituanConfirmDialog: View {
                     .lineSpacing(4).frame(maxWidth: .infinity, alignment: .leading).padding(.top, 12)
                 HStack(spacing: 10) {
                     Button(primary, action: {
-                        Haptics.strong()
                         onPrimary()
                     })
                         .font(.system(size: 16, weight: .bold)).foregroundColor(QXColor.text)
                         .frame(maxWidth: .infinity).frame(height: 46)
                         .background(QXColor.yellow, in: RoundedRectangle(cornerRadius: 24)).qxEdge(24)
+                        .buttonStyle(QXPressStyle())
                     if let secondary {
                         Button(secondary, action: {
-                            Haptics.tap()
                             onSecondary()
                         })
                             .font(.system(size: 16)).foregroundColor(Color(red: 0x5B / 255, green: 0x5F / 255, blue: 0x69 / 255))
                             .frame(maxWidth: .infinity).frame(height: 46)
                             .background(Color(red: 0xF2 / 255, green: 0xF3 / 255, blue: 0xF5 / 255), in: RoundedRectangle(cornerRadius: 24)).qxEdge(24)
+                            .buttonStyle(QXPressStyle())
                     }
                 }.padding(.top, 18)
             }
@@ -1056,7 +1060,6 @@ struct UpdatePromptDialog: View {
                 VStack(spacing: 10) {
                     HStack(spacing: 10) {
                         Button {
-                            Haptics.tap()
                             onLater()
                         } label: {
                             Text("稍后").font(.system(size: 16))
@@ -1064,8 +1067,8 @@ struct UpdatePromptDialog: View {
                                 .frame(maxWidth: .infinity).frame(height: 44)
                                 .background(Color(red: 0xF2 / 255, green: 0xF3 / 255, blue: 0xF5 / 255), in: RoundedRectangle(cornerRadius: 22)).qxEdge(22)
                         }
+                        .buttonStyle(QXPressStyle())
                         Button {
-                            Haptics.tap()
                             onIgnore()
                         } label: {
                             Text("忽略此版本").font(.system(size: 16))
@@ -1073,6 +1076,7 @@ struct UpdatePromptDialog: View {
                                 .frame(maxWidth: .infinity).frame(height: 44)
                                 .background(Color(red: 0xF2 / 255, green: 0xF3 / 255, blue: 0xF5 / 255), in: RoundedRectangle(cornerRadius: 22)).qxEdge(22)
                         }
+                        .buttonStyle(QXPressStyle())
                     }
                 }.padding(.top, 18)
             }

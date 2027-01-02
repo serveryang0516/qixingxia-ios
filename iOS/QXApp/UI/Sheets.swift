@@ -1644,7 +1644,6 @@ struct SettingsSheet: View {
 
     private func pill(_ title: String, active: Bool, color: Color, width: CGFloat, action: @escaping () -> Void) -> some View {
         Button {
-            Haptics.tap()
             action()
         } label: {
             Text(title).font(.system(size: 12, weight: .bold))
