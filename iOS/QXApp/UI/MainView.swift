@@ -153,10 +153,12 @@ struct MainView: View {
             VStack(spacing: 0) {
                 if compactHeight {
                     // 与 Android 横屏一致：菜单栏改成顶部居中的横排（顶部 = 状态栏 + 6），
-                    // 罗盘卡片仍留在左上角。
+                    // 罗盘卡片缩到 148 并下移到状态栏 + 56（applyOrientationLayout:5439）
                     ZStack(alignment: .top) {
                         HStack {
-                            if model.compassEnabled, model.findTarget != nil { compassCard }
+                            if model.compassEnabled, model.findTarget != nil {
+                                compassCard.padding(.top, 50)
+                            }
                             Spacer()
                         }
                         mapRail(landscape: true)
@@ -173,7 +175,8 @@ struct MainView: View {
                     Spacer()
                 }
             }
-            .padding(.horizontal, compactHeight ? 8 : 12)
+            // 与 Android 一致：横竖屏左右留白都是 12（罗盘 compassLp leftMargin = dp(12)）
+            .padding(.horizontal, 12)
 
             // 与 Android 一致：卡片底边距屏幕物理底边 10dp（cardLp.bottomMargin = dp(10)）。
             // 不忽略底部安全区时，卡片会被 home indicator 那 34pt 顶上去，看起来整体偏上。
@@ -473,8 +476,9 @@ struct MainView: View {
         // 白色胶囊底不变淡（安卓逐项 setAlpha，没动 rail 背景）
         .opacity(account.hasLocalAccount ? 1 : 0.45)
         .disabled(!account.hasLocalAccount)
-        .padding(.horizontal, landscape ? 5 : 3)
-        .padding(.vertical, landscape ? 3 : 5)
+        // 与 Android 一致：rail 内边距横竖屏都是 左右 3 / 上下 5（applyOrientationLayout 不改 padding）
+        .padding(.horizontal, 3)
+        .padding(.vertical, 5)
         .frame(width: landscape ? nil : 58)
         .frame(height: landscape ? 40 : nil)
         .background(Color.white.opacity(0.97), in: RoundedRectangle(cornerRadius: 22))
@@ -575,24 +579,26 @@ struct MainView: View {
                 }
                 .accessibilityLabel("关闭罗盘")
             }
+            // 与 Android applyOrientationLayout:5438-5447 一致：横屏缩小卡片（148 宽、表盘 92、
+            // 距离 18、说明 10、内边距 8/6/8/8），竖屏 158 / 120 / 22 / 11 / 10·8·10·10
             CompassDial(angle: model.findTargetAngle,
                         heading: model.location.heading ?? 0)
-                .frame(width: 120, height: 120)
+                .frame(width: compactHeight ? 92 : 120, height: compactHeight ? 92 : 120)
                 .padding(.top, 2)
             Text(model.findTargetDistance.map { formatDistance($0) } ?? "等待定位")
-                .font(.system(size: 22, weight: .bold))
+                .font(.system(size: compactHeight ? 18 : 22, weight: .bold))
             Text("距当前位置").font(.system(size: 10)).foregroundColor(QXColor.sub)
             Text(compassInfo)
-                .font(.system(size: 11))
+                .font(.system(size: compactHeight ? 10 : 11))
                 .multilineTextAlignment(.center)
                 .lineLimit(2)
                 .padding(.top, 4)
         }
         .foregroundColor(QXColor.text)
-        .padding(.horizontal, 10)
-        .padding(.top, 8)
-        .padding(.bottom, 10)
-        .frame(width: 158)
+        .padding(.horizontal, compactHeight ? 8 : 10)
+        .padding(.top, compactHeight ? 6 : 8)
+        .padding(.bottom, compactHeight ? 8 : 10)
+        .frame(width: compactHeight ? 148 : 158)
         .background(Color.white.opacity(0.98), in: RoundedRectangle(cornerRadius: 18))
         .qxEdge(18)
     }
@@ -629,7 +635,8 @@ struct MainView: View {
                        : .infinity,
                        alignment: .trailing)
                 .padding(.horizontal, compactHeight ? 12 : 12)
-                .padding(.bottom, compactHeight ? 6 : 10)
+                // 与 Android applyOrientationLayout:5371 一致：卡片底边距横竖屏都是 10
+                .padding(.bottom, 10)
                 .transition(.move(edge: .bottom))
             }
         }
@@ -794,7 +801,8 @@ struct MainView: View {
             .disabled(model.payBlocked || !account.hasLocalAccount)
             // 与 Android setPayEntryEnabled 一致：未支付时编号输入框置灰到 0.45
             .opacity(model.payBlocked || !account.hasLocalAccount ? 0.45 : 1)
-            .padding(.top, 10)
+            // 与 Android applyOrientationLayout:5394 一致：输入框上距横屏 8 / 竖屏 10
+            .padding(.top, compactHeight ? 8 : 10)
 
             Group {
                 if model.payBlocked {
@@ -817,17 +825,22 @@ struct MainView: View {
                     }
                 }
             }
-            .frame(height: 52)
+            // 与 Android applyOrientationLayout:5399-5418 一致：主按钮行横屏 48 高、上距 12，
+            // 竖屏 52 高、上距 16
+            .frame(height: compactHeight ? 48 : 52)
             // 与 Android applyAccountGate 一致：开锁/还车/临停按钮同样受账号门禁控制
             .disabled(!account.hasLocalAccount)
             .opacity(account.hasLocalAccount ? 1 : 0.45)
-            .padding(.top, 16)
+            .padding(.top, compactHeight ? 12 : 16)
 
-            Text(model.mapStateText)
-                .font(.system(size: 10))
-                .foregroundColor(Color(red: 0xB0 / 255, green: 0xB4 / 255, blue: 0xBB / 255))
-                .frame(maxWidth: .infinity)
-                .padding(.top, 6)
+            // 与 Android applyOrientationLayout:5420 一致：地图诊断行横屏隐藏
+            if !compactHeight {
+                Text(model.mapStateText)
+                    .font(.system(size: 10))
+                    .foregroundColor(Color(red: 0xB0 / 255, green: 0xB4 / 255, blue: 0xBB / 255))
+                    .frame(maxWidth: .infinity)
+                    .padding(.top, 6)
+            }
         }
         // 与 Android 一致：竖屏 16/24，横屏压到 12/18（applyOrientationLayout）
         .padding(.horizontal, compactHeight ? 12 : 16)
