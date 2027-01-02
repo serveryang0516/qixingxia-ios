@@ -674,6 +674,11 @@ final class AppModel: ObservableObject {
         await worker.value
     }
 
+    /// 与 Android GridSampler:179 的 coordKey 一致：坐标按 6 位小数作去重键
+    private static func coordKey(_ lat: Double, _ lng: Double) -> String {
+        String(format: "%.6f,%.6f", lat, lng)
+    }
+
     private func performNearbySample(at point: GeoPoint) async {
         // Android fetchOne 入队后还会复查 paused，这里同样再判一次
         guard !busy else { return }
@@ -777,8 +782,8 @@ final class AppModel: ObservableObject {
                 guard !pin.distId.isEmpty else { continue }
                 // 与 Android GridSampler.fetchOne 一致：distId 已存在就直接覆盖并登记坐标；
                 // 新 distId 若坐标已出现过则跳过，避免同一位置重复上屏。
-                // 与 Android GridSampler.coordKey 一致：坐标按 1e-5 取整，同格只留第一台车
-                let coordinateKey = "\(Int((pin.lat * 100_000).rounded()))_\(Int((pin.lng * 100_000).rounded()))"
+                // 与 Android GridSampler:179 的 coordKey 一致：坐标键用 "%.6f,%.6f"
+                let coordinateKey = Self.coordKey(pin.lat, pin.lng)
                 if let old = bikeInventory[pin.distId] {
                     var updated = pin
                     if updated.remainMileage < 0 { updated.remainMileage = old.remainMileage }
@@ -801,7 +806,7 @@ final class AppModel: ObservableObject {
             let keep = bikeInventory.values.sorted { byDistance($0) < byDistance($1) }.prefix(2000)
             bikeInventory = Dictionary(uniqueKeysWithValues: keep.map { ($0.distId, $0) })
             // Android 裁剪后会重建 coordSeen
-            coordSeen = Set(keep.map { "\(Int(($0.lat * 100_000).rounded()))_\(Int(($0.lng * 100_000).rounded()))" })
+            coordSeen = Set(keep.map { Self.coordKey($0.lat, $0.lng) })
         }
         // 地图最多显示最近 2000 辆。
         let sorted = bikeInventory.values.sorted { byDistance($0) < byDistance($1) }.prefix(2000).map { $0 }
