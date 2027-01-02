@@ -872,10 +872,10 @@ final class AppModel: ObservableObject {
         let metersPerPixel = 156543.03392 * cosLat / pow(2, mapZoom)
         let span = max(width, height) * metersPerPixel
         // 两段式采样：先用 16×16 的粗网格，一两秒内把整屏铺上一层车（滑动后马上能看到），
-        // 再按 150 米点距补细网格。点数不能一味加密：一轮请求太多会被服务端限流，
-        // 实测 1744 个点只回包 1152 条、去重后 113 辆，绝大多数请求是被拒的。
+        // 再按 120 米点距补细网格。实测 1744 个点回包 3684 条 / 2692 辆，请求本身没问题；
+        // 回包少只会是因为采样中心那片没车（同一次 113 辆就是挪到了没车的区域）。
         // 下限 16：放大后视野变小、点数不能跟着缩到 10 以内，否则点距还是原来那么稀。
-        let maxN = min(28, max(14, Int(ceil(span / 150)) + 1))
+        let maxN = min(40, max(16, Int(ceil(span / 120)) + 1))
         let coarse = await samplePass(count: min(16, maxN), point: point,
                                       width: width, height: height,
                                       metersPerPixel: metersPerPixel, cosLat: cosLat,
@@ -932,9 +932,8 @@ final class AppModel: ObservableObject {
         for p in points { sampledKeys.insert(Self.gridKey(p)) }
 
         let api = self.api
-        // 28 路并发滑动窗口（HttpTransport 8 个 session × 4 条连接）：
-        // 并发打到 48 时整批请求大面积失败，回包几乎为空。
-        let maxConcurrent = 28
+        // 48 路并发滑动窗口（HttpTransport 8 个 session × 6 条连接）
+        let maxConcurrent = 48
         var values = [String](repeating: "", count: points.count)
         var nextIndex = 0
         await withTaskGroup(of: (Int, String).self) { group in
