@@ -138,7 +138,11 @@ struct MainView: View {
                                 .frame(width: 40, height: 5)
                                 .frame(width: 64, height: 26)
                         }
-                        .padding(.top, compactHeight ? 2 : 6)
+                        // 与 Android applyOrientationLayout:5429-5435 一致：
+                        // 竖屏居中、顶到状态栏 + 6；横屏靠左 12、顶到状态栏 + 13
+                        .frame(maxWidth: .infinity, alignment: compactHeight ? .leading : .center)
+                        .padding(.leading, compactHeight ? 1 : 0)
+                        .padding(.top, compactHeight ? 13 : 6)
                         .gesture(headerPullGesture)
                     }
                 }
