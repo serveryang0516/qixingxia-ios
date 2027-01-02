@@ -156,6 +156,24 @@ final class BikeRenderLayer: UIView {
         // 立刻同步绘制一次：只 setNeedsDisplay 的话本帧显示的还是上一次的内容，
         // 而 transform 已经清零，拖动时就会看到车标「跳一下再归位」。
         layer.displayIfNeeded()
+        // 绘制期间地图可能又移动了，这里按最新投影把整层对齐，保证这一帧就是准的。
+        alignTransform()
+    }
+
+    /// 按地图最新投影把整层对到正确位置：用基准中心点现在落在屏幕哪里，直接平移过去。
+    private func alignTransform() {
+        guard let mapView, baseValid, bounds.width > 8 else { return }
+        let anchor = mapView.convert(baseCenter, toPointTo: mapView)
+        let probe = mapView.convert(
+            CLLocationCoordinate2D(latitude: baseCenter.latitude, longitude: baseCenter.longitude + 0.002),
+            toPointTo: mapView)
+        let perLng = abs(Double(probe.x - anchor.x)) / 0.002
+        guard perLng > 0.0001 else { return }
+        let scale = CGFloat(perLng / pxPerLng)
+        let dx = anchor.x - mapView.bounds.midX
+        let dy = anchor.y - mapView.bounds.midY
+        let next = CGAffineTransform(translationX: dx, y: dy).scaledBy(x: scale, y: scale)
+        if transform != next { transform = next }
     }
 
     override func draw(_ rect: CGRect) {
@@ -208,13 +226,12 @@ final class BikeRenderLayer: UIView {
                 return
             }
         } else if abs(dx) > margin.x * 0.9 || abs(dy) > margin.y * 0.9 {
-            // 平移超出缓存余量才重新栅格化
+            // 平移超出缓存余量才重新栅格化（render 内部会重新对齐）
             render()
             return
         }
 
-        let next = CGAffineTransform(translationX: dx, y: dy).scaledBy(x: scale, y: scale)
-        if transform != next { transform = next }
+        alignTransform()
     }
 
     // MARK: - 命中测试
