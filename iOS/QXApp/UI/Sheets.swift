@@ -1144,6 +1144,8 @@ struct BleSheet: View {
             LockBatteryView(level: device.battery).frame(width: 46, height: 22).padding(.trailing, 8)
             SignalBars(rssi: device.rssi).frame(width: 24, height: 18).padding(.trailing, 6)
             Text("\(device.rssi)").font(.system(size: 12, weight: .bold)).foregroundColor(QXColor.text)
+                // 与 Android h.rssi.setMinWidth(dp(40)) 一致：位数变化时行宽不抖
+                .frame(minWidth: 40, alignment: .trailing)
             Text(" dBm").font(.system(size: 9)).foregroundColor(QXColor.sub)
         }
         .padding(.horizontal, 13).padding(.vertical, 11)
@@ -2020,7 +2022,10 @@ struct QrCodeSheet: View {
                         .keyboardType(.numberPad).font(.system(size: 15)).padding(.horizontal, 14).frame(height: 48)
                         .focused($inputFocused)
                         .background(Color.white, in: RoundedRectangle(cornerRadius: 12))
-                        .overlay(RoundedRectangle(cornerRadius: 12).stroke(QXColor.edge, lineWidth: 1))
+                        // Android ibg.setStroke(dp(1), 0xFFE1E3E8)
+                        .overlay(RoundedRectangle(cornerRadius: 12)
+                            .stroke(Color(red: 0xE1 / 255, green: 0xE3 / 255, blue: 0xE8 / 255),
+                                    lineWidth: 1))
                         .padding(.top, 12)
                         .onChange(of: bikeNo) { value in
                             let digits = String(value.filter { $0.isASCII && $0.isNumber }.prefix(10))
@@ -2040,7 +2045,9 @@ struct QrCodeSheet: View {
                 if let image = rendered {
                     Image(uiImage: image).interpolation(.none).resizable().scaledToFit()
                         .frame(maxWidth: 300).padding(.top, 12)
-                        .background(Color.white, in: RoundedRectangle(cornerRadius: 14)).qxEdge(14)
+                        // Android pbg.setStroke(dp(1), 0xFFEFF0F2)（比通用描边浅）
+                        .background(Color.white, in: RoundedRectangle(cornerRadius: 14))
+                        .overlay(RoundedRectangle(cornerRadius: 14).stroke(QXColor.line, lineWidth: 1))
                 }
                 Text(tip)
                     .font(.system(size: 11)).foregroundColor(QXColor.sub).multilineTextAlignment(.center)
