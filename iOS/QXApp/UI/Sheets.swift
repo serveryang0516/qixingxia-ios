@@ -2194,6 +2194,9 @@ struct ScanSheet: View {
             return
         }
         scanner.pauseAnalysis()
+        // 与 Android ScanActivity.stopCamera 的手电复位一致：进相册前先关灯，
+        // 按钮文案同时回到「手电筒」，避免挑截图时手电一直照着耗电。
+        if scanner.torchOn { scanner.toggleTorch() }
         // 与 Android ScanActivity:1210/1211 一致：相册入口的引导文案
         scanner.setHint("选一张图片")
         tipSub = "只识别美团单车的二维码"
