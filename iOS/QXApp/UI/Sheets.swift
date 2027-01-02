@@ -599,16 +599,14 @@ struct LoginSheet: View {
         }
         .overlay {
             if showReset {
-                MeituanConfirmDialog(
-                    title: "重置登录密码",
-                    message: "将用手机号验证后重置密码。\n\n点「去重置」会打开美团重置页，在页面里操作完成后返回这里继续登录。",
-                    primary: "去重置", secondary: "取消",
-                    // 与 Android LoginDialog.openForget 一致：左「取消」灰底、右「去重置」黄底
-                    secondaryFirst: true,
-                    onPrimary: {
+                // 与 Android LoginDialog.openForget 一致：这套弹窗是 18 号标题 / 13 号正文 /
+                // 15 号按钮 / r23，不是 showMeituanDialog 的 19/14/16/r24，所以单独实现。
+                ForgetPasswordDialog(
+                    onCancel: { showReset = false },
+                    onGo: {
                         showReset = false
                         openResetPage()
-                    }, onSecondary: { showReset = false })
+                    })
             }
         }
         .onChange(of: model.meituanToken) { value in
@@ -801,6 +799,47 @@ struct LoginSheet: View {
                     model.log("忘记密码跳转失败")
                 }
             }
+        }
+    }
+}
+
+/// 与 Android LoginDialog.openForget 逐值一致的重置密码弹窗：
+/// 标题 18 粗、正文 13/`#5B5F69`/行距 3（上 10 下 18）、按钮 46 高 r23（取消 `#F5F6F8`/15、去重置黄底 15 粗）、
+/// 内边距 22/20/22/16、宽 0.86、遮罩 0.45 且点外部只关窗。
+struct ForgetPasswordDialog: View {
+    let onCancel: () -> Void
+    let onGo: () -> Void
+
+    var body: some View {
+        ZStack {
+            Color.black.opacity(0.45).ignoresSafeArea().onTapGesture { onCancel() }
+            VStack(spacing: 0) {
+                Text("重置登录密码").font(.system(size: 18, weight: .bold)).foregroundColor(QXColor.text)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                Text("将用手机号验证后重置密码。\n\n点「去重置」会打开美团重置页，在页面里操作完成后返回这里继续登录。")
+                    .font(.system(size: 13))
+                    .foregroundColor(Color(red: 0x5B / 255, green: 0x5F / 255, blue: 0x69 / 255))
+                    .lineSpacing(3)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .padding(.top, 10).padding(.bottom, 18)
+                HStack(spacing: 10) {
+                    Button(action: onCancel) {
+                        Text("取消").font(.system(size: 15))
+                            .foregroundColor(Color(red: 0x5B / 255, green: 0x5F / 255, blue: 0x69 / 255))
+                            .frame(maxWidth: .infinity).frame(height: 46)
+                            .background(Color(red: 0xF5 / 255, green: 0xF6 / 255, blue: 0xF8 / 255),
+                                        in: RoundedRectangle(cornerRadius: 23)).qxEdge(23)
+                    }
+                    Button(action: onGo) {
+                        Text("去重置").font(.system(size: 15, weight: .bold)).foregroundColor(QXColor.text)
+                            .frame(maxWidth: .infinity).frame(height: 46)
+                            .background(QXColor.yellow, in: RoundedRectangle(cornerRadius: 23)).qxEdge(23)
+                    }
+                }
+            }
+            .padding(.horizontal, 22).padding(.top, 20).padding(.bottom, 16)
+            .background(Color.white, in: RoundedRectangle(cornerRadius: 20)).qxEdge(20)
+            .frame(width: qxDialogWidth(portraitRatio: 0.86))
         }
     }
 }
