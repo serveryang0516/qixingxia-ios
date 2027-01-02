@@ -1760,15 +1760,9 @@ struct LogSheet: View {
                 }
                 .frame(height: 320).background(QXColor.row, in: RoundedRectangle(cornerRadius: 12)).qxEdge(12).padding(.top, 10)
                 Button {
-                    // UIPasteboard 不抛错：没有日志可复制时按 Android 的复制失败分支提示
-                    let text = model.logs.joined(separator: "\n")
-                    guard !text.isEmpty else {
-                        model.setStatus("复制失败", .error)
-                        return
-                    }
-                    UIPasteboard.general.string = text
-                    // 与 Android 一致：按钮文案不变，结果用 toast 提示
-                    model.statusText = UIPasteboard.general.string == nil ? "剪贴板不可用" : "日志已复制"
+                    // 与 Android SettingsDialog 一致：复制结果用气泡提示（状态灯在日志弹窗后面看不见）
+                    UIPasteboard.general.string = model.logs.joined(separator: "\n")
+                    model.showToast(UIPasteboard.general.string == nil ? "剪贴板不可用" : "日志已复制")
                 } label: {
                     Text("复制全部日志")
                         .font(.system(size: 15, weight: .bold)).foregroundColor(QXColor.text)

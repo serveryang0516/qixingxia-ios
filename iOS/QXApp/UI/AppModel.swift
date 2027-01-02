@@ -3060,14 +3060,16 @@ final class AppModel: ObservableObject {
     private func openPaymentCandidates(_ candidates: [URL], index: Int) {
         guard index < candidates.count else {
             meituanInstallPrompt = true
-            setStatus("未能打开美团，请手动打开美团支付", .error)
+            // 与 Android BillsDialog 去支付失败分支的 Fx.toastLong 一致
+            showToast("未能打开美团，请手动打开美团支付", long: true)
             return
         }
         UIApplication.shared.open(candidates[index], options: [:]) { [weak self] success in
             Task { @MainActor in
                 guard let self else { return }
                 if success {
-                    self.setStatus("已打开美团骑行订单，未支付的就是这笔", .error)
+                    // 与 Android BillsDialog 去支付成功分支的 Fx.toastLong 一致
+                    self.showToast("已打开美团骑行订单，未支付的就是这笔", long: true)
                 } else {
                     self.openPaymentCandidates(candidates, index: index + 1)
                 }
