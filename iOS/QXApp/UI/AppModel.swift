@@ -67,8 +67,10 @@ final class AppModel: ObservableObject {
     @Published var bills: [Bill] = []
     @Published private(set) var billsRefreshing = false
     @Published var lastSettlement: Bill?
-    /// 与 Android 结算页一致：结算完成后副标题显示「骑行结束」
+    /// 与 Android showFee 一致：结算后副标题显示费用文案，8 秒后切「还车完成」
     @Published private(set) var settlementSubtitle = ""
+    /// 与 Android showFee 一致：结算后整行（副标题）还要再显示 2.5 秒才隐藏
+    @Published private(set) var settlementRowVisible = false
     @Published var meituanInstallPrompt = false
     /// 与 Android showUpdateDialog 一致的更新弹窗
     @Published var updatePrompt: UpdatePrompt?
@@ -2659,6 +2661,8 @@ final class AppModel: ObservableObject {
     func startRideTimer(at start: Date = Date()) {
         rideTimer?.invalidate()
         settlementSubtitle = ""
+        // 与 Android startRideTimer 一致：新一轮骑行不再保留上一单的结算展示
+        settlementRowVisible = false
         rideStartedAt = start
         // 持久化开始时间：服务端订单状态不带开始时间时，重进 App 也要接着原时长计时，
         // 否则每次启动都会从 00:00 重新数。
@@ -2806,30 +2810,48 @@ final class AppModel: ObservableObject {
                                               startMs: startMs, endMs: endMs)
         }
         guard var bill else {
-            log("结算响应无应付金额，不写入估算账单")
+            // 与 Android showFee 一致：服务端没给账单时副标题显示本地估算金额，
+            // 但估算值不写入历史账单，避免把估算当成真实账单展示。
+            log("费用：本地估算（服务端未返回账单）")
+            presentSettlementFee(String(format: "估算 %.1f 元", estimatedFee))
             return
         }
         if let expectedToken, expectedToken != meituanToken { return }
         if bill.payUrl.isEmpty {
             bill.payUrl = bills.first(where: { $0.orderId == orderId })?.payUrl ?? ""
         }
-        lastSettlement = bill
+        // 与 Android showFee 一致：只有待付大于 0.001 才弹「骑行结算」卡片，
+        // 月卡全额抵扣时只在副标题显示金额，不再催支付。
+        if bill.due > 0.001 { lastSettlement = bill }
         // 与 Android showFee 一致：结算原文与金额核算写日志，便于和美团侧对账
         log("结算原文: " + String((sourceRaw ?? "").prefix(1200)))
         log("结算核算: 应付 \(String(format: "%.2f", bill.fee))"
             + " 实付 \(String(format: "%.2f", bill.actualPay))"
             + " 待付 \(String(format: "%.2f", bill.due))"
             + (bill.payUrl.isEmpty ? "" : " 支付页已取到"))
-        // 与 Android stopRideTimer 一致：结算完成副标题先显示「骑行结束」，
-        // 8 秒后切「还车完成」（整行在无订单/无欠费时本就隐藏）。
-        settlementSubtitle = "骑行结束"
-        Task { [weak self] in
-            try? await Task.sleep(nanoseconds: 8_000_000_000)
-            guard let self, !self.hasActiveOrder else { return }
-            self.settlementSubtitle = "还车完成"
-        }
+        if !bill.desc.isEmpty { log("优惠：" + bill.desc) }
+        // 与 Android showFee 的行情文案一致：应付 X / 实付 Y
+        var feeText = String(format: "应付 %.2f", bill.fee)
+        if bill.actualPay > 0 { feeText += String(format: " / 实付 %.2f", bill.actualPay) }
+        log("费用：" + feeText)
+        presentSettlementFee(feeText)
         upsertBill(bill)
         log("已记录服务端结算：\(bill.orderId)" + (bill.paid ? "（已付清）" : "（待支付）"))
+    }
+
+    /// 与 Android showFee 一致：还车后副标题显示费用文案，8 秒后切「还车完成」，
+    /// 再过 2.5 秒整行隐藏（有进行中订单时不隐藏）。
+    private func presentSettlementFee(_ text: String) {
+        settlementSubtitle = text
+        settlementRowVisible = true
+        Task { [weak self] in
+            try? await Task.sleep(nanoseconds: 8_000_000_000)
+            guard let self else { return }
+            self.settlementSubtitle = "还车完成"
+            try? await Task.sleep(nanoseconds: 2_500_000_000)
+            guard let self, !self.hasActiveOrder else { return }
+            self.settlementRowVisible = false
+        }
     }
 
     private func refreshSettlePage() async {

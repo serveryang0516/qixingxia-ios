@@ -640,9 +640,9 @@ struct MainView: View {
             if !account.hasLocalAccount { accountBar }
 
             // 与 Android bigRow 一致：默认 GONE（2560「默认不显示计时，开锁后才出现」），
-            // 开锁后 VISIBLE（5007），订单结束/未骑行再 GONE（5122）。
-            // 未开锁时整行（大数字 + 副标题）都不显示，只保留下面的选车行。
-            if model.hasActiveOrder || model.payBlocked {
+            // 开锁后 VISIBLE（5007），还车结算后再保留一段时间显示费用（5050），
+            // 然后 8 秒切「还车完成」、2.5 秒后整行 GONE（5114-5124）。
+            if model.hasActiveOrder || model.payBlocked || model.settlementRowVisible {
                 HStack {
                     VStack(alignment: .leading, spacing: 0) {
                         if model.payBlocked {
@@ -651,7 +651,8 @@ struct MainView: View {
                                 .foregroundColor(QXColor.red)
                                 .lineLimit(2)
                                 .minimumScaleFactor(0.8)
-                        } else {
+                        } else if model.hasActiveOrder {
+                            // 与 Android showFee 一致：还车成功后 tvRide 隐藏，只留副标题费用文案
                             Text(formattedRidingTime)
                                 .font(.system(size: 36, weight: .bold))
                         }
