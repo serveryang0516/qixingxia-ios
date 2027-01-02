@@ -2209,9 +2209,11 @@ struct ScanSheet: View {
         scanner.stop()
         dismiss()
         model.statusText = "扫码成功，正在查询车辆位置"
+        model.log("扫码得到车牌 \(bikeNo)，先查询车辆位置")
         if bikeNo.count == 10 {
             Task { await model.locateBike(number: bikeNo) }
         } else {
+            model.log("扫码编号 \(bikeNo) 不是 10 位，暂不支持位置直查")
             model.statusText = "该编号暂不支持位置直查，可核对后手动操作"
         }
     }
