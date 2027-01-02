@@ -728,8 +728,8 @@ struct MainView: View {
                         .qxEdge(17)
                 }
                 .disabled(model.busy || !account.hasLocalAccount)
-                // 与 Android applyAccountGate 一致：未登录时业务入口统一置灰到 0.45
-                .opacity(account.hasLocalAccount ? 1 : 0.45)
+                // 与 Android 一致：未登录置灰 0.45；开关锁进行中的忙碌态压到 0.5（setBusy 会改 btnRing）
+                .opacity(model.busy ? 0.5 : (account.hasLocalAccount ? 1 : 0.45))
                 .padding(.trailing, 8)
                 Button {
                     sheet = .scan

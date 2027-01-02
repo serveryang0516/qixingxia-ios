@@ -1082,6 +1082,7 @@ struct BleSheet: View {
                     if model.lock.devices.isEmpty {
                         Text("附近暂无车锁广播\n正在扫描…")
                             .font(.system(size: 12)).foregroundColor(QXColor.sub)
+                            .lineSpacing(2)
                             .multilineTextAlignment(.center).frame(maxWidth: .infinity, maxHeight: .infinity)
                             .background(Color.white)
                     }
@@ -1141,7 +1142,6 @@ struct BleSheet: View {
         }
         .padding(.horizontal, 13).padding(.vertical, 11)
         .background(QXColor.row, in: RoundedRectangle(cornerRadius: 14)).qxEdge(14)
-        .overlay(RoundedRectangle(cornerRadius: 14).stroke(QXColor.edge, lineWidth: 1))
     }
 }
 
