@@ -491,13 +491,14 @@ struct LoginSheet: View {
             ScrollView(showsIndicators: false) {
                 VStack(spacing: 0) {
                     DialogHeader(title: "登录美团账户", subtitle: "登录后可查询订单、开锁与还车", titleSize: 19)
-                        .padding(.bottom, 10)
+                        .padding(.bottom, 16)
                     HStack(spacing: 0) {
                         modeTab("验证码登录", 0)
                         modeTab("密码登录", 1)
                     }
-                    .padding(3)
-                    .background(QXColor.row, in: RoundedRectangle(cornerRadius: 11)).qxEdge(11)
+                    .padding(4)
+                    .background(Color(red: 0xF5 / 255, green: 0xF6 / 255, blue: 0xF8 / 255),
+                                in: RoundedRectangle(cornerRadius: 14)).qxEdge(14)
                     .padding(.bottom, 10)
 
                     // 与 Android LoginDialog:239-247 一致：忘记密码单独一行右对齐，位于提示与输入框之上
@@ -583,7 +584,7 @@ struct LoginSheet: View {
                     .foregroundColor(Color(red: 0x8A / 255, green: 0x6D / 255, blue: 0))
                     .frame(maxWidth: .infinity).padding(.top, 10).padding(.bottom, 2)
                 }
-                .padding(.horizontal, 18).padding(.vertical, 14)
+                .padding(.horizontal, 20).padding(.vertical, 16)
                 .background(GeometryReader { geo in
                     Color.clear.preference(key: QXContentHeightKey.self, value: geo.size.height)
                 })
@@ -638,10 +639,14 @@ struct LoginSheet: View {
             Task { _ = await web.run("(function(){var e=document.getElementById('\(tabId)');if(e){e.click();return 'ok';}return 'no';})()") }
         } label: {
             Text(title).font(.system(size: 14, weight: value == mode ? .bold : .regular))
-                .foregroundColor(value == mode ? QXColor.text : QXColor.sub)
+                .foregroundColor(value == mode ? QXColor.text
+                                              : Color(red: 0x8A / 255, green: 0x8F / 255, blue: 0x99 / 255))
                 .frame(maxWidth: .infinity).frame(height: 42)
                 .background(value == mode ? Color.white : Color.clear,
-                            in: RoundedRectangle(cornerRadius: 9)).qxEdge(9)
+                            in: RoundedRectangle(cornerRadius: 11))
+                // 与 Android styleTab 一致：只有选中的 tab 画描边
+                .overlay(RoundedRectangle(cornerRadius: 11)
+                    .stroke(value == mode ? QXColor.edge : Color.clear, lineWidth: 1))
         }
         .buttonStyle(QXPressStyle())
     }
@@ -1791,6 +1796,8 @@ struct AboutSheet: View {
     @EnvironmentObject private var account: AccountSession
     @EnvironmentObject private var model: AppModel
     @State private var saveMessage = ""
+    /// 与 Android AboutDialog.INK 一致：#24282F（比主界面 #1F2129 略浅）
+    private static let ink = Color(red: 0x24 / 255, green: 0x28 / 255, blue: 0x2F / 255)
 
     var body: some View {
         AndroidDialog(widthRatio: 0.96, heightRatio: 0.9, placement: .bottom, cornerRadius: 26,
@@ -1831,9 +1838,9 @@ struct AboutSheet: View {
                 // 与 Android AboutDialog 一致的 ic_app_badge 图标
                 Image("app_badge").resizable().scaledToFit()
                     .frame(width: 42, height: 42)
-                Text("骑行侠").font(.system(size: 26, weight: .bold)).foregroundColor(QXColor.text)
+                Text("骑行侠").font(.system(size: 26, weight: .bold)).foregroundColor(Self.ink)
             }.padding(.top, 14)
-            Text("v6.60 稳定版").font(.system(size: 20, weight: .bold)).foregroundColor(QXColor.text).padding(.top, 16)
+            Text("v6.60 稳定版").font(.system(size: 20, weight: .bold)).foregroundColor(Self.ink).padding(.top, 16)
             Text("美团电单车工具：扫码找车、开锁骑行、账单查询，一屏看清。")
                 .font(.system(size: 13)).foregroundColor(Color(red: 0x5B / 255, green: 0x5F / 255, blue: 0x69 / 255)).padding(.top, 8)
             VStack(spacing: 0) {
@@ -1910,7 +1917,7 @@ struct AboutSheet: View {
             if divider { Rectangle().fill(Color(red: 0xF0 / 255, green: 0xF1 / 255, blue: 0xF3 / 255)).frame(height: 1) }
             HStack(spacing: 0) {
                 Text(name).frame(width: 76, alignment: .leading).foregroundColor(QXColor.sub)
-                Text(value).foregroundColor(QXColor.text).frame(maxWidth: .infinity, alignment: .leading)
+                Text(value).foregroundColor(Self.ink).frame(maxWidth: .infinity, alignment: .leading)
             }.font(.system(size: 13)).padding(.vertical, 11)
         }
     }
@@ -1918,7 +1925,7 @@ struct AboutSheet: View {
     private func section(_ title: String) -> some View {
         HStack(spacing: 8) {
             RoundedRectangle(cornerRadius: 4).fill(QXColor.yellow).frame(width: 8, height: 8)
-            Text(title).font(.system(size: 15, weight: .bold)).foregroundColor(QXColor.text)
+            Text(title).font(.system(size: 15, weight: .bold)).foregroundColor(Self.ink)
         }.padding(.top, 22).padding(.bottom, 6)
     }
 
@@ -2170,11 +2177,20 @@ struct ScanSheet: View {
                 ScanCorners().stroke(Color.white, style: StrokeStyle(lineWidth: 3.5, lineCap: .round, lineJoin: .round))
                     .frame(width: side, height: side).position(x: hole.midX, y: hole.midY)
                 ZStack {
-                    LinearGradient(colors: [.clear, QXColor.yellow.opacity(0.53), .clear], startPoint: .top, endPoint: .bottom)
+                    // 与 Android 一致：光带是「上透明 → 下方 0x88 美团黄」的单向渐变（22 高）
+                    LinearGradient(stops: [.init(color: .clear, location: 0),
+                                           .init(color: QXColor.yellow.opacity(0x88 / 255), location: 1)],
+                                   startPoint: .top, endPoint: .bottom)
                         .frame(width: side - 4, height: 22)
                         .position(x: side / 2, y: 2 + (side - 4) * lineProgress - 11)
-                    LinearGradient(colors: [.clear, QXColor.yellow, Color(red: 1, green: 0xE5 / 255, blue: 0x66 / 255), QXColor.yellow, .clear],
-                                   startPoint: .leading, endPoint: .trailing)
+                    // 与 Android 扫描线一致：0/0.18/0.5/0.82/1 五个色标
+                    LinearGradient(stops: [
+                        .init(color: .clear, location: 0),
+                        .init(color: QXColor.yellow, location: 0.18),
+                        .init(color: Color(red: 1, green: 0xE5 / 255, blue: 0x66 / 255), location: 0.5),
+                        .init(color: QXColor.yellow, location: 0.82),
+                        .init(color: .clear, location: 1)
+                    ], startPoint: .leading, endPoint: .trailing)
                         .frame(width: side - 4, height: 2.4)
                         .position(x: side / 2, y: 2 + (side - 4) * lineProgress)
                 }
@@ -2410,12 +2426,17 @@ struct ScanResultPanel: View {
 
     var body: some View {
         VStack(spacing: 0) {
+            // 与 Android ScanActivity:263-275 一致：整宽 36 高的顶部条都能点/拖收起，
+            // 不只是那根 40×5 的小横条（横条容器底边还留 2）。
             Capsule().fill(Color(red: 0xB4 / 255, green: 0xBA / 255, blue: 0xC4 / 255))
-                .frame(width: 40, height: 5).frame(width: 96, height: 28)
+                .frame(width: 40, height: 5)
+                .frame(maxWidth: .infinity).frame(height: 36)
                 .contentShape(Rectangle()).onTapGesture(perform: onCollapse)
-                .gesture(DragGesture(minimumDistance: 12).onEnded { value in
-                    if value.translation.height > 12 { onCollapse() }
+                .gesture(DragGesture(minimumDistance: 6).onEnded { value in
+                    // Android：下滑超过 min(60dp, 高度 30%) 才收起，轻滑回弹
+                    if value.translation.height > 60 { onCollapse() }
                 })
+                .padding(.bottom, 2)
             Text("识别结果").font(.system(size: 16, weight: .bold)).foregroundColor(QXColor.text)
                 .frame(maxWidth: .infinity, alignment: .leading)
             Text("车牌号：\(bikeNo)").font(.system(size: 13))
