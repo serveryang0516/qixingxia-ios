@@ -2191,7 +2191,7 @@ final class AppModel: ObservableObject {
             commandCode = JsonScan.findCode(command)
             commandAccepted = MeituanApi.isLockCommandAccepted(command)
             frameSource = command
-            log("command \(command)")
+            log("command " + Self.brief(command))
             if !commandAccepted, !btMac.isEmpty {
                 // 与 Android 一致：带 btLinkStatus=1 + mac 再发一次，让服务端按「已连车锁」判
                 log("禁停区拦截，改用蓝牙链路重试（mac=\(btMac)）")
@@ -2200,7 +2200,7 @@ final class AppModel: ObservableObject {
                                                       bikeSession: bikeSession, uuid: uuid,
                                                       btLinkStatus: "1", mac: btMac, mplId: mplId)
                 guard token == meituanToken else { return }
-                log("command(蓝牙) \(btCommand)")
+                log("command(蓝牙) " + Self.brief(btCommand))
                 if MeituanApi.isLockCommandAccepted(btCommand) {
                     commandAccepted = true
                     commandCode = "0"
