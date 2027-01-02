@@ -858,8 +858,8 @@ struct MainView: View {
         if let point = model.dropPoint {
             // 与 Android doLockAfterAccount 一致：把红点是否在 P 点内写进日志，方便核对
             let inPark = GeoGeometry.isInParking(point, fences: model.fences)
-            model.log(String(format: "红点 %.6f,%.6f  在P点内=%@", point.lat, point.lng,
-                             inPark ? "是" : "否"))
+            model.log(String(format: "红点 %.6f,%.6f  在P点内=%@  %@", point.lat, point.lng,
+                             inPark ? "是" : "否", nearestParkingDesc(point)))
             if !confirmedOutsideParking, !inPark {
                 confirmReturnOutsideParking = true
                 model.log("还车已暂停：红点不在 P 点内，等待用户确认")
@@ -867,6 +867,9 @@ struct MainView: View {
             }
         }
         if let point = model.dropPoint, GeoGeometry.isInNoPark(point, fences: model.fences) {
+            // 与 Android showNoParkZoneDialog 一致：状态灯与地图状态行同时写明原因
+            model.statusText = "禁停区无法还车，请先骑出禁停区"
+            model.mapStateText = "地图：⛔ 禁停区2 内，无法还车"
             notice = QXNotice(title: "禁停区无法还车", message: "当前还车位置位于禁停区2，请将车辆骑出禁停区后再还车。")
             model.log("还车中止：还车坐标位于禁停区2(103)内")
             return
@@ -874,18 +877,18 @@ struct MainView: View {
         Task { await model.returnBike() }
     }
 
+    /// 与 Android nearestParkingDesc 一致：最近 P 点的距离描述，用于日志和「还车点不在 P 点内」弹窗
+    private func nearestParkingDesc(_ point: GeoPoint) -> String {
+        if model.fences.isEmpty { return "（暂无 P 点数据）" }
+        let distance = GeoGeometry.nearestParkingDistance(point, fences: model.fences)
+        if distance < 0 { return "（附近无 P 点）" }
+        return String(format: "最近的 P 点在 %.0f 米 外", distance)
+    }
+
     private var returnOutsideMessage: String {
         guard let point = model.dropPoint else { return "不在停车点内还车，可能被收调度费或被服务器拒绝。" }
-        let distance = GeoGeometry.nearestParkingDistance(point, fences: model.fences)
-        let nearest: String
-        if model.fences.isEmpty {
-            nearest = "（暂无 P 点数据）"
-        } else if distance < 0 {
-            nearest = "（附近无 P 点）"
-        } else {
-            nearest = String(format: "距最近 P 点约 %.0f 米", distance)
-        }
-        return String(format: "当前红点：%.6f,%.6f\n%@\n\n不在停车点内还车，可能被收调度费或被服务器拒绝。\n建议先解锁红点，把红点拖进 P 点再锁定。", point.lat, point.lng, nearest)
+        return String(format: "当前红点：%.6f,%.6f\n%@\n\n不在停车点内还车，可能被收调度费或被服务器拒绝。\n建议先解锁红点，把红点拖进 P 点再锁定。",
+                      point.lat, point.lng, nearestParkingDesc(point))
     }
 
     private var formattedRidingTime: String {
