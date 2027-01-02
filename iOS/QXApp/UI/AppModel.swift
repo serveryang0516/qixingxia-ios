@@ -2232,6 +2232,7 @@ final class AppModel: ObservableObject {
             log("蓝牙：本次未下发蓝牙关锁帧，走远程关锁")
         }
 
+        log("远程关锁指令已受理，等待车锁与订单确认")
         let interval = min(5, max(1, Int(JsonScan.findField(frameSource, "interval")) ?? 2))
         let timeout = min(90, max(15, Int(JsonScan.findField(frameSource, "timeout")) ?? 30))
         let deadline = Date().addingTimeInterval(TimeInterval(timeout))
@@ -2248,7 +2249,10 @@ final class AppModel: ObservableObject {
                 statusText = "美团登录已失效，请重新登录"
                 return
             }
-            if MeituanApi.isPhysicalLockConfirmed(query) {
+            let confirmed = MeituanApi.isPhysicalLockConfirmed(query)
+            // 与 Android MainActivity:7316 一致：每轮都记一条，出问题能看出卡在第几轮
+            log("query   \(confirmed ? "已确认关锁" : "等待中")")
+            if confirmed {
                 await completeReturn(order: order, bike: bleBike, lat: lat, lng: lng, expectedToken: token)
                 return
             }
