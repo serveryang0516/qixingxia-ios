@@ -298,12 +298,12 @@ struct MainView: View {
                 if sheet == nil { sheet = .accountLogin }
             }
         }) { item in sheetContent(item) }
-        // 与 Android showNeedLogin 一致：没有美团 token 时点开锁先弹「请先登录」
-        .alert("请先登录", isPresented: $model.needLoginPrompt) {
-            Button("去登录") { sheet = .login }
-            Button("取消", role: .cancel) {}
-        } message: {
-            Text("还没有获取到美团 token，登录后才能开锁、查账单。")
+        // 与 Android showNeedLogin 一致：没有美团 token 时点开锁先弹自绘的「请先登录」白卡
+        if model.needLoginPrompt {
+            NeedLoginDialog(onGo: {
+                model.needLoginPrompt = false
+                sheet = .login
+            }, onCancel: { model.needLoginPrompt = false })
         }
     }
 
@@ -1159,6 +1159,46 @@ struct UpdatePromptDialog: View {
             .padding(.horizontal, 22).padding(.top, 22).padding(.bottom, 18)
             .background(Color.white, in: RoundedRectangle(cornerRadius: 20)).qxEdge(20)
             .frame(width: min(UIScreen.main.bounds.width * 0.86, 380))
+        }
+    }
+}
+
+/// 与 Android MainActivity.showNeedLogin 逐参数一致：宽 82%、padding 20/20/20/16、
+/// 标题 18 粗、正文 13 号 `#5B5F69`（行距 3、上 10 下 18）、「去登录」46 高 r23 黄底 15 粗、
+/// 下方「取消」42 高 14 号 `#8A8F99`，dim 0.5（不是系统 Alert）。
+struct NeedLoginDialog: View {
+    let onGo: () -> Void
+    let onCancel: () -> Void
+
+    var body: some View {
+        ZStack {
+            Color.black.opacity(0.5).ignoresSafeArea().onTapGesture { onCancel() }
+            VStack(spacing: 0) {
+                Text("请先登录").font(.system(size: 18, weight: .bold)).foregroundColor(QXColor.text)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                Text("还没有获取到美团 token，登录后才能开锁、查账单。")
+                    .font(.system(size: 13))
+                    .foregroundColor(Color(red: 0x5B / 255, green: 0x5F / 255, blue: 0x69 / 255))
+                    .lineSpacing(3)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .padding(.top, 10).padding(.bottom, 18)
+                Button(action: onGo) {
+                    Text("去登录").font(.system(size: 15, weight: .bold)).foregroundColor(QXColor.text)
+                        .frame(maxWidth: .infinity).frame(height: 46)
+                        .background(QXColor.yellow, in: RoundedRectangle(cornerRadius: 23)).qxEdge(23)
+                }
+                .buttonStyle(QXPressStyle())
+                Button(action: onCancel) {
+                    Text("取消").font(.system(size: 14))
+                        .foregroundColor(Color(red: 0x8A / 255, green: 0x8F / 255, blue: 0x99 / 255))
+                        .frame(maxWidth: .infinity).frame(height: 42)
+                }
+                .buttonStyle(QXPressStyle())
+                .padding(.top, 6)
+            }
+            .padding(.horizontal, 20).padding(.top, 20).padding(.bottom, 16)
+            .background(Color.white, in: RoundedRectangle(cornerRadius: 20)).qxEdge(20)
+            .frame(width: min(UIScreen.main.bounds.width * 0.82, 380))
         }
     }
 }
