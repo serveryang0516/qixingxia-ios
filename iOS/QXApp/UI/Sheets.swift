@@ -2094,6 +2094,7 @@ struct AboutHeroArt: View {    private static let ink = Color(red: 0x3A / 255, g
 
 struct QrCodeSheet: View {
     @Environment(\.dismiss) private var dismiss
+    @Environment(\.qxDialogMaxHeight) private var dialogMaxHeight
     @State private var bikeNo: String
     @State private var generatedNo = ""
     @State private var saveMessage = ""
@@ -2141,10 +2142,12 @@ struct QrCodeSheet: View {
                     }
                 }
                 if let image = rendered {
-                    // 与 Android preview 一致：layout 宽 match_parent、adjustViewBounds，
-                    // 图片按弹窗内宽铺满（原来锁 300，比安卓窄一截）
+                    // 与 Android preview 一致：layout 宽 match_parent、adjustViewBounds，图片按内宽铺满；
+                    // 但横屏时可用高度只有 300 多，必须再按可用高度封顶，否则二维码会把整张卡顶出屏幕
+                    // （安卓是窗口固定 0.88 屏高 + ScrollView 内滚动）。
                     Image(uiImage: image).interpolation(.none).resizable().scaledToFit()
-                        .frame(maxWidth: .infinity).padding(.top, 12)
+                        .frame(maxWidth: .infinity, maxHeight: previewMaxHeight)
+                        .padding(.top, 12)
                         // Android pbg.setStroke(dp(1), 0xFFEFF0F2)（比通用描边浅）
                         .background(Color.white, in: RoundedRectangle(cornerRadius: 14))
                         .overlay(RoundedRectangle(cornerRadius: 14).stroke(QXColor.line, lineWidth: 1))
@@ -2191,6 +2194,12 @@ struct QrCodeSheet: View {
                 }
             }
         }
+    }
+
+    /// 二维码预览的最大高度：竖屏按 680×770 的比例留足，横屏按弹窗可用高度扣掉标题/输入/按钮后封顶
+    private var previewMaxHeight: CGFloat {
+        guard dialogMaxHeight > 0 else { return 520 }
+        return max(120, dialogMaxHeight - 260)
     }
 
     private func generate() {

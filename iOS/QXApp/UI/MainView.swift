@@ -147,6 +147,8 @@ struct MainView: View {
                     Color.clear.preference(key: TopEdgeHeightKey.self, value: proxy.size.height)
                 })
                 .onPreferenceChange(TopEdgeHeightKey.self) { topBarHeight = $0 }
+                // 与 Android topLp.setMargins(dp(11), 状态栏+6, dp(11), 0) 一致：黄卡左右各留 11
+                .padding(.horizontal, 11)
                 Spacer()
             }
 
