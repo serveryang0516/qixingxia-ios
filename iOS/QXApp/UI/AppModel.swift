@@ -2191,7 +2191,7 @@ final class AppModel: ObservableObject {
         }
         if GeoGeometry.isInNoPark(point, fences: fences) {
             setStatus("禁停区无法还车，请先骑出禁停区", .error)
-            mapStateText = "⛔ 禁停区2 内，无法还车"
+            mapStateText = "地图：⛔ 禁停区2 内，无法还车"
             log("还车中止：还车坐标位于禁停区2(103)内")
             return
         }
@@ -2272,7 +2272,7 @@ final class AppModel: ObservableObject {
         if GeoGeometry.isInNoPark(point, fences: fences) {
             log("还车中止：最新围栏显示还车坐标位于禁停区2(103)内")
             setStatus("禁停区无法还车，请先骑出禁停区", .error)
-            mapStateText = "⛔ 禁停区2 内，无法还车"
+            mapStateText = "地图：⛔ 禁停区2 内，无法还车"
             return
         }
         // 与 Android MainActivity:6907-6918 一致：距离用服务端 fenceQuery 返回的 mplDistance
@@ -2281,10 +2281,10 @@ final class AppModel: ObservableObject {
         if parkDistance >= 0 {
             if parkDistance > 30 {
                 log("⚠ 距最近停车点 \(Int(parkDistance.rounded())) 米，还车可能收调度费")
-                mapStateText = "⚠ 距停车点 \(Int(parkDistance.rounded())) 米"
+                mapStateText = "地图：⚠ 距停车点 \(Int(parkDistance.rounded())) 米"
             } else {
                 log("✓ 在停车点内（距 \(Int(parkDistance.rounded())) 米），不会收调度费")
-                mapStateText = "✓ 停车点内 (\(Int(parkDistance.rounded()))米)"
+                mapStateText = "地图：✓ 停车点内 (\(Int(parkDistance.rounded()))米)"
             }
         }
         let previousLat = Double(Settings.string("lock_ok_lat"))
