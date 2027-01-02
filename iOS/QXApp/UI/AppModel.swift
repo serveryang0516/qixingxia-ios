@@ -1044,6 +1044,10 @@ final class AppModel: ObservableObject {
         dropPoint = point
         dropAutoPlaced = false
         saveDropPoint(point)
+        // 与 Android MapHelper.onMoved 一致：每次拖完都写这三条日志，还车出问题时能确认红点到底落在哪
+        let inParking = GeoGeometry.isInParking(point, fences: fences)
+        log(inParking ? "关锁位置在停车点内 ✓" : "关锁位置不在停车点 ⚠")
+        log("提示：在「设置」里解锁红点后可直接拖动红点，拖好再锁定即可还车")
         if GeoGeometry.isInNoPark(point, fences: fences) {
             mapStateText = "地图：⛔ 禁停区内，无法还车"
             statusText = "红点位于禁停区，无法还车"
