@@ -984,14 +984,15 @@ struct BleSheet: View {
                         LazyVStack(spacing: 8) {
                             ForEach(model.lock.devices) { device in
                                 Button {
-                                    model.inputBikeNo = device.bikeNo
-                                    Settings.set("pinned_bike", device.bikeNo)
                                     dismiss()
-                                    if device.bikeNo.count == 10 {
-                                        Task { await model.locateBike(number: device.bikeNo) }
-                                    } else {
-                                        model.statusText = "编号已填入，可核对后手动操作"
+                                    // 与 Android MainActivity:2381-2391 一致：只有 10 位编号才直查车辆位置，
+                                    // 其余只提示，不写入编号框、不当成有效选择。
+                                    guard device.bikeNo.count == 10 else {
+                                        model.statusText = "该车没有可用于直查的 10 位编号"
+                                        return
                                     }
+                                    model.log("蓝牙列表选择 \(device.bikeNo)，查询当前位置")
+                                    Task { _ = await model.locateBike(number: device.bikeNo) }
                                 } label: { bleRow(device) }
                                 .buttonStyle(.plain)
                             }
