@@ -133,7 +133,11 @@ final class BikeLock: NSObject, ObservableObject {
 
     /// 按车号找锁并连接；超时返回 false。
     /// hintMac 对应 Android resolveMacByBike 的 hintMac：广播内嵌 MAC 与它一致时也算命中。
-    func connect(bikeNo: String, hintMac: String = "", timeout: TimeInterval = 12) async -> Bool {
+    /// - Parameters:
+    ///   - timeout: 连接超时（Android 开锁 2500ms、还车 4000ms）
+    ///   - scanTimeout: 定向扫描超时；不传则与 timeout 相同（Android 开锁探测只给 1200ms）
+    func connect(bikeNo: String, hintMac: String = "", timeout: TimeInterval = 12,
+                 scanTimeout: TimeInterval? = nil) async -> Bool {
         // 与 Android 一致：同一把锁已连接时直接复用，重复连接会让车锁返回 status=22
         if connectedBikeNo == bikeNo, target?.state == .connected, writeCharacteristic != nil {
             return true
@@ -156,7 +160,8 @@ final class BikeLock: NSObject, ObservableObject {
         }
         // 与 Android BikeBle.resolveMacByBike 一致：先做一次限时定向扫描，扫不到就放弃。
         // 扫描和连接是两段独立超时（Android 扫描 1200/2500ms，连接至少 2500ms）。
-        guard let scanned = await scanForBike(bikeNo: bikeNo, hintMac: hintMac, timeout: timeout) else {
+        guard let scanned = await scanForBike(bikeNo: bikeNo, hintMac: hintMac,
+                                             timeout: scanTimeout ?? timeout) else {
             missBikeNo = bikeNo
             missBikeAt = Date()
             return false

@@ -1392,8 +1392,9 @@ final class AppModel: ObservableObject {
         let owner = bleMap.bikeOfMac(mac)
         if !mac.isEmpty, !owner.isEmpty, owner != bikeNo { return }
         statusText = "正在连接车锁蓝牙…"
-        // Android resolveMacByBike 用 1200ms 探测，扫不到就回退远程
-        let connected = await lock.connect(bikeNo: bikeNo, hintMac: mac, timeout: 1.2)
+        // 与 Android bleAssist 一致：先做 1200ms 定向探测扫描，连上给 2500ms
+        // （开锁时车锁多半还没唤醒，扫描给太长会白等，连接给太短会在唤醒前就判失败）
+        let connected = await lock.connect(bikeNo: bikeNo, hintMac: mac, timeout: 2.5, scanTimeout: 1.2)
         guard expectedToken == meituanToken else { return }
         guard connected else {
             // 与 Android 一致：本机没有该车 MAC 记录且扫不到，按「未发现广播」提示
