@@ -1830,7 +1830,6 @@ final class AppModel: ObservableObject {
         // 与 Android doRing 一致：响铃不需要订单，但把当前状态写进日志
         if currentOrderId.isEmpty { log("（无进行中订单，仅发送响铃指令）") }
         log("响铃 \(number) (distId=\(target))")
-        setStatus("正在发送响铃指令", .normal)
         let raw = await api.findBike(token: token, bike: target,
                                      lat: String(format: "%.7f", point.lat),
                                      lng: String(format: "%.7f", point.lng),
