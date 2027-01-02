@@ -153,6 +153,9 @@ final class AppModel: ObservableObject {
     private var lastProbeAt = Date.distantPast
     /// 罗盘提示去重：同一条原因只消费一次，避免重复刷状态行
     private var lastCompassNotice = ""
+    /// 与 Android bleTip 去重一致：上次蓝牙提示文案与时间
+    private var lastBleTip = ""
+    private var lastBleTipAt = Date.distantPast
     /// 与 Android LoginDialog.rejected 一致：明确业务失败过的候选不再反复探测
     private var rejectedProbeTokens = Set<String>()
     private var bikeInventory: [String: BikePin] = [:]
@@ -1555,7 +1558,14 @@ final class AppModel: ObservableObject {
     }
 
     /// 与 Android bleTip 一致：蓝牙通道的提示只写日志，不覆盖主状态文案。
+    /// 去重规则同样对齐安卓：同一句 5 秒内不重复；同一轮操作里连续回退「远程」只记第一条。
     private func bleTip(_ message: String) {
+        let now = Date()
+        if message == lastBleTip, now.timeIntervalSince(lastBleTipAt) < 5 { return }
+        if message.contains("远程"), lastBleTip.contains("远程"),
+           now.timeIntervalSince(lastBleTipAt) < 8 { return }
+        lastBleTip = message
+        lastBleTipAt = now
         log("蓝牙：" + message)
     }
 
