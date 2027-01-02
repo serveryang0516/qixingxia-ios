@@ -1836,7 +1836,9 @@ final class AppModel: ObservableObject {
                                      bikeSession: bikeSession, uuid: uuid)
         guard token == meituanToken else { return }
         if MeituanApi.responseCode(raw) == "0" {
-            setStatus("响铃指令已发送，请留意车辆声音", .ok)
+            // 与 Android doRing 一致：状态灯只放短文案，长提示走底部气泡
+            setStatus("响铃指令已发送", .ok)
+            showToast("响铃指令已发送，请留意车辆声音")
             Haptics.success()
             log("响铃指令已受理，请留意车辆声音")
         } else if raw.hasPrefix("ERR") {
