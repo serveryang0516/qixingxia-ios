@@ -2672,23 +2672,30 @@ final class AppModel: ObservableObject {
         if !account.hasValidSession {
             let result = await account.validate()
             guard result.ok else {
-                statusText = AccountSession.message(for: result.error)
+                // 与 Android refreshBleVehicles 一致：网络问题提示稍后重试，其余用错误码文案
+                let message = result.error == "NETWORK" ? "网络不可用，请稍后重试"
+                    : AccountSession.message(for: result.error)
+                statusText = message
+                log("蓝牙车辆数据更新失败：\(message)")
                 return
             }
         }
-        guard let lines = await account.fetchBleVehicles() else {
-            // 与 Android 一致：登录态正常却拿不到响应，按网络异常提示
-            if account.hasValidSession {
-                statusText = "更新失败：网络异常"
-                log("蓝牙车辆数据更新失败：网络异常")
-            } else {
-                statusText = "更新失败，请稍后重试"
-            }
+        switch await account.fetchBleVehicles() {
+        case .network:
+            // 与 Android 一致：请求异常按网络异常提示
+            statusText = "更新失败：网络异常"
+            log("蓝牙车辆数据更新失败：网络异常")
             return
+        case .failure(let error):
+            let message = error.isEmpty ? "更新失败，请稍后重试" : AccountSession.message(for: error)
+            statusText = message
+            log("蓝牙车辆数据更新失败：\(message)")
+            return
+        case .ok(let lines):
+            let added = bleMap.mergeCloud(lines)
+            statusText = lines.isEmpty ? "云端暂无蓝牙车辆数据" : "云端共 \(lines.count) 条，本次新增 \(added) 条"
+            log("蓝牙车辆数据更新完成：云端 \(lines.count) 条，新增 \(added) 条")
         }
-        let added = bleMap.mergeCloud(lines)
-        statusText = lines.isEmpty ? "云端暂无蓝牙车辆数据" : "云端共 \(lines.count) 条，本次新增 \(added) 条"
-        log("蓝牙车辆数据更新完成：云端 \(lines.count) 条，新增 \(added) 条")
     }
 
     func uploadBleSeen(manual: Bool = true) async {
@@ -2709,6 +2716,7 @@ final class AppModel: ObservableObject {
         if pairs.isEmpty {
             if manual {
                 statusText = "本机暂无蓝牙扫描记录"
+                log("手动上传：本机暂无蓝牙记录")
             } else {
                 // 与 Android maybeUploadBleSeen 一致：当天没有记录也记下日期，避免每次回前台重试。
                 Settings.set("ble_seen_day", today)
@@ -2717,7 +2725,10 @@ final class AppModel: ObservableObject {
         }
         bleUploadRunning = true
         defer { bleUploadRunning = false }
-        if manual { statusText = "开始上传 \(pairs.count) 条蓝牙记录…" }
+        if manual {
+            statusText = "开始上传 \(pairs.count) 条蓝牙记录…"
+            log("手动上传蓝牙记录 \(pairs.count) 条")
+        }
         if !account.hasValidSession {
             let result = await account.validate()
             guard result.ok else {
@@ -2742,8 +2753,13 @@ final class AppModel: ObservableObject {
             }
         }
         Settings.set("ble_seen_day", today)
-        statusText = "蓝牙记录已上传 \(pairs.count) 条"
-        log("蓝牙车辆数据上传完成：\(pairs.count) 条")
+        if manual {
+            // 与 Android uploadBleSeenNow 一致：手动上传成功才提示
+            statusText = "蓝牙记录已上传"
+            log("手动上传完成：\(pairs.count) 条")
+        } else {
+            log("蓝牙车辆数据已上传 \(pairs.count) 条")
+        }
     }
 
     // MARK: - 美团登录

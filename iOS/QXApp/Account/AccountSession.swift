@@ -284,20 +284,30 @@ final class AccountSession: ObservableObject {
     }
 
     /// 拉取云端合并后的全量蓝牙车辆数据；nil 表示请求失败，空数组才是云端无数据。
-    func fetchBleVehicles() async -> [String]? {
+    /// 云端蓝牙车辆数据；与 Android fetchBleVehicles 一样区分「服务端 error 码」和「网络异常」，
+    /// 调用方据此给出不同提示。
+    enum BleVehiclesResult {
+        case ok([String])
+        case failure(String)
+        case network
+    }
+
+    func fetchBleVehicles() async -> BleVehiclesResult {
         load()
         let requested = session
         let generation = authGeneration
-        guard !requested.isEmpty else { return nil }
+        guard !requested.isEmpty else { return .failure("SESSION_INVALID") }
         do {
             let resp = try await PinnedSession.shared.postJSON(
                 url: Self.host.appendingPathComponent("v2/ble/vehicles"), body: bleBody())
-            guard requested == session, generation == authGeneration,
-                  resp["ok"] as? Bool == true else { return nil }
+            guard requested == session, generation == authGeneration else { return .network }
+            guard resp["ok"] as? Bool == true else {
+                return .failure(resp["error"] as? String ?? "")
+            }
             let raw = (resp["vehicles"] as? [Any]) ?? (resp["pairs"] as? [Any]) ?? []
-            return raw.compactMap { $0 as? String }
+            return .ok(raw.compactMap { $0 as? String })
         } catch {
-            return nil
+            return .network
         }
     }
 
