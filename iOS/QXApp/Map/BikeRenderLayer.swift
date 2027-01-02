@@ -149,6 +149,9 @@ final class BikeRenderLayer: UIView {
         items = list
         transform = .identity
         setNeedsDisplay()
+        // 立刻同步绘制一次：只 setNeedsDisplay 的话本帧显示的还是上一次的内容，
+        // 而 transform 已经清零，拖动时就会看到车标「跳一下再归位」。
+        layer.displayIfNeeded()
     }
 
     override func draw(_ rect: CGRect) {

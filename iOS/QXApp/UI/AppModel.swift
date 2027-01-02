@@ -225,6 +225,13 @@ final class AppModel: ObservableObject {
     private var nearbyNotified = false
     /// 与 Android GridSampler.coordSeen 一致：同一坐标只保留第一台车
     private var coordSeen = Set<String>()
+    /// 已经请求过的网格点（按约 60 米取整）。拖动后只补新进入视野的点，
+    /// 不再把整屏重打一遍——之前每次滑动都要等十几秒，等的就是这些重复请求。
+    private var sampledKeys = Set<Int>()
+    /// 上一次采样时的缩放级别：缩放变化超过 0.4 级就整体重铺网格。
+    /// 之前只按「中心移动距离」判断要不要采样，放大/缩小后中心没动就永远不重采，
+    /// 屏幕上一直是按旧视野铺的那层数据，看起来就是「放大了车还是稀的」。
+    private var lastSampledZoom: Double = 0
     /// 列表续航已经请求过的 distId，避免滚动时重复打详情接口
     private var rangeRequested = Set<String>()
     private var bleBatteries: [String: Int] = [:]
@@ -842,8 +849,16 @@ final class AppModel: ObservableObject {
             log("视野移动超过 2500 米，清空已有 \(bikeInventory.count) 辆车重新采样")
             bikeInventory.removeAll()
             coordSeen.removeAll()
+            sampledKeys.removeAll()
         }
         lastGridCenter = point
+        // 缩放变化超过 0.4 级：视野尺度变了，清空「已采点」按新视野整片重铺，
+        // 否则去重会把新视野里的点全部当成采过的跳过，屏幕上就一直是稀的。
+        let zoomChanged = abs(mapZoom - lastSampledZoom) > 0.4
+        if zoomChanged {
+            sampledKeys.removeAll()
+            lastSampledZoom = mapZoom
+        }
 
         let scale = Double(UIScreen.main.scale)
         // 地图首次布局前上报的尺寸可能是 0：若直接乘 scale 会得到 1×1 像素，
@@ -856,16 +871,17 @@ final class AppModel: ObservableObject {
         let cosLat = max(0.01, cos(point.lat * .pi / 180))
         let metersPerPixel = 156543.03392 * cosLat / pow(2, mapZoom)
         let span = max(width, height) * metersPerPixel
-        // 两段式采样：先用 12×12 的粗网格，一两秒内把整屏铺上一层车（滑动后马上能看到），
+        // 两段式采样：先用 16×16 的粗网格，一两秒内把整屏铺上一层车（滑动后马上能看到），
         // 再按 120 米点距补细网格。接口每个点只回包附近十几辆，密集区只能靠加密捞全，
         // 但一轮细网格要十几秒，不能让它挡住第一次上屏。
-        let maxN = min(40, max(10, Int(ceil(span / 120)) + 1))
-        let coarse = await samplePass(count: min(12, maxN), point: point,
+        // 下限 16：放大后视野变小、点数不能跟着缩到 10 以内，否则点距还是原来那么稀。
+        let maxN = min(40, max(16, Int(ceil(span / 120)) + 1))
+        let coarse = await samplePass(count: min(16, maxN), point: point,
                                       width: width, height: height,
                                       metersPerPixel: metersPerPixel, cosLat: cosLat,
                                       loginGeneration: loginGeneration)
         var result = coarse
-        if maxN > 12, !Task.isCancelled {
+        if maxN > 16, !Task.isCancelled {
             let fine = await samplePass(count: maxN, point: point,
                                         width: width, height: height,
                                         metersPerPixel: metersPerPixel, cosLat: cosLat,
@@ -880,6 +896,14 @@ final class AppModel: ObservableObject {
         log("采样完成：显示 \(bikes.count) 辆，累计 \(bikeInventory.count) 辆，"
             + "回包 \(result.raw) 条 / \(result.points) 个点，耗时 \(cost) 秒")
         lock.refreshBatteries()
+    }
+
+    /// 采样点去重用的 key：经纬度按约 60 米取整再哈希，同一格只请求一次。
+    private static func gridKey(_ point: GeoPoint) -> Int {
+        let perDegree = 111_320.0
+        let y = Int((point.lat * perDegree / 60).rounded())
+        let x = Int((point.lng * perDegree * max(0.01, cos(point.lat * .pi / 180)) / 60).rounded())
+        return x &* 73_856_093 ^ y
     }
 
     /// 一轮网格采样：把 count×count 个点铺满当前可视范围，并发请求后合并进 bikeInventory 并上屏。
@@ -900,6 +924,11 @@ final class AppModel: ObservableObject {
                                        lng: point.lng + Double(dx) * dLng))
             }
         }
+        // 只请求还没采过的点：拖动后新增的往往只有边缘一条，几十个请求就能补上，
+        // 而不是每次都把整屏 1600 个点重打一遍。
+        points = points.filter { !sampledKeys.contains(Self.gridKey($0)) }
+        guard !points.isEmpty else { return (0, 0) }
+        for p in points { sampledKeys.insert(Self.gridKey(p)) }
 
         let api = self.api
         // 48 路并发滑动窗口（HttpTransport 8 个 session × 6 条连接）
@@ -1111,10 +1140,13 @@ final class AppModel: ObservableObject {
 
     func mapCenterDidChange(_ point: GeoPoint) {
         mapCenter = point
+        // 缩放变化必须重新采样：视野尺度变了，旧网格的点距已经不匹配，
+        // 不重铺就会一直是放大前那层稀疏数据。
+        let zoomChanged = abs(mapZoom - lastSampledZoom) > 0.4
         // 与 Android applyLocation 的跟随分支一致：程序化跟随定位引起的中心变化按
         // 「15 秒或移动 25 米」节流，否则原地 GPS 抖动会让采样每 0.7 秒重跑一轮。
         // 用户拖动地图（中心不在本机位置上）仍走下面的 250ms 防抖。
-        if let fix = location.gcj, GeoGeometry.distanceMeters(point, fix) <= 3 {
+        if !zoomChanged, let fix = location.gcj, GeoGeometry.distanceMeters(point, fix) <= 3 {
             let now = Date()
             let moved = lastFollowCenter.map { GeoGeometry.distanceMeters($0, point) }
                 ?? .greatestFiniteMagnitude
