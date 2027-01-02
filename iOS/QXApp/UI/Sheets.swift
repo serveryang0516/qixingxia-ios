@@ -1753,6 +1753,7 @@ struct SettingsSheet: View {
 
 struct LogSheet: View {
     @EnvironmentObject private var model: AppModel
+    @Environment(\.qxDialogMaxHeight) private var dialogMaxHeight
 
     var body: some View {
         AndroidDialog(widthRatio: 0.9) {
@@ -1771,7 +1772,7 @@ struct LogSheet: View {
                     }
                     .onAppear { proxy.scrollTo("log-end", anchor: .bottom) }
                 }
-                .frame(height: 320).background(QXColor.row, in: RoundedRectangle(cornerRadius: 12)).qxEdge(12).padding(.top, 10)
+                .frame(height: logHeight).background(QXColor.row, in: RoundedRectangle(cornerRadius: 12)).qxEdge(12).padding(.top, 10)
                 Button {
                     // 与 Android SettingsDialog 一致：复制结果用气泡提示（状态灯在日志弹窗后面看不见）
                     UIPasteboard.general.string = model.logs.joined(separator: "\n")
@@ -1785,6 +1786,16 @@ struct LogSheet: View {
             }
             .padding(.horizontal, 18).padding(.vertical, 16)
         }
+    }
+
+    /// 与 Android SettingsDialog.showLog 一致：横屏日志区按窗口高度收窄
+    /// （`dialogH = sh*0.88`，`logH = max(80, dialogH - 140)`），竖屏固定 320；
+    /// 原来固定 320 在横屏会连标题和按钮一起顶出屏幕。
+    private var logHeight: CGFloat {
+        let screen = UIScreen.main.bounds
+        guard screen.width > screen.height else { return 320 }
+        let dialogH = (dialogMaxHeight > 0 ? dialogMaxHeight : screen.height) * 0.88
+        return max(80, dialogH - 140)
     }
 }
 
@@ -2060,8 +2071,10 @@ struct QrCodeSheet: View {
                     }
                 }
                 if let image = rendered {
+                    // 与 Android preview 一致：layout 宽 match_parent、adjustViewBounds，
+                    // 图片按弹窗内宽铺满（原来锁 300，比安卓窄一截）
                     Image(uiImage: image).interpolation(.none).resizable().scaledToFit()
-                        .frame(maxWidth: 300).padding(.top, 12)
+                        .frame(maxWidth: .infinity).padding(.top, 12)
                         // Android pbg.setStroke(dp(1), 0xFFEFF0F2)（比通用描边浅）
                         .background(Color.white, in: RoundedRectangle(cornerRadius: 14))
                         .overlay(RoundedRectangle(cornerRadius: 14).stroke(QXColor.line, lineWidth: 1))
@@ -2084,7 +2097,10 @@ struct QrCodeSheet: View {
                         Text("保存到相册").font(.system(size: 16, weight: .bold)).foregroundColor(QXColor.text)
                             .frame(maxWidth: .infinity).frame(height: 48)
                             .background(Color.white, in: RoundedRectangle(cornerRadius: 24))
-                            .overlay(RoundedRectangle(cornerRadius: 24).stroke(QXColor.edge, lineWidth: 1))
+                            // Android sbg.setStroke(dp(1), 0xFFE1E3E8)（与输入框同色，不是通用 Fx.edge）
+                            .overlay(RoundedRectangle(cornerRadius: 24)
+                                .stroke(Color(red: 0xE1 / 255, green: 0xE3 / 255, blue: 0xE8 / 255),
+                                        lineWidth: 1))
                     }
                 }.padding(.top, 14)
                 if !saveMessage.isEmpty { Text(saveMessage).font(.system(size: 11)).foregroundColor(QXColor.sub).padding(.top, 8) }

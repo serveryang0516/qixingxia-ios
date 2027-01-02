@@ -27,6 +27,15 @@ extension View {
     }
 }
 
+/// 与 Android 各弹窗一致的窗口宽度：
+/// 竖屏 `sw * ratio`（380 只是超大屏兜底），横屏统一 `min(sw * 0.72, 560)`
+/// —— 安卓每处都是 `land ? Math.min((int)(sw*0.72f), dp(560)) : (int)(sw*ratio)`。
+func qxDialogWidth(portraitRatio: CGFloat, portraitCap: CGFloat = 380) -> CGFloat {
+    let screen = UIScreen.main.bounds
+    if screen.width > screen.height { return min(screen.width * 0.72, 560) }
+    return min(screen.width * portraitRatio, portraitCap)
+}
+
 struct MainView: View {
 
     @EnvironmentObject private var model: AppModel
@@ -1149,7 +1158,7 @@ struct MeituanConfirmDialog: View {
             }
             .padding(.horizontal, 22).padding(.top, 22).padding(.bottom, 18)
             .background(Color.white, in: RoundedRectangle(cornerRadius: 20)).qxEdge(20)
-            .frame(width: min(UIScreen.main.bounds.width * 0.86, 380))
+            .frame(width: qxDialogWidth(portraitRatio: 0.86))
         }
     }
 }
@@ -1197,7 +1206,7 @@ struct UpdatePromptDialog: View {
             }
             .padding(.horizontal, 22).padding(.top, 22).padding(.bottom, 18)
             .background(Color.white, in: RoundedRectangle(cornerRadius: 20)).qxEdge(20)
-            .frame(width: min(UIScreen.main.bounds.width * 0.86, 380))
+            .frame(width: qxDialogWidth(portraitRatio: 0.86))
         }
     }
 }
@@ -1237,7 +1246,7 @@ struct NeedLoginDialog: View {
             }
             .padding(.horizontal, 20).padding(.top, 20).padding(.bottom, 16)
             .background(Color.white, in: RoundedRectangle(cornerRadius: 20)).qxEdge(20)
-            .frame(width: min(UIScreen.main.bounds.width * 0.82, 380))
+            .frame(width: qxDialogWidth(portraitRatio: 0.82))
         }
     }
 }
@@ -1474,7 +1483,7 @@ struct BikeInputDialog: View {
             .padding(.top, 20)
             .padding(.bottom, 16)
             .background(Color.white, in: RoundedRectangle(cornerRadius: 20)).qxEdge(20)
-            .frame(width: min(UIScreen.main.bounds.width * 0.86, 380))
+            .frame(width: qxDialogWidth(portraitRatio: 0.86))
             // 键盘弹起时整体上移，避免「收起键盘」和按钮被盖住
             .offset(y: -keyboard.height / 2)
             .animation(.easeOut(duration: 0.2), value: keyboard.height)
