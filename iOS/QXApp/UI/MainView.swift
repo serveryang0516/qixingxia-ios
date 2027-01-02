@@ -469,14 +469,16 @@ struct MainView: View {
                 VStack(spacing: 0) { railItems(landscape: false) }
             }
         }
+        // 与 Android applyAccountGate 一致：未登录时只把各项压到 0.45，
+        // 白色胶囊底不变淡（安卓逐项 setAlpha，没动 rail 背景）
+        .opacity(account.hasLocalAccount ? 1 : 0.45)
+        .disabled(!account.hasLocalAccount)
         .padding(.horizontal, landscape ? 5 : 3)
         .padding(.vertical, landscape ? 3 : 5)
         .frame(width: landscape ? nil : 58)
         .frame(height: landscape ? 40 : nil)
         .background(Color.white.opacity(0.97), in: RoundedRectangle(cornerRadius: 22))
         .qxEdge(22)
-        .opacity(account.hasLocalAccount ? 1 : 0.45)
-        .disabled(!account.hasLocalAccount)
     }
 
     @ViewBuilder
