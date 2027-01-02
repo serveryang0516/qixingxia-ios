@@ -2474,12 +2474,8 @@ final class AppModel: ObservableObject {
             log("账单请求期间产生了新结算，丢弃旧列表快照")
             return
         }
-        for index in parsed.indices {
-            if let old = bills.first(where: { $0.orderId == parsed[index].orderId }),
-               parsed[index].payUrl.isEmpty {
-                parsed[index].payUrl = old.payUrl
-            }
-        }
+        // 与 Android Bills.saveServer 一致：服务端拉回什么就存什么，
+        // 不再保留本地旧的 payUrl（支付地址由拦截页重新写回）。
         bills = parsed
         saveBills()
         refreshUnpaid()
@@ -2605,6 +2601,12 @@ final class AppModel: ObservableObject {
     }
 
     func openPayment(for bill: Bill? = nil) {
+        // 与 Android Bills.openPay 一致：没装美团就别把用户丢进没有支付入口的页面
+        guard let probe = URL(string: "imeituan://www.meituan.com/"),
+              UIApplication.shared.canOpenURL(probe) else {
+            meituanInstallPrompt = true
+            return
+        }
         statusText = "正在打开美团支付…"
         let orderId = bill?.orderId ?? unpaidOrderId
         let saved = bill ?? bills.first(where: { $0.orderId == orderId })
@@ -2646,9 +2648,17 @@ final class AppModel: ObservableObject {
         }
     }
 
+    /// 与 Android openInstallPage 一致：先走应用商店，没有商店再退美团官网
     func openMeituanInstall() {
-        guard let url = URL(string: "https://i.meituan.com/") else { return }
-        UIApplication.shared.open(url)
+        guard let store = URL(string: "itms-apps://itunes.apple.com/cn/app/id423084029") else { return }
+        UIApplication.shared.open(store, options: [:]) { [weak self] success in
+            guard !success else { return }
+            Task { @MainActor in
+                guard let web = URL(string: "https://i.meituan.com/") else { return }
+                UIApplication.shared.open(web)
+                self?.log("未打开应用商店，已退回美团官网")
+            }
+        }
     }
 
     // MARK: - 蓝牙车辆数据与日志

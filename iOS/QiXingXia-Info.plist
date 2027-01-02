@@ -22,6 +22,11 @@
 	<string>271</string>
 	<key>LSRequiresIPhoneOS</key>
 	<true/>
+	<!-- 与 Android hasMeituan 的包可见性声明一致：声明后才能用 canOpenURL 判断是否装了美团 -->
+	<key>LSApplicationQueriesSchemes</key>
+	<array>
+		<string>imeituan</string>
+	</array>
 	<key>UIBackgroundModes</key>
 	<array>
 		<string>bluetooth-central</string>
