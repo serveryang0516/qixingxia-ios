@@ -241,6 +241,20 @@ struct MainView: View {
             // 与 Android onPause 一致：后台停掉轮询与采样
             model.suspend()
         }
+        .onChange(of: account.hasLocalAccount) { active in
+            // 与 Android setAccountActive 一致：账号失效时把顶栏拉回来（账号入口要可见），
+            // 账号变成在线时如果顶栏还开着，2.5 秒后自动收起。
+            if !active, headerHidden {
+                showHeaderTemporarily()
+            } else if active, !headerHidden {
+                headerAutoHideTask?.cancel()
+                let task = DispatchWorkItem {
+                    withAnimation(.easeOut(duration: 0.2)) { headerHidden = true }
+                }
+                headerAutoHideTask = task
+                DispatchQueue.main.asyncAfter(deadline: .now() + 2.5, execute: task)
+            }
+        }
         .onChange(of: model.statusText) { value in
             presentStatusToast(value)
         }
@@ -550,9 +564,16 @@ struct MainView: View {
         }
     }
 
+    /// 与 Android collapsePanel / expandPanel 一致：收起与展开都写一条运行日志
+    private func setPanelCollapsed(_ collapsed: Bool) {
+        guard panelCollapsed != collapsed else { return }
+        withAnimation(.easeOut(duration: 0.26)) { panelCollapsed = collapsed }
+        model.log(collapsed ? "面板已收起，地图全屏" : "面板已展开")
+    }
+
     private var foldHandle: some View {
         Button {
-            withAnimation(.easeOut(duration: 0.26)) { panelCollapsed.toggle() }
+            setPanelCollapsed(!panelCollapsed)
         } label: {
             Capsule()
                 .fill(Color(red: 0xB4 / 255, green: 0xBA / 255, blue: 0xC4 / 255))
@@ -562,9 +583,7 @@ struct MainView: View {
         }
         .buttonStyle(QXPressStyle())
         .gesture(DragGesture(minimumDistance: 15).onEnded { value in
-            withAnimation(.easeOut(duration: 0.26)) {
-                panelCollapsed = value.translation.height > 0
-            }
+            setPanelCollapsed(value.translation.height > 0)
         })
         .accessibilityLabel(panelCollapsed ? "展开车辆卡片" : "收起车辆卡片")
     }
@@ -739,6 +758,9 @@ struct MainView: View {
         .padding(.top, 24)
         .background(Color.white, in: RoundedRectangle(cornerRadius: 20))
         .qxEdge(20)
+        // 与 Android card 的点击一致：轻点卡片空白处直接收起（按钮会先吃掉自己的点击）
+        .contentShape(Rectangle())
+        .onTapGesture { setPanelCollapsed(true) }
         .opacity(account.hasLocalAccount ? 1 : 0.96)
     }
 
