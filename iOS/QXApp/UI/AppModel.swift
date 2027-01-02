@@ -1295,6 +1295,8 @@ final class AppModel: ObservableObject {
                 statusText = "美团登录已失效，请重新登录"
                 return
             }
+            // 与 Android MainActivity:6159 一致：每轮未确认都记一轮，便于判断卡在第几次
+            log("query   \(attempt) 等待车辆响应 loopFlag=\(JsonScan.findField(query, "loopFlag"))")
             attempt += 1
         }
 
@@ -1306,6 +1308,7 @@ final class AppModel: ObservableObject {
                            : Date())
             lastActionAt = Date()
         }
+        log("服务端尚未确认开锁订单，App 会继续同步状态")
         statusText = "开锁结果待确认，请勿重复操作"
     }
 
