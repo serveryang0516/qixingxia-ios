@@ -1376,7 +1376,8 @@ struct BikeListSheet: View {
         // 与 Android BikeListAdapter 一致：控件之间没有统一 spacing，
         // 距离右 10、蓝牙右 4、二维码右 6、响铃无右距，逐项用 padding 还原。
         HStack(spacing: 0) {
-            VStack(alignment: .leading, spacing: 4) {
+            // 与 Android BikeListAdapter 一致：续航行上距 3
+            VStack(alignment: .leading, spacing: 3) {
                 Text("编号 " + model.bikeNumber(bike))
                     .font(.system(size: 15, weight: .bold)).foregroundColor(QXColor.text)
                     .lineLimit(1)
@@ -1392,7 +1393,9 @@ struct BikeListSheet: View {
             }
             // Android 顺序：距离 → 蓝牙图标 → 二维码 → 响铃
             if model.bleMap.supports(bikeNo: model.bikeNumber(bike), mac: bike.mac) {
-                BluetoothGlyph().frame(width: 18, height: 18)
+                // 与 Android 列表行一致：18×18 的占位里画 14pt 的图标
+                BluetoothGlyph().frame(width: 14, height: 14)
+                    .frame(width: 18, height: 18)
                     .padding(.trailing, 4)
             }
             Button {
