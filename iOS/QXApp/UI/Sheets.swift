@@ -1623,8 +1623,13 @@ struct SettingsSheet: View {
                 // 与 Android uploadBleSeenNow 一致：手动上传，不受「今天是否已上传」限制
                 Task { await model.uploadBleSeen(manual: true) }
             }
-            pill("开", active: model.bleUploadEnabled, color: QXColor.green, width: 52) { model.bleUploadEnabled = true }.padding(.leading, 6)
-            pill("关", active: !model.bleUploadEnabled, color: Color(red: 0x8A / 255, green: 0x8F / 255, blue: 0x99 / 255), width: 52) { model.bleUploadEnabled = false }.padding(.leading, 6)
+            // 与 Android SettingsDialog 一致：已处于该状态时点同一个按钮不重复提示
+            pill("开", active: model.bleUploadEnabled, color: QXColor.green, width: 52) {
+                if !model.bleUploadEnabled { model.bleUploadEnabled = true }
+            }.padding(.leading, 6)
+            pill("关", active: !model.bleUploadEnabled, color: Color(red: 0x8A / 255, green: 0x8F / 255, blue: 0x99 / 255), width: 52) {
+                if model.bleUploadEnabled { model.bleUploadEnabled = false }
+            }.padding(.leading, 6)
         }
         .padding(.horizontal, 14).padding(.vertical, 12)
         .background(QXColor.row, in: RoundedRectangle(cornerRadius: 14)).qxEdge(14).padding(.top, 10)
