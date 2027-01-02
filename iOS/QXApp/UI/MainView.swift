@@ -100,7 +100,7 @@ struct MainView: View {
                     .frame(width: 44, height: 44)
                     .contentShape(Rectangle())
             }
-            .buttonStyle(.plain)
+            .buttonStyle(QXPressStyle())
             .accessibilityLabel("选择准星附近车辆")
 
             VStack(spacing: 0) {
@@ -481,7 +481,7 @@ struct MainView: View {
                             lineWidth: 1))
                 .contentShape(Rectangle())
         }
-        .buttonStyle(.plain)
+        .buttonStyle(QXPressStyle())
     }
 
     private var compassCard: some View {
@@ -560,7 +560,7 @@ struct MainView: View {
                 .frame(width: 96, height: 28)
                 .contentShape(Rectangle())
         }
-        .buttonStyle(.plain)
+        .buttonStyle(QXPressStyle())
         .gesture(DragGesture(minimumDistance: 15).onEnded { value in
             withAnimation(.easeOut(duration: 0.26)) {
                 panelCollapsed = value.translation.height > 0
@@ -596,7 +596,7 @@ struct MainView: View {
                 .frame(width: 32, height: 32)
                 .contentShape(Rectangle())
         }
-        .buttonStyle(.plain)
+        .buttonStyle(QXPressStyle())
         .disabled(!account.hasLocalAccount || model.lastBikeNo.isEmpty)
         .opacity(account.hasLocalAccount && !model.lastBikeNo.isEmpty ? 1 : 0.45)
         .accessibilityLabel("定位上一个车辆")
@@ -612,7 +612,7 @@ struct MainView: View {
                 .frame(width: 32, height: 32)
                 .contentShape(Rectangle())
         }
-        .buttonStyle(.plain)
+        .buttonStyle(QXPressStyle())
         .disabled(!account.hasLocalAccount)
         .opacity(account.hasLocalAccount ? 1 : 0.45)
         .accessibilityLabel("回到当前位置")
@@ -700,7 +700,7 @@ struct MainView: View {
                     .background(Color.white, in: RoundedRectangle(cornerRadius: 14))
                     .qxEdge(14)
             }
-            .buttonStyle(.plain)
+            .buttonStyle(QXPressStyle())
             .disabled(model.payBlocked || !account.hasLocalAccount)
             // 与 Android setPayEntryEnabled 一致：未支付时编号输入框置灰到 0.45
             .opacity(model.payBlocked || !account.hasLocalAccount ? 0.45 : 1)
@@ -821,7 +821,7 @@ struct MainView: View {
                 .overlay(RoundedRectangle(cornerRadius: 26)
                     .stroke(QXColor.edge, lineWidth: 1))
         }
-        .buttonStyle(.plain)
+        .buttonStyle(QXPressStyle())
         .disabled(model.busy || !account.hasLocalAccount)
         .opacity(model.busy ? 0.5 : 1)
         .frame(maxWidth: .infinity)
@@ -969,6 +969,18 @@ struct MainView: View {
 struct QXNotice {
     let title: String
     let message: String
+}
+
+/// 与 Android Fx.press 一致：按下缩小到 0.94、透明度 0.72（70ms），
+/// 松开回弹到原大小（110ms）。安卓所有按钮都挂了这个反馈，这里做成统一样式。
+struct QXPressStyle: ButtonStyle {
+    func makeBody(configuration: Configuration) -> some View {
+        configuration.label
+            .scaleEffect(configuration.isPressed ? 0.94 : 1)
+            .opacity(configuration.isPressed ? 0.72 : 1)
+            .animation(.easeOut(duration: configuration.isPressed ? 0.07 : 0.11),
+                       value: configuration.isPressed)
+    }
 }
 
 /// 与 Android Fx.toast 一致：只弹一条底部气泡，不改顶部状态灯。
@@ -1273,7 +1285,7 @@ struct BikeInputDialog: View {
                             .frame(maxWidth: .infinity, alignment: .trailing)
                             .padding(.top, 8)
                     }
-                    .buttonStyle(.plain)
+                    .buttonStyle(QXPressStyle())
                 }
                 HStack(spacing: 10) {
                     Button("取消") { isPresented = false }
@@ -1329,7 +1341,7 @@ struct CheckboxToggleStyle: ToggleStyle {
                 configuration.label
             }
         }
-        .buttonStyle(.plain)
+        .buttonStyle(QXPressStyle())
     }
 }
 

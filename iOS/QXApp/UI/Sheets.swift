@@ -626,7 +626,7 @@ struct LoginSheet: View {
                 .background(value == mode ? Color.white : Color.clear,
                             in: RoundedRectangle(cornerRadius: 9)).qxEdge(9)
         }
-        .buttonStyle(.plain)
+        .buttonStyle(QXPressStyle())
     }
 
     private func inputField(placeholder: String, text: Binding<String>,
@@ -994,7 +994,7 @@ struct BleSheet: View {
                                     model.log("蓝牙列表选择 \(device.bikeNo)，查询当前位置")
                                     Task { _ = await model.locateBike(number: device.bikeNo) }
                                 } label: { bleRow(device) }
-                                .buttonStyle(.plain)
+                                .buttonStyle(QXPressStyle())
                             }
                         }
                         .padding(2)
@@ -1564,7 +1564,7 @@ struct SettingsSheet: View {
             .padding(.horizontal, 14).padding(.vertical, 12)
             .background(QXColor.row, in: RoundedRectangle(cornerRadius: 14)).qxEdge(14)
         }
-        .buttonStyle(.plain).padding(.top, 10)
+        .buttonStyle(QXPressStyle()).padding(.top, 10)
     }
 
     private var hapticRow: some View {
@@ -1652,7 +1652,7 @@ struct SettingsSheet: View {
                 .frame(width: width, height: 30)
                 .background(active ? color : Color(red: 0xF2 / 255, green: 0xF3 / 255, blue: 0xF5 / 255), in: Capsule())
                 .overlay(Capsule().stroke(QXColor.edge, lineWidth: 1))
-        }.buttonStyle(.plain)
+        }.buttonStyle(QXPressStyle())
     }
 }
 
@@ -2278,7 +2278,7 @@ struct ScanResultPanel: View {
                     .frame(maxWidth: .infinity).frame(height: 50)
                     .background(QXColor.yellow, in: RoundedRectangle(cornerRadius: 26)).qxEdge(26)
             }
-            .buttonStyle(.plain)
+            .buttonStyle(QXPressStyle())
             .padding(.top, 16)
         }
         .padding(.horizontal, 20).padding(.top, 16).padding(.bottom, 18)
