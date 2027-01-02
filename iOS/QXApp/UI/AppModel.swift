@@ -967,6 +967,12 @@ final class AppModel: ObservableObject {
         applyBikeSelection(bike, moveMap: moveMap)
     }
 
+    /// 与 Android MainActivity:355-362 的 setOnMapTouch 一致：用户重新操作地图就解除
+    /// 「刚选过车」的准星保护，否则把地图拖到别的车上压准星也选不中它。
+    func mapTouchedByUser() {
+        selectionGuardUntil = .distantPast
+    }
+
     /// 准星自动选车不能覆盖用户刚刚点选或搜索的目标。
     func autoSelectBike(_ bike: BikePin) {
         guard Date() >= selectionGuardUntil else { return }

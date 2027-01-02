@@ -27,6 +27,7 @@ struct BikeMapView: UIViewRepresentable {
     var onMapCenter: (GeoPoint) -> Void
     var onMapMetrics: (Double, Double, Double) -> Void
     var onNoBikeAtCrosshair: () -> Void
+    var onMapTouched: () -> Void
 
     func makeUIView(context: Context) -> MKMapView {
         let map = MKMapView(frame: .zero)
@@ -51,7 +52,8 @@ struct BikeMapView: UIViewRepresentable {
     func updateUIView(_ mapView: MKMapView, context: Context) {
         context.coordinator.updateCallbacks(
             onSelectBike: onSelectBike, onDropMoved: onDropMoved, onMapCenter: onMapCenter,
-            onMapMetrics: onMapMetrics, onNoBikeAtCrosshair: onNoBikeAtCrosshair)
+            onMapMetrics: onMapMetrics, onNoBikeAtCrosshair: onNoBikeAtCrosshair,
+            onMapTouched: onMapTouched)
         context.coordinator.apply(userPoint: userPoint, bikes: bikes, fences: fences,
                                   bleBikes: bleBikes, selectedDistId: selectedDistId,
                                   dropPoint: dropPoint, dropLocked: dropLocked,
@@ -62,7 +64,8 @@ struct BikeMapView: UIViewRepresentable {
 
     func makeCoordinator() -> Coordinator {
         Coordinator(onSelectBike: onSelectBike, onDropMoved: onDropMoved, onMapCenter: onMapCenter,
-                    onMapMetrics: onMapMetrics, onNoBikeAtCrosshair: onNoBikeAtCrosshair)
+                    onMapMetrics: onMapMetrics, onNoBikeAtCrosshair: onNoBikeAtCrosshair,
+                    onMapTouched: onMapTouched)
     }
 
     // MARK: - 标注
@@ -121,6 +124,7 @@ struct BikeMapView: UIViewRepresentable {
         private var onMapCenter: (GeoPoint) -> Void
         private var onMapMetrics: (Double, Double, Double) -> Void
         private var onNoBikeAtCrosshair: () -> Void
+        private var onMapTouched: () -> Void
 
         private var bikeAnnotations: [String: BikeAnnotation] = [:]
         private var dropAnnotation: DropAnnotation?
@@ -148,24 +152,28 @@ struct BikeMapView: UIViewRepresentable {
              onDropMoved: @escaping (GeoPoint) -> Void,
              onMapCenter: @escaping (GeoPoint) -> Void,
              onMapMetrics: @escaping (Double, Double, Double) -> Void,
-             onNoBikeAtCrosshair: @escaping () -> Void) {
+             onNoBikeAtCrosshair: @escaping () -> Void,
+             onMapTouched: @escaping () -> Void) {
             self.onSelectBike = onSelectBike
             self.onDropMoved = onDropMoved
             self.onMapCenter = onMapCenter
             self.onMapMetrics = onMapMetrics
             self.onNoBikeAtCrosshair = onNoBikeAtCrosshair
+            self.onMapTouched = onMapTouched
         }
 
         func updateCallbacks(onSelectBike: @escaping (BikePin, Bool) -> Void,
                              onDropMoved: @escaping (GeoPoint) -> Void,
                              onMapCenter: @escaping (GeoPoint) -> Void,
                              onMapMetrics: @escaping (Double, Double, Double) -> Void,
-                             onNoBikeAtCrosshair: @escaping () -> Void) {
+                             onNoBikeAtCrosshair: @escaping () -> Void,
+                             onMapTouched: @escaping () -> Void) {
             self.onSelectBike = onSelectBike
             self.onDropMoved = onDropMoved
             self.onMapCenter = onMapCenter
             self.onMapMetrics = onMapMetrics
             self.onNoBikeAtCrosshair = onNoBikeAtCrosshair
+            self.onMapTouched = onMapTouched
         }
 
         func apply(userPoint: GeoPoint?, bikes: [BikePin], fences: [Fence],
@@ -576,6 +584,8 @@ struct BikeMapView: UIViewRepresentable {
 
         @objc private func handleMapGesture() {
             userMovedMap = true
+            // 与 Android setOnMapTouch 一致：用户重新操作地图就解除刚选过车的准星保护
+            onMapTouched()
         }
 
         /// 红点拖动判定：落点在图标附近才接管，其余手势照常交给地图

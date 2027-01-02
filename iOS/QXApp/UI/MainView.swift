@@ -89,7 +89,8 @@ struct MainView: View {
                     model.mapWidth = width
                     model.mapHeight = height
                 },
-                onNoBikeAtCrosshair: { model.statusText = "准星附近没有车辆，拖动地图再试" }
+                onNoBikeAtCrosshair: { model.statusText = "准星附近没有车辆，拖动地图再试" },
+                onMapTouched: { model.mapTouchedByUser() }
             )
             .ignoresSafeArea()
 
