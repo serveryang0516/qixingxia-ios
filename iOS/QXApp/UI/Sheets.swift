@@ -562,7 +562,12 @@ struct LoginSheet: View {
                     // 全部丢失，再展开就是一片白（也就是“防风控页面不显示”）。
                     MeituanLoginView(controller: web, submitted: loginSubmitted,
                                      onCookie: { cookie in model.applyMeituanCookie(cookie) },
-                                     onLog: { model.log($0) })
+                                     onLog: { model.log($0) },
+                                     // 与 Android dumpState 一致：页面出现风控提示时自动展开网页
+                                     onRisk: {
+                                         if !webVisible { webVisible = true }
+                                         tip = "美团要求本人验证，请在下方网页手动完成；验证成功后会自动获取 Token"
+                                     })
                         .frame(height: webVisible ? webHeight : 60)
                         .opacity(webVisible ? 1 : 0)
                         .clipShape(RoundedRectangle(cornerRadius: 12))
@@ -789,6 +794,8 @@ struct MeituanLoginView: UIViewRepresentable {
     var submitted: Bool = false
     var onCookie: (String) -> Void
     var onLog: (String) -> Void = { _ in }
+    /// 与 Android dumpState 一致：页面被风控拦住时通知面板展开网页
+    var onRisk: () -> Void = {}
 
     /// 与 Android 端 LoginDialog 完全一致的 UA。
     /// 用 iOS 默认 Safari UA 时，美团登录页会判定为非客户端环境，直接跳下载页/风控，登录必然失败。
@@ -816,7 +823,9 @@ struct MeituanLoginView: UIViewRepresentable {
     func updateUIView(_ webView: WKWebView, context: Context) {
         context.coordinator.setSubmitted(submitted)
     }
-    func makeCoordinator() -> Coordinator { Coordinator(onCookie: onCookie, onLog: onLog) }
+    func makeCoordinator() -> Coordinator {
+        Coordinator(onCookie: onCookie, onLog: onLog, onRisk: onRisk)
+    }
     static func dismantleUIView(_ webView: WKWebView, coordinator: Coordinator) {
         coordinator.stopMonitoring()
         webView.navigationDelegate = nil
@@ -841,6 +850,7 @@ struct MeituanLoginView: UIViewRepresentable {
     final class Coordinator: NSObject, WKNavigationDelegate, WKUIDelegate {
         private let onCookie: (String) -> Void
         private let onLog: (String) -> Void
+        private let onRisk: () -> Void
         private var monitor: Timer?
         /// 与 Android LoginDialog:405-410 一致：15 秒还没拿到 onPageFinished 就提示一句，
         /// 避免网页卡住时界面毫无反馈。
@@ -854,14 +864,19 @@ struct MeituanLoginView: UIViewRepresentable {
         private var armed = false
         private var previousSignature: String?
         private var round = 0
+        /// 与 Android round%4 一致：每 4 轮（约 6 秒）抓一次页面状态做风控判断
+        private var dumpRound = 0
+        private var riskPrompted = false
 
         func setSubmitted(_ value: Bool) {
             if value { armed = true }
         }
 
-        init(onCookie: @escaping (String) -> Void, onLog: @escaping (String) -> Void) {
+        init(onCookie: @escaping (String) -> Void, onLog: @escaping (String) -> Void,
+             onRisk: @escaping () -> Void) {
             self.onCookie = onCookie
             self.onLog = onLog
+            self.onRisk = onRisk
         }
         deinit {
             monitor?.invalidate()
@@ -893,8 +908,40 @@ struct MeituanLoginView: UIViewRepresentable {
             readCookies()
             guard monitor == nil else { return }
             monitor = Timer.scheduledTimer(withTimeInterval: 1.5, repeats: true) { [weak self, weak webView] _ in
-                guard webView != nil else { self?.stopMonitoring(); return }
-                self?.readCookies()
+                guard let webView else { self?.stopMonitoring(); return }
+                guard let self else { return }
+                // 与 Android startWatch 的 round%4 一致：定期抓页面状态判断是否触发风控
+                self.dumpRound += 1
+                if self.dumpRound % 4 == 0 { self.dumpPageState(webView) }
+                self.readCookies()
+            }
+        }
+
+        /// 与 Android dumpState 一致：把页面关键信息打进日志，出现风控关键词时展开网页。
+        private func dumpPageState(_ webView: WKWebView) {
+            let js = """
+            (function(){var o={};o.url=location.href.substring(0,120);o.title=document.title;\
+            var codes=document.querySelectorAll('#codeInput,#phoneNumInput,#accountInput,#accountPwInput');\
+            o.inputs=codes.length;var v=[];for(var i=0;i<codes.length;i++){v.push(codes[i].id+'='+(codes[i].value||'').length)};\
+            o.vals=v.join(',');var b=document.getElementById('accountLogin');\
+            o.loginBtn=b?(b.tagName+'/'+(b.className||'').substring(0,20)):'null';\
+            var err=document.querySelectorAll('[class*=error],[class*=tip],[class*=warn]');var et=[];\
+            for(var j=0;j<err.length&&j<3;j++){if(err[j].innerText){et.push(err[j].innerText.substring(0,30))}};\
+            o.errs=et.join('|');o.bodyLen=(document.body&&document.body.innerText)?document.body.innerText.length:0;\
+            return JSON.stringify(o)})()
+            """
+            webView.evaluateJavaScript(js) { [weak self] value, _ in
+                guard let self else { return }
+                let text = (value as? String) ?? ""
+                if ["环境异常", "确认这是不是您本人", "本人验证"].contains(where: { text.contains($0) }) {
+                    if !self.riskPrompted {
+                        self.riskPrompted = true
+                        self.onLog("美团登录需要本人验证，已展开网页，请手动完成")
+                    }
+                    self.onRisk()
+                    return
+                }
+                self.onLog("[登录监测] \(text)")
             }
         }
 

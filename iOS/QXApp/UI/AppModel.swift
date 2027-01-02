@@ -2021,8 +2021,11 @@ final class AppModel: ObservableObject {
         for pin in pins where !pin.bikeNo.isEmpty {
             byNo[pin.bikeNo] = pin
             // 与 Android 一致：最新响应明确没有电量时，不继续把旧百分比当实时值
-            if pin.battery >= 0 { bleBatteries[pin.bikeNo] = pin.battery }
-            else { bleBatteries.removeValue(forKey: pin.bikeNo) }
+            if pin.battery >= 0 {
+                bleBatteries[pin.bikeNo] = pin.battery
+                // 与 Android fetchNearbyBattery 一致：附近接口已给电量，详情失败计数清零
+                bleBatteryTries.removeValue(forKey: pin.bikeNo)
+            } else { bleBatteries.removeValue(forKey: pin.bikeNo) }
             if let index = bikes.firstIndex(where: { $0.bikeNo == pin.bikeNo }) {
                 if pin.battery >= 0 { bikes[index].battery = pin.battery }
                 if pin.remainMileage >= 0 { bikes[index].remainMileage = pin.remainMileage }
@@ -2058,9 +2061,13 @@ final class AppModel: ObservableObject {
 
         var level = -1
         if let pin = bleServerPins[device.bikeNo], !pin.distId.isEmpty {
+            // 与 Android startBatteryWorker 一致：详情用车辆自身坐标，distance 是到当前定位的距离
             let distance = String(format: "%.0f", GeoGeometry.distanceMeters(
                 point, GeoPoint(lat: pin.lat, lng: pin.lng)))
-            level = await api.bikeDetail(distId: pin.distId, lat: lat, lng: lng, distance: distance).battery
+            level = await api.bikeDetail(distId: pin.distId,
+                                         lat: String(format: "%.7f", pin.lat),
+                                         lng: String(format: "%.7f", pin.lng),
+                                         distance: distance).battery
         } else {
             level = await api.bikeBattery(token: meituanToken, bikeNo: device.bikeNo, lat: lat, lng: lng)
         }
