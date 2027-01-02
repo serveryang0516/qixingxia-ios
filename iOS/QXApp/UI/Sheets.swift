@@ -2292,34 +2292,40 @@ struct ScanSheet: View {
             withAnimation(.linear(duration: 2.2).repeatForever(autoreverses: false)) { lineProgress = 1 }
         }
         .onDisappear { scanner.stop() }
-        .sheet(isPresented: $showAlbum) {
-            ImagePicker { image in
-                showAlbum = false
-                guard let image else {
-                    // 取消选图后恢复实时识别，避免相机停在暂停状态。
+        // 与 Android ScanActivity.buildAlbumDialog 一致：用自绘的三列缩略图面板选图，
+        // 不再调系统 UIImagePickerController（安卓也没有系统相册界面）。
+        .overlay {
+            if showAlbum {
+                AlbumPickerSheet(onClose: {
+                    showAlbum = false
                     if pendingBikeNo.isEmpty {
                         scanner.resumeAnalysis()
                         scanner.setHint("将二维码放入框内，即可自动识别")
                         tipSub = "也可以点「相册」，识别相册里的二维码截图"
                     }
-                    return
-                }
-                albumBusy = true
-                Task {
-                    let payload = await scanner.recognize(image); albumBusy = false
-                    if let payload {
-                        handlePayload(payload)
-                    } else if image.cgImage == nil {
-                        // 与 Android ScanActivity 一致：图片本身读不出来时单独提示
-                        scanner.setHint("图片读取失败")
-                        tipSub = "换一张图片或重新截取二维码"
-                        if pendingBikeNo.isEmpty { scanner.resumeAnalysis() }
-                    } else {
-                        scanner.setHint("没识别到二维码")
-                        tipSub = "把二维码截大一点、不要模糊，再试一次"
-                        if pendingBikeNo.isEmpty { scanner.resumeAnalysis() }
-                    }
-                }
+                }, onPick: { image in
+                    showAlbum = false
+                    handleAlbumImage(image)
+                })
+            }
+        }
+    }
+
+    private func handleAlbumImage(_ image: UIImage) {
+        albumBusy = true
+        Task {
+            let payload = await scanner.recognize(image); albumBusy = false
+            if let payload {
+                handlePayload(payload)
+            } else if image.cgImage == nil {
+                // 与 Android ScanActivity 一致：图片本身读不出来时单独提示
+                scanner.setHint("图片读取失败")
+                tipSub = "换一张图片或重新截取二维码"
+                if pendingBikeNo.isEmpty { scanner.resumeAnalysis() }
+            } else {
+                scanner.setHint("没识别到二维码")
+                tipSub = "把二维码截大一点、不要模糊，再试一次"
+                if pendingBikeNo.isEmpty { scanner.resumeAnalysis() }
             }
         }
     }
@@ -2364,8 +2370,19 @@ struct ScanSheet: View {
 
     private func openAlbum() {
         let status = PHPhotoLibrary.authorizationStatus(for: .readWrite)
-        if status == .authorized || status == .limited,
-           PHAsset.fetchAssets(with: .image, options: nil).count == 0 {
+        // 与 Android pickImage 一致：没授权先申请，拒绝时给明确提示，不弹空白面板
+        if status == .notDetermined {
+            PHPhotoLibrary.requestAuthorization(for: .readWrite) { _ in
+                DispatchQueue.main.async { openAlbum() }
+            }
+            return
+        }
+        guard status == .authorized || status == .limited else {
+            scanner.setHint("需要相册权限")
+            tipSub = "请在系统设置里允许访问照片后重试"
+            return
+        }
+        if PHAsset.fetchAssets(with: .image, options: nil).count == 0 {
             scanner.setHint("相册里没有图片")
             tipSub = "请在系统相册保存二维码截图后重试"
             return
@@ -2598,24 +2615,102 @@ struct ScanCorners: Shape {
     }
 }
 
-struct ImagePicker: UIViewControllerRepresentable {
-    var onImage: (UIImage?) -> Void
+/// 与 Android ScanActivity.buildAlbumDialog 逐参数一致的相册选图面板：
+/// 宽 92%、r20、padding 16/14/16/10、标题 16 粗「选择二维码图片」+ ✕ 30、
+/// 副标题 11 号 `#979AA3`（上 6 下 10）、三列固定格子（间距 8、圆角 10、底色 `#F2F3F5`）、
+/// 列表高 330、dim 0.5，最多取最近 60 张。
+struct AlbumPickerSheet: View {
+    var onClose: () -> Void
+    var onPick: (UIImage) -> Void
 
-    func makeUIViewController(context: Context) -> UIImagePickerController {
-        let picker = UIImagePickerController(); picker.sourceType = .photoLibrary; picker.delegate = context.coordinator; return picker
+    @State private var assets: [PHAsset] = []
+    @State private var thumbs: [String: UIImage] = [:]
+
+    private var cell: CGFloat {
+        max(72, (UIScreen.main.bounds.width * 0.92 - 32 - 16) / 3)
     }
-    func updateUIViewController(_ uiViewController: UIImagePickerController, context: Context) {}
-    func makeCoordinator() -> Coordinator { Coordinator(onImage: onImage) }
 
-    final class Coordinator: NSObject, UIImagePickerControllerDelegate, UINavigationControllerDelegate {
-        private let onImage: (UIImage?) -> Void
-        init(onImage: @escaping (UIImage?) -> Void) { self.onImage = onImage }
-        func imagePickerController(_ picker: UIImagePickerController, didFinishPickingMediaWithInfo info: [UIImagePickerController.InfoKey: Any]) {
-            let image = info[.editedImage] as? UIImage ?? info[.originalImage] as? UIImage
-            picker.dismiss(animated: true) { self.onImage(image) }
+    var body: some View {
+        AndroidDialog(widthRatio: 0.92, dim: 0.5) {
+            VStack(spacing: 0) {
+                HStack {
+                    Text("选择二维码图片").font(.system(size: 16, weight: .bold)).foregroundColor(QXColor.text)
+                    Spacer()
+                    Button(action: onClose) {
+                        Text("✕").font(.system(size: 15))
+                            .foregroundColor(Color(red: 0x5B / 255, green: 0x5F / 255, blue: 0x69 / 255))
+                            .frame(width: 30, height: 30)
+                            .background(Color(red: 0xF5 / 255, green: 0xF6 / 255, blue: 0xF8 / 255), in: Circle())
+                            .overlay(Circle().stroke(QXColor.edge, lineWidth: 1))
+                    }
+                }
+                Text("最近拍摄在前 · 点一张图片自动识别美团单车二维码")
+                    .font(.system(size: 11)).foregroundColor(QXColor.sub)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .padding(.top, 6).padding(.bottom, 10)
+                ScrollView(showsIndicators: false) {
+                    LazyVGrid(columns: Array(repeating: GridItem(.fixed(cell), spacing: 8), count: 3),
+                              spacing: 8) {
+                        ForEach(assets, id: \.localIdentifier) { asset in
+                            Button {
+                                pick(asset)
+                            } label: {
+                                Group {
+                                    if let image = thumbs[asset.localIdentifier] {
+                                        Image(uiImage: image).resizable().scaledToFill()
+                                    } else {
+                                        Color(red: 0xF2 / 255, green: 0xF3 / 255, blue: 0xF5 / 255)
+                                    }
+                                }
+                                .frame(width: cell, height: cell)
+                                .clipShape(RoundedRectangle(cornerRadius: 10))
+                                .overlay(RoundedRectangle(cornerRadius: 10).stroke(QXColor.edge, lineWidth: 1))
+                            }
+                            .buttonStyle(QXPressStyle())
+                            .onAppear { loadThumb(asset) }
+                        }
+                    }
+                }
+                .frame(height: 330)
+            }
+            .padding(.horizontal, 16).padding(.top, 14).padding(.bottom, 10)
         }
-        func imagePickerControllerDidCancel(_ picker: UIImagePickerController) {
-            picker.dismiss(animated: true) { self.onImage(nil) }
+        .onAppear(perform: loadAssets)
+    }
+
+    private func loadAssets() {
+        let options = PHFetchOptions()
+        options.sortDescriptors = [NSSortDescriptor(key: "creationDate", ascending: false)]
+        options.fetchLimit = 60
+        let result = PHAsset.fetchAssets(with: .image, options: options)
+        var list: [PHAsset] = []
+        result.enumerateObjects { asset, _, _ in list.append(asset) }
+        assets = list
+    }
+
+    private func loadThumb(_ asset: PHAsset) {
+        guard thumbs[asset.localIdentifier] == nil else { return }
+        let options = PHImageRequestOptions()
+        options.deliveryMode = .fastFormat
+        options.resizeMode = .fast
+        options.isNetworkAccessAllowed = false
+        PHImageManager.default().requestImage(for: asset, targetSize: CGSize(width: 240, height: 240),
+                                             contentMode: .aspectFill, options: options) { image, _ in
+            guard let image else { return }
+            DispatchQueue.main.async { thumbs[asset.localIdentifier] = image }
+        }
+    }
+
+    private func pick(_ asset: PHAsset) {
+        let options = PHImageRequestOptions()
+        options.deliveryMode = .highQualityFormat
+        options.isNetworkAccessAllowed = true
+        PHImageManager.default().requestImageDataAndOrientation(for: asset, options: options) { data, _, _, _ in
+            let image = data.flatMap { UIImage(data: $0) }
+            DispatchQueue.main.async {
+                guard let image else { onClose(); return }
+                onPick(image)
+            }
         }
     }
 }
