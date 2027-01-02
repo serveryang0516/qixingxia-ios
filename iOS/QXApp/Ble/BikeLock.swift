@@ -317,12 +317,12 @@ final class BikeLock: NSObject, ObservableObject {
         // 与 Android 一致：连接刚建立时 MTU 协商可能还没落地，最多等 600ms；
         // 等不到就按 20 字节分片继续，不再空等。
         var maxWrite = peripheral.maximumWriteValueLength(for: .withResponse)
-        var waited = 0
-        while maxWrite <= 20, waited < 12 {
+        var mtuWaited = 0
+        while maxWrite <= 20, mtuWaited < 12 {
             try? await Task.sleep(nanoseconds: 50_000_000)
             guard generation == connectionGeneration else { return false }
             maxWrite = peripheral.maximumWriteValueLength(for: .withResponse)
-            waited += 1
+            mtuWaited += 1
         }
         // Android 的 MTU 是「ATT 头部 + 有效载荷」，这里反推出等效 MTU 供分片函数复用
         let mtu = max(23, maxWrite + 3)

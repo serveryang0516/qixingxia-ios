@@ -407,9 +407,9 @@ struct AccountInfoSheet: View {
             title: "骑行侠账号",
             message: "账号：\(account.username.isEmpty ? "-" : account.username)\n有效期至：\(expiryText)",
             primary: "关闭", secondary: "退出账号",
+            onDim: { dismiss() },
             onPrimary: { dismiss() },
-            onSecondary: { account.logout(); dismiss() },
-            onDim: { dismiss() })
+            onSecondary: { account.logout(); dismiss() })
     }
 
     private var expiryText: String {

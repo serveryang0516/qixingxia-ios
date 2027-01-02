@@ -3041,7 +3041,7 @@ final class AppModel: ObservableObject {
             guard let self else { return }
             self.settlementSubtitle = "还车完成"
             try? await Task.sleep(nanoseconds: 2_500_000_000)
-            guard let self, !self.hasActiveOrder else { return }
+            guard !self.hasActiveOrder else { return }
             self.settlementRowVisible = false
         }
     }
