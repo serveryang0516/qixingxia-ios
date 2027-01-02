@@ -478,6 +478,8 @@ struct LoginSheet: View {
     /// 登录页默认收起成 60pt 透明条，只在风控需要人工操作时才展开。
     @State private var webVisible = false
     @State private var showReset = false
+    /// 与 Android LoginDialog.loginSubmitted 一致：点过登录按钮后 Cookie 监测才自动验证
+    @State private var loginSubmitted = false
     @State private var countdownTask: Task<Void, Never>?
     /// 内容真实高度：竖屏贴合内容（与安卓 sizeDialog 竖屏 WRAP_CONTENT 一致）
     @State private var contentHeight: CGFloat = 0
@@ -555,7 +557,7 @@ struct LoginSheet: View {
                     // 与 Android toggleWebVisible 一致：收起时只把高度压到 60pt 并透明，
                     // 不把视图从层级里摘掉。摘掉会重建 WKWebView，登录态和页面里的脚本
                     // 全部丢失，再展开就是一片白（也就是“防风控页面不显示”）。
-                    MeituanLoginView(controller: web,
+                    MeituanLoginView(controller: web, submitted: loginSubmitted,
                                      onCookie: { cookie in model.applyMeituanCookie(cookie) },
                                      onLog: { model.log($0) })
                         .frame(height: webVisible ? webHeight : 60)
@@ -731,6 +733,7 @@ struct LoginSheet: View {
         }
         let result = await web.run(script)
         model.log("提交登录 → \(String(result.prefix(50)))")
+        if result.contains("SUBMIT") { loginSubmitted = true }
         // 与 Android 一致：命中风控关键词时展开网页，等待人工完成本人验证
         let risk = ["环境异常", "确认这是不是您本人", "本人验证"].contains { result.contains($0) }
         if risk {
@@ -773,6 +776,8 @@ struct LoginSheet: View {
 
 struct MeituanLoginView: UIViewRepresentable {
     var controller: LoginWebController?
+    /// 与 Android LoginDialog.loginSubmitted 一致：用户点过登录按钮才允许自动验证候选 Token
+    var submitted: Bool = false
     var onCookie: (String) -> Void
     var onLog: (String) -> Void = { _ in }
 
@@ -799,7 +804,9 @@ struct MeituanLoginView: UIViewRepresentable {
         return webView
     }
 
-    func updateUIView(_ webView: WKWebView, context: Context) {}
+    func updateUIView(_ webView: WKWebView, context: Context) {
+        context.coordinator.setSubmitted(submitted)
+    }
     func makeCoordinator() -> Coordinator { Coordinator(onCookie: onCookie, onLog: onLog) }
     static func dismantleUIView(_ webView: WKWebView, coordinator: Coordinator) {
         coordinator.stopMonitoring()
@@ -829,6 +836,15 @@ struct MeituanLoginView: UIViewRepresentable {
         private var lastSignature = ""
         private var lastAttempt = Date.distantPast
         private var active = true
+        /// 与 Android LoginDialog 一致：打开旧页面不直接验证，只有用户提交过登录
+        /// 或候选 Cookie 新增/替换后才自动验证，避免一打开登录页就被判“登录态验证失败”。
+        private var armed = false
+        private var previousSignature: String?
+        private var round = 0
+
+        func setSubmitted(_ value: Bool) {
+            if value { armed = true }
+        }
 
         init(onCookie: @escaping (String) -> Void, onLog: @escaping (String) -> Void) {
             self.onCookie = onCookie
@@ -928,6 +944,17 @@ struct MeituanLoginView: UIViewRepresentable {
                 guard !signature.isEmpty else { return }
                 DispatchQueue.main.async {
                     guard self.active else { return }
+                    self.round += 1
+                    // 与 Android 一致：首轮只记录基线，候选新增或替换才算“用户完成了登录”
+                    if signature != self.previousSignature {
+                        if self.previousSignature != nil { self.armed = true }
+                        self.previousSignature = signature
+                    }
+                    if self.round % 8 == 0 {
+                        let plausible = MeituanApi.probeCandidates(cookie: header).count
+                        self.onLog("登录监测：Cookie 候选 \(candidates.count) 个，待验证 \(plausible) 个")
+                    }
+                    guard self.armed else { return }
                     let now = Date()
                     guard signature != self.lastSignature || now.timeIntervalSince(self.lastAttempt) >= 10 else { return }
                     self.lastSignature = signature
