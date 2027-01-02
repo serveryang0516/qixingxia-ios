@@ -550,7 +550,8 @@ struct LoginSheet: View {
                     // 与 Android LoginDialog:315-329 一致：退出登录是登录按钮下方的独立整行，未登录时同样显示
                     Button {
                         model.clearMeituanLogin()
-                        model.setStatus("已退出登录，Token 已清除", .normal)
+                        // 与 Android LoginDialog 一致：退出提示走气泡（登录页盖住状态灯）
+                        model.showToast("已退出登录，Token 已清除")
                         MeituanLoginView.clearMeituanCookies { dismiss() }
                     } label: {
                         Text("退出登录").font(.system(size: 13)).foregroundColor(QXColor.sub)
@@ -1068,7 +1069,8 @@ struct BleSheet: View {
                                     // 与 Android MainActivity:2381-2391 一致：只有 10 位编号才直查车辆位置，
                                     // 其余只提示，不写入编号框、不当成有效选择。
                                     guard device.bikeNo.count == 10 else {
-                                        model.setStatus("该车没有可用于直查的 10 位编号", .normal)
+                                        // 与 Android BleDialog.onPick 一致：提示走气泡
+                                        model.showToast("该车没有可用于直查的 10 位编号")
                                         return
                                     }
                                     model.log("蓝牙列表选择 \(device.bikeNo)，查询当前位置")
@@ -1393,9 +1395,9 @@ struct BikeListSheet: View {
             }
             Button {
                 let number = bike.bikeNo.isEmpty ? bike.distId : bike.bikeNo
-                // 与 Android 一致：非 10 位编号不打开二维码弹窗
+                // 与 Android 一致：非 10 位编号不打开二维码弹窗（提示走气泡，列表页盖住状态灯）
                 guard number.count == 10, number.isASCIIDigits else {
-                    model.setStatus("该车辆编号无效，无法生成二维码", .error)
+                    model.showToast("该车辆编号无效，无法生成二维码")
                     return
                 }
                 qrBikeNo = number
@@ -1410,7 +1412,7 @@ struct BikeListSheet: View {
                 model.selectBike(bike)
                 // 与 Android 一致：未登录不发送响铃指令
                 guard !model.meituanToken.isEmpty else {
-                    model.setStatus("未登录，无法响铃", .error)
+                    model.showToast("未登录，无法响铃")
                     model.log("响铃失败：未获取 Token")
                     return
                 }
@@ -1434,7 +1436,7 @@ struct BikeListSheet: View {
 
     private func locateBike(_ bike: BikePin) {
         guard bike.bikeNo.count == 10 else {
-            model.setStatus("该车没有可用于直查的 10 位编号", .normal)
+            model.showToast("该车没有可用于直查的 10 位编号")
             return
         }
         model.addSearchHistory(bike.bikeNo)
@@ -1475,7 +1477,7 @@ struct BikeListSheet: View {
         } else {
             // 与 Android 一致：没有匹配时把筛选设成输入值，列表显示「没有匹配」
             query = value
-            model.setStatus("附近没有匹配「\(value)」的车辆", .error)
+            model.showToast("附近没有匹配「\(value)」的车辆")
             model.log("搜索 \(value)：附近未找到")
         }
     }
@@ -2363,18 +2365,29 @@ struct ScanSheet: View {
     private func confirmResult() {
         guard !pendingBikeNo.isEmpty else { return }
         let bikeNo = pendingBikeNo
+        // 与 Android MainActivity.onScanResult 的 validBike 一致：非 6~12 位纯数字不写入编号框
+        guard (6...12).contains(bikeNo.count), bikeNo.isASCIIDigits else {
+            model.log("扫码结果无效，未查询位置")
+            model.showToast("未识别到有效车辆编号，请重新扫码")
+            pendingBikeNo = ""
+            resultCollapsed = true
+            scanner.setHint("未识别二维码")
+            tipSub = "只支持美团单车车身上的二维码"
+            scanner.resumeAnalysis()
+            return
+        }
         UIPasteboard.general.string = bikeNo
         model.inputBikeNo = bikeNo
         Settings.set("pinned_bike", bikeNo)
         scanner.stop()
         dismiss()
-        model.setStatus("扫码成功，正在查询车辆位置", .ok)
+        model.showToast("扫码成功，正在查询车辆位置")
         model.log("扫码得到车牌 \(bikeNo)，先查询车辆位置")
         if bikeNo.count == 10 {
             Task { await model.locateBike(number: bikeNo) }
         } else {
             model.log("扫码编号 \(bikeNo) 不是 10 位，暂不支持位置直查")
-            model.setStatus("该编号暂不支持位置直查，可核对后手动操作", .error)
+            model.showToast("该编号暂不支持位置直查，可核对后手动操作")
         }
     }
 
