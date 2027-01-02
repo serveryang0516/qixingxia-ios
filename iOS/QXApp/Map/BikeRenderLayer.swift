@@ -232,6 +232,13 @@ final class BikeRenderLayer: UIView {
         return CGPoint(x: screen.x + offsetX, y: screen.y + offsetY)
             .applying(transform.inverted())
     }
+
+    /// 运行日志用：排查「车没画出来」时看这一行就够
+    var debugSummary: String {
+        let size = frame.size
+        return "车辆层 \(Int(size.width))x\(Int(size.height))，图标 \(items.count) 个，"
+            + "车 \(bikes.count) 辆，基准 \(baseValid ? "已校准" : "未校准")"
+    }
 }
 
 #endif

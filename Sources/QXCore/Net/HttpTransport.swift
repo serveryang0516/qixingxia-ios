@@ -49,7 +49,7 @@ import FoundationNetworking
 public final class URLSessionTransport: HttpTransport {
 
     private static let sessionCount = 8
-    private static let connectionsPerSession = 4
+    private static let connectionsPerSession = 6
 
     private let sessions: [URLSession]
     private let indexLock = NSLock()
@@ -63,7 +63,8 @@ public final class URLSessionTransport: HttpTransport {
         let config = URLSessionConfiguration.default
         config.httpShouldUsePipelining = false
         config.requestCachePolicy = .reloadIgnoringLocalCacheData
-        // 每个 session 最多 4 条连接，8 个 session 合计 32，与 Android 端 32 线程池对齐。
+        // 每个 session 最多 6 条连接，8 个 session 合计 48：
+        // 采样网格加密到 40×40 后需要更高并发，才能在可接受时间内铺满一屏。
         config.httpMaximumConnectionsPerHost = connectionsPerSession
         // Android 是 connectTimeout 6s + readTimeout N 秒；这里给每个请求 6+N 的总预算
         config.timeoutIntervalForRequest = 30

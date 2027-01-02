@@ -31,6 +31,8 @@ struct AppMapView: View {
     var onMapTouched: () -> Void
     /// 与 Android enableTapToPlaceDrop 一致：点地图只提示，不移动还车点。
     var onMapTapped: () -> Void
+    /// 地图层排查用日志（写进 AppModel 的运行日志）
+    var onLog: (String) -> Void = { _ in }
 
     var body: some View {
         #if canImport(MAMapKit)
@@ -54,7 +56,8 @@ struct AppMapView: View {
             onMapMetrics: onMapMetrics,
             onNoBikeAtCrosshair: onNoBikeAtCrosshair,
             onMapTouched: onMapTouched,
-            onMapTapped: onMapTapped
+            onMapTapped: onMapTapped,
+            onLog: onLog
         )
         #else
         BikeMapView(
@@ -132,6 +135,7 @@ struct AMapBikeMapView: UIViewRepresentable {
     var onMapTouched: () -> Void
     /// 与 Android enableTapToPlaceDrop 一致：点地图只提示，不移动还车点。
     var onMapTapped: () -> Void
+    var onLog: (String) -> Void = { _ in }
 
     func makeUIView(context: Context) -> MAMapView {
         AMapBridge.configureIfNeeded()
@@ -156,7 +160,10 @@ struct AMapBikeMapView: UIViewRepresentable {
         // 车辆层要比地图大一圈（拖动余量），所以地图本身不能裁掉超出部分
         map.clipsToBounds = false
         let bikesLayer = BikeRenderLayer(frame: .zero)
-        map.insertSubview(bikesLayer, at: 0)
+        // 高德把地图瓦片画在自己的第一个子视图里，annotation 视图在其上层。
+        // 车辆层必须夹在两者之间：插到索引 0 会被瓦片整片盖住（车全部看不见），
+        // 加到最上层又会盖住红点 / P 点 / 我的位置。
+        map.insertSubview(bikesLayer, at: min(1, map.subviews.count))
         context.coordinator.renderLayer = bikesLayer
         context.coordinator.mapView = map
         context.coordinator.attachGestures(to: map)
@@ -167,7 +174,7 @@ struct AMapBikeMapView: UIViewRepresentable {
         context.coordinator.updateCallbacks(
             onSelectBike: onSelectBike, onDropMoved: onDropMoved, onMapCenter: onMapCenter,
             onMapMetrics: onMapMetrics, onNoBikeAtCrosshair: onNoBikeAtCrosshair,
-            onMapTouched: onMapTouched, onMapTapped: onMapTapped)
+            onMapTouched: onMapTouched, onMapTapped: onMapTapped, onLog: onLog)
         context.coordinator.apply(userPoint: userPoint, bikes: bikes, fences: fences,
                                   bleBikes: bleBikes, bikeRenderVersion: bikeRenderVersion,
                                   selectedDistId: selectedDistId,
@@ -180,7 +187,7 @@ struct AMapBikeMapView: UIViewRepresentable {
     func makeCoordinator() -> Coordinator {
         Coordinator(onSelectBike: onSelectBike, onDropMoved: onDropMoved, onMapCenter: onMapCenter,
                     onMapMetrics: onMapMetrics, onNoBikeAtCrosshair: onNoBikeAtCrosshair,
-                    onMapTouched: onMapTouched, onMapTapped: onMapTapped)
+                    onMapTouched: onMapTouched, onMapTapped: onMapTapped, onLog: onLog)
     }
 
     static var initialRegion: MACoordinateRegion {
@@ -202,9 +209,11 @@ struct AMapBikeMapView: UIViewRepresentable {
         private var onNoBikeAtCrosshair: () -> Void
         private var onMapTouched: () -> Void
         private var onMapTapped: () -> Void
+        private var onLog: (String) -> Void
 
         /// 车辆渲染层：屏幕上的车全部由这一层批量绘制（上万辆也不卡）
         var renderLayer: BikeRenderLayer?
+        private var loggedLayerDebug = false
         private var dropAnnotation: MAPointAnnotation?
         private var meAnnotation: MAPointAnnotation?
         private var parkingAnnotations: [MAPointAnnotation] = []
@@ -246,7 +255,8 @@ struct AMapBikeMapView: UIViewRepresentable {
              onMapMetrics: @escaping (Double, Double, Double) -> Void,
              onNoBikeAtCrosshair: @escaping () -> Void,
              onMapTouched: @escaping () -> Void,
-             onMapTapped: @escaping () -> Void) {
+             onMapTapped: @escaping () -> Void,
+             onLog: @escaping (String) -> Void) {
             self.onSelectBike = onSelectBike
             self.onDropMoved = onDropMoved
             self.onMapCenter = onMapCenter
@@ -254,6 +264,7 @@ struct AMapBikeMapView: UIViewRepresentable {
             self.onNoBikeAtCrosshair = onNoBikeAtCrosshair
             self.onMapTouched = onMapTouched
             self.onMapTapped = onMapTapped
+            self.onLog = onLog
         }
 
         func updateCallbacks(onSelectBike: @escaping (BikePin, Bool) -> Void,
@@ -262,7 +273,8 @@ struct AMapBikeMapView: UIViewRepresentable {
                              onMapMetrics: @escaping (Double, Double, Double) -> Void,
                              onNoBikeAtCrosshair: @escaping () -> Void,
                              onMapTouched: @escaping () -> Void,
-                             onMapTapped: @escaping () -> Void) {
+                             onMapTapped: @escaping () -> Void,
+                             onLog: @escaping (String) -> Void) {
             self.onSelectBike = onSelectBike
             self.onDropMoved = onDropMoved
             self.onMapCenter = onMapCenter
@@ -270,6 +282,7 @@ struct AMapBikeMapView: UIViewRepresentable {
             self.onNoBikeAtCrosshair = onNoBikeAtCrosshair
             self.onMapTouched = onMapTouched
             self.onMapTapped = onMapTapped
+            self.onLog = onLog
         }
 
         func apply(userPoint: GeoPoint?, bikes: [BikePin], fences: [Fence],
@@ -372,6 +385,13 @@ struct AMapBikeMapView: UIViewRepresentable {
             if signature != lastBikesSignature {
                 lastBikesSignature = signature
                 layer.update(bikes: bikes, bleBikes: bleBikes, selectedDistId: selectedDistId)
+                // 第一轮采样后把渲染层的实际尺寸/图标数写进日志：
+                // 万一车辆又看不见，直接看这行就能判断是「没画」还是「被盖住」。
+                if !loggedLayerDebug {
+                    loggedLayerDebug = true
+                    onLog("地图车辆层：" + layer.debugSummary
+                          + "，地图子视图 \(mapView.subviews.count) 个")
+                }
             }
             // 与 Android 相机变化后的三次补判一致：车是采样回来才上屏的，
             // 手势结束时准星下面可能还没有图标，车辆数据到位后再判一次才是真正的「压到即选中」。

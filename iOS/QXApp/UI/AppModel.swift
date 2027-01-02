@@ -856,10 +856,10 @@ final class AppModel: ObservableObject {
         let cosLat = max(0.01, cos(point.lat * .pi / 180))
         let metersPerPixel = 156543.03392 * cosLat / pow(2, mapZoom)
         let span = max(width, height) * metersPerPixel
-        // 采样网格按 170 米铺满整个可视范围，最多 28×28 个点。
+        // 采样网格按 120 米铺满整个可视范围，最多 40×40 个点。
         // 每个采样点接口只返回附近十几辆，点太稀就只能捞到其中一小部分，
         // 屏幕里的车自然显示不全（旧口径 90 米 / 最多 18×18，实际点距 280 米）。
-        let n = min(28, max(8, Int(ceil(span / 170)) + 1))
+        let n = min(40, max(10, Int(ceil(span / 120)) + 1))
         let half = n / 2
         let lo = -half, hi = n - 1 - half
         let denominator = Double(max(1, n - 1))
@@ -874,8 +874,8 @@ final class AppModel: ObservableObject {
         }
 
         let api = self.api
-        // 与 Android GridSampler 的 FETCH_MAX=32 一致：32 路并发滑动窗口。
-        let maxConcurrent = 32
+        // 48 路并发滑动窗口（HttpTransport 8 个 session × 6 条连接）
+        let maxConcurrent = 48
         var values = [String](repeating: "", count: points.count)
         var nextIndex = 0
         await withTaskGroup(of: (Int, String).self) { group in
@@ -972,8 +972,11 @@ final class AppModel: ObservableObject {
         // 带上耗时和请求数：用户反馈「挪一下要等很久」时，可直接从日志判断
         // 时间花在网络上还是排在队列里，不必再猜。
         let cost = String(format: "%.1f", Date().timeIntervalSince(startedAt))
+        // 「回包条数」与「累计」分开打：前者是服务端到底给了多少，
+        // 后者是去重后留下多少，能直接看出是接口给得少还是网格太稀重复太多。
+        let rawTotal = parsed.reduce(0) { $0 + $1.1.count }
         log("采样完成：显示 \(bikes.count) 辆，累计 \(bikeInventory.count) 辆，"
-            + "耗时 \(cost) 秒 / \(points.count) 个点")
+            + "回包 \(rawTotal) 条 / \(points.count) 个点，耗时 \(cost) 秒")
         lock.refreshBatteries()
     }
 
