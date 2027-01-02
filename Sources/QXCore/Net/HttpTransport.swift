@@ -48,7 +48,7 @@ import FoundationNetworking
 /// 总并发仍是 32，与 Android 的 32 连接并发等价。
 public final class URLSessionTransport: HttpTransport {
 
-    private static let sessionCount = 8
+    private static let sessionCount = 12
     private static let connectionsPerSession = 8
 
     private let sessions: [URLSession]
@@ -63,8 +63,8 @@ public final class URLSessionTransport: HttpTransport {
         let config = URLSessionConfiguration.default
         config.httpShouldUsePipelining = false
         config.requestCachePolicy = .reloadIgnoringLocalCacheData
-        // 每个 session 最多 8 条连接，8 个 session 合计 64：
-        // 采样要一次把整屏网格点全部并发打出去，不做排队。
+        // 每个 session 最多 8 条连接，12 个 session 合计 96：
+        // 采样要一次把整屏 3000+ 个网格点全部并发打出去，不做排队。
         config.httpMaximumConnectionsPerHost = connectionsPerSession
         // Android 是 connectTimeout 6s + readTimeout N 秒；这里给每个请求 6+N 的总预算
         config.timeoutIntervalForRequest = 30
