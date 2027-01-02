@@ -699,9 +699,9 @@ enum MapArt {
 
     static func bike(pin: BikePin, selected: Bool, count: Int, ble: Bool) -> UIImage {
         if count > 1 { return cluster(count: count) }
-        // 外观只由电量、选中、蓝牙决定（车号后四位已拆成独立的编码牌图层）；
-        // 每次采样都对上千辆车重绘图标会明显掉帧，这里按外观缓存。
-        let key = "\(pin.battery)|\(selected)|\(ble)" as NSString
+        // 外观由电量、电量等级标记、选中、蓝牙决定（车号后四位已拆成独立的编码牌图层）；
+        // Android PinFactory 里 flag==1 会强制红色，缓存键必须带上它，否则同电量的另一辆车会串色。
+        let key = "\(pin.battery)|\(pin.batteryFlag)|\(selected)|\(ble)" as NSString
         if let cached = bikeCache.object(forKey: key) { return cached }
         let image = renderBike(pin: pin, selected: selected, ble: ble)
         bikeCache.setObject(image, forKey: key)
@@ -713,7 +713,7 @@ enum MapArt {
         let base = bike(pin: pin, selected: selected, count: count, ble: ble)
         let suffix = pin.bikeNo.count >= 4 ? String(pin.bikeNo.suffix(4)) : ""
         guard count <= 1, !suffix.isEmpty else { return base }
-        let key = "w\(pin.battery)|\(selected)|\(ble)|\(suffix)" as NSString
+        let key = "w\(pin.battery)|\(pin.batteryFlag)|\(selected)|\(ble)|\(suffix)" as NSString
         if let cached = bikeCache.object(forKey: key) { return cached }
         let size = CGSize(width: 32, height: 42.67)
         let image = UIGraphicsImageRenderer(size: size).image { _ in

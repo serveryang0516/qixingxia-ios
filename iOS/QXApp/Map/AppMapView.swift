@@ -209,7 +209,8 @@ struct AMapBikeMapView: UIViewRepresentable {
 
         static func appearanceKey(bike: BikePin, selected: Bool, flagged: Bool, count: Int) -> String {
             let suffix = bike.bikeNo.count >= 4 ? String(bike.bikeNo.suffix(4)) : ""
-            return "\(bike.battery)|\(selected ? 1 : 0)|\(flagged ? 1 : 0)|\(count)|\(suffix)"
+            // batteryFlag==1 会让电量条强制变红（Android PinFactory.bike），外观指纹必须带上
+            return "\(bike.battery)|\(bike.batteryFlag)|\(selected ? 1 : 0)|\(flagged ? 1 : 0)|\(count)|\(suffix)"
         }
         private var dropAnnotation: MAPointAnnotation?
         private var meAnnotation: MAPointAnnotation?

@@ -1316,18 +1316,25 @@ final class AppModel: ObservableObject {
             return
         }
         guard MeituanApi.isTokenValidResponse(check) else {
+            let msg = self.actionError(check, fallback: "车辆校验未通过", expectedToken: token)
+            setStatus(msg, .error)
+            // 与 Android doUnlockAfterAccount:6027 一致：失败原因写进运行日志
+            log("开锁中止：" + msg)
             if checkCode == "607" {
                 // 607 是美团自己的欠费拦截：立刻复查账单，让入口切成支付。
                 log("复查未支付账单")
                 lastBillsAt = .distantPast
                 Task { await self.loadBills(showBusy: false) }
             }
-            statusText = self.actionError(check, fallback: "车辆校验未通过", expectedToken: token); statusTone = .error
             return
         }
 
         if MeituanApi.hasUnlockBikeMismatch(check, requestedBike: bikeNo) {
+            var returned = JsonScan.findField(check, "bikeNo")
+            if returned.count != 10 || !returned.isASCIIDigits { returned = JsonScan.findField(check, "bikeId") }
             setStatus("车辆校验不一致，已停止开锁", .error)
+            // 与 Android doUnlockAfterAccount:6049 一致：把服务端返回的车号记下来
+            log("开锁中止：扫码车辆 \(bikeNo)，服务端返回 \(returned)")
             return
         }
         let requestId = UUID().uuidString
@@ -2237,6 +2244,11 @@ final class AppModel: ObservableObject {
         var check = ""
         var accepted = false
         var lastResponse = ""
+        // 与 Android doLockReal:6954-6957 一致：还车候选点数量与禁停区数量记一条，便于排障
+        let parkCount = fences.filter { $0.type == 102 }.count
+        let noParkCount = fences.filter { $0.type == 103 }.count
+        log("P 点 \(parkCount) 个，禁停区 \(noParkCount) 个，P 内合规候选点 \(probes.count) 个")
+        if probes.isEmpty { log("⚠ 该 P 点可能整体与禁停区重叠，纯坐标还车无法通过") }
         var pickedLabel = probes.isEmpty ? "红点" : probeLabels[0]
         for start in stride(from: 0, to: probes.count, by: 4) {
             if accepted { break }
@@ -2412,6 +2424,8 @@ final class AppModel: ObservableObject {
             log("订单 \(order.isEmpty ? "未取到" : "已确认")，已记录费用快照")
         }
         if !commandAccepted, accepted {
+            // 与 Android doLockReal:7161 一致：服务端不认位置时改走蓝牙链路
+            log("当前位置服务器不认可，改走车锁蓝牙还车")
             let prepared = await sendPreparedLockFrames(bike: bike, bleBike: bleBike, order: order,
                                                         lat: lat, lng: lng,
                                                         expectedToken: token)
@@ -2466,6 +2480,8 @@ final class AppModel: ObservableObject {
         var mac = JsonScan.findField(frameSource, "macAddress")
         if mac.isEmpty || mac == "null" { mac = JsonScan.findField(frameSource, "btMacAddress") }
         if bt.count > 10 && bt != "null" {
+            // 与 Android doLockReal:7285 一致：回包带帧就同步落锁，比纯远程更快
+            log("已取到关锁帧，同步蓝牙落锁（关锁更快）")
             // 与 Android 一致：蓝牙补发在独立线程执行，轮询立即开始
             if mac != "null" && !mac.isEmpty {
                 btLinkStatus = "1"
@@ -2902,7 +2918,10 @@ final class AppModel: ObservableObject {
         log("费用：" + feeText)
         presentSettlementFee(feeText)
         upsertBill(bill)
-        log("已记录服务端结算：\(bill.orderId)" + (bill.paid ? "（已付清）" : "（待支付）"))
+        // 与 Android showFee:5095 / fetchExternalBill:4865 一致：本地还车与外部补拉分开记
+        log((localReturn ? "已记入历史账单：" : "已补记外部还车账单：")
+            + "\(bill.bikeNo) ¥\(String(format: "%.2f", bill.fee))"
+            + (bill.paid ? "（已付清）" : "（待支付）"))
     }
 
     /// 与 Android showFee 一致：还车后副标题显示费用文案，8 秒后切「还车完成」，
