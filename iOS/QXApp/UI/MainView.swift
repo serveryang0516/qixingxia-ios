@@ -294,7 +294,9 @@ struct MainView: View {
                     model.accountLoginPassive = false
                     sheet = account.hasLocalAccount ? .accountInfo : .accountLogin
                 } label: {
-                    Text(account.hasLocalAccount && !account.username.isEmpty ? account.username : "账号登录")
+                    Text(account.hasLocalAccount
+                         ? (account.username.isEmpty ? "账号在线" : account.username)
+                         : "账号登录")
                         .font(.system(size: 11, weight: .bold))
                         .lineLimit(1)
                         .truncationMode(.tail)
@@ -659,6 +661,8 @@ struct MainView: View {
                         .qxEdge(17)
                 }
                 .disabled(model.busy || !account.hasLocalAccount)
+                // 与 Android applyAccountGate 一致：未登录时业务入口统一置灰到 0.45
+                .opacity(account.hasLocalAccount ? 1 : 0.45)
                 .padding(.trailing, 8)
                 Button {
                     Haptics.tap()
@@ -717,6 +721,9 @@ struct MainView: View {
                 }
             }
             .frame(height: 52)
+            // 与 Android applyAccountGate 一致：开锁/还车/临停按钮同样受账号门禁控制
+            .disabled(!account.hasLocalAccount)
+            .opacity(account.hasLocalAccount ? 1 : 0.45)
             .padding(.top, 16)
 
             Text(model.mapStateText)
