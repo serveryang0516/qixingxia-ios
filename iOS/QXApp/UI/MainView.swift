@@ -340,35 +340,6 @@ struct MainView: View {
         .gesture(headerGesture)
     }
 
-    private var deniedBanner: some View {
-        HStack(spacing: 10) {
-            Image(systemName: "location.slash.fill")
-                .font(.system(size: 13, weight: .semibold))
-                .foregroundColor(QXColor.red)
-            Text("定位权限已关闭，无法自动定位车辆")
-                .font(.system(size: 12))
-                .foregroundColor(QXColor.text)
-                .frame(maxWidth: .infinity, alignment: .leading)
-            Button {
-                if let url = URL(string: UIApplication.openSettingsURLString) {
-                    UIApplication.shared.open(url)
-                }
-            } label: {
-                Text("去设置")
-                    .font(.system(size: 12, weight: .bold))
-                    .foregroundColor(.white)
-                    .padding(.horizontal, 12)
-                    .padding(.vertical, 6)
-                    .background(QXColor.red, in: Capsule()).overlay(Capsule().stroke(QXColor.edge, lineWidth: 1))
-            }
-            .buttonStyle(.plain)
-        }
-        .padding(.horizontal, 12)
-        .padding(.vertical, 9)
-        .background(Color.white, in: RoundedRectangle(cornerRadius: 14))
-        .overlay(RoundedRectangle(cornerRadius: 14).stroke(QXColor.edge, lineWidth: 1))
-    }
-
     /// 顶部状态灯是单行、约 110pt 宽（与 Android tvState 同位置）。
     /// 安卓遇到长文案是另外用 Fx.toast 完整弹出的，这里同样：
     /// 灯里放不下的文案用底部气泡完整显示，不再只剩半句。
@@ -540,11 +511,6 @@ struct MainView: View {
     private var bottomOverlay: some View {
         VStack(spacing: 0) {
             Spacer()
-            if model.location.denied {
-                deniedBanner
-                    .padding(.horizontal, 16)
-                    .padding(.bottom, 10)
-            }
             if panelCollapsed {
                 HStack {
                     Spacer()

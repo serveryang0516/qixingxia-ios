@@ -2110,6 +2110,7 @@ struct ScanSheet: View {
             scanner.onCode = { handlePayload($0) }
             scanner.setHint("将二维码放入框内，即可自动识别")
             scanner.start()
+            validateAccountInBackground()
             withAnimation(.linear(duration: 2.2).repeatForever(autoreverses: false)) { lineProgress = 1 }
         }
         .onDisappear { scanner.stop() }
@@ -2146,6 +2147,33 @@ struct ScanSheet: View {
     }
 
     /// 与 Android ScanActivity 一致：相册为空时给出明确提示，而不是弹一个空面板
+    /// 与 Android ScanActivity:373-437 一致：本地账号/离线凭证有效就先开相机，
+    /// 在线复核放后台；版本门禁提示后关闭扫码页，账号失效则关闭并回主界面弹登录。
+    private func validateAccountInBackground() {
+        let account = model.account
+        guard account.hasLocalAccount else {
+            scanner.stop()
+            dismiss()
+            return
+        }
+        guard account.needsOnlineCheck(interval: 1800) else { return }
+        Task {
+            let result = await account.validate()
+            guard !result.ok else { return }
+            // 断网保留离线凭证，不把用户踢出扫码页
+            if result.error == "NETWORK" { return }
+            scanner.stop()
+            dismiss()
+            if result.error == "CLIENT_UPDATE_REQUIRED" {
+                model.showToast("请先更新到最新版本")
+            } else {
+                model.showToast(AccountSession.message(for: result.error))
+                model.accountLoginPassive = true
+                model.accountLoginRequested = true
+            }
+        }
+    }
+
     /// 与 Android ScanActivity:517-518 / 715-716 一致：按提示语给出对应的副标题
     private var hintSubText: String {
         if scanner.hint == "需要相机权限" { return "也可以点「相册」识别已有二维码图片" }

@@ -334,6 +334,14 @@ final class AppModel: ObservableObject {
             .store(in: &cancellables)
         lock.objectWillChange.sink { [weak self] _ in self?.objectWillChange.send() }
             .store(in: &cancellables)
+        // 与 Android onRequestPermissionsResult 一致：定位权限被拒/恢复时各留一条日志
+        location.$denied
+            .removeDuplicates()
+            .dropFirst()
+            .sink { [weak self] denied in
+                self?.log(denied ? "定位权限被拒绝，使用默认坐标" : "定位权限已授予，重新启动定位")
+            }
+            .store(in: &cancellables)
     }
 
     // MARK: - 启动
