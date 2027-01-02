@@ -1271,6 +1271,13 @@ public final class MeituanApi {
             bill.payUrl = directText(item, keys: ["payUrl", "payURL"])
             bills.append(bill)
         }
+        // 与 Android Bills.parseServer 一致：未结算单（ridingPayStatus=1）拿不到最终金额，
+        // actualFee 还是原价，骑行卡能否抵扣取决于城市与车型，不能用别的单反推，
+        // 所以待付一律按服务端应付原价算、只标成估算，宁可偏高也不能偏低。
+        for index in bills.indices where bills[index].settling {
+            bills[index].actualPay = 0
+            bills[index].estimated = true
+        }
         return bills.enumerated().sorted { lhs, rhs in
             if lhs.element.endMs == rhs.element.endMs { return lhs.offset < rhs.offset }
             return lhs.element.endMs > rhs.element.endMs

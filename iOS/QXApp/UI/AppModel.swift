@@ -2483,6 +2483,13 @@ final class AppModel: ObservableObject {
         saveBills()
         refreshUnpaid()
         log("查账单：解析 \(parsed.count) 笔，未支付 \(parsed.filter { !$0.paid && $0.settling && $0.due > 0.005 }.count) 笔")
+        // 与 Android BillsDialog.syncServerBills 一致：未结算单的估算逐笔写进日志
+        for bill in parsed where bill.settling {
+            let origin = String(format: "%.2f", bill.fee)
+            let due = String(format: "%.2f", bill.due)
+            log("未结算单估算 \(bill.bikeNo)：原价 \(origin) → 待付 \(due)"
+                + (bill.estimated ? "（估算）" : "（无抵扣证据）"))
+        }
         if manual, !parsed.isEmpty {
             statusText = "已同步服务端账单 \(parsed.count) 笔"
         }
@@ -2510,13 +2517,18 @@ final class AppModel: ObservableObject {
         // 仍在结算中的单子金额未定，先等确认，避免把用户锁在无法支付的入口。
         let wasBlocked = !unpaidOrderId.isEmpty
         unpaidOrderId = bills.first(where: { !$0.paid && $0.settling && $0.due > 0.005 })?.orderId ?? ""
-        // 与 Android checkUnpaid 一致：刚出现待支付时提示去美团结清
-        guard !wasBlocked, !unpaidOrderId.isEmpty, !hasActiveOrder else { return }
-        let total = unpaidTotal
-        guard total > 0.005 else { return }
-        let tip = String(format: "有 %.1f 元待支付，请打开美团 App 结清", total)
-        statusText = tip
-        log("⚠ " + tip)
+        if unpaidOrderId.isEmpty {
+            // 与 Android refreshUnpaid 一致：拦截解除时留一条日志
+            if wasBlocked { log("上一笔已付清，开锁已恢复") }
+            return
+        }
+        // 与 Android refreshUnpaid 一致：只在刚出现待支付时提示一次，骑行中不打扰
+        guard !wasBlocked, !hasActiveOrder else { return }
+        let due = bills.first(where: { $0.orderId == unpaidOrderId })?.due ?? 0
+        guard due > 0.005 else { return }
+        let amount = String(format: "%.2f", due)
+        log("未支付拦截生效：订单 \(unpaidOrderId)，待付 \(amount) 元")
+        showToast("上笔订单待付 \(amount) 元，付清后才能继续骑")
     }
 
     /// 服务端没直接给结算字段时，用官方结束页补拉；仍无金额就不编造本地账单。
