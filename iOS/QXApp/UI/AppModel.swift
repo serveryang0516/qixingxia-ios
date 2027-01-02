@@ -1535,6 +1535,8 @@ final class AppModel: ObservableObject {
         let lat = String(format: "%.7f", point.lat)
         let lng = String(format: "%.7f", point.lng)
         statusText = "正在临时锁车"
+        // 与 Android MainActivity:5285 一致：请求前先记目标车号
+        log("临时锁车 \(actionBikeId)")
         let raw = await api.tempLock(token: token, bike: actionBikeId, lat: lat, lng: lng,
                                      orderId: currentOrderId, bikeSession: bikeSession, uuid: uuid)
         guard token == meituanToken else { return }
