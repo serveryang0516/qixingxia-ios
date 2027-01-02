@@ -207,7 +207,7 @@ struct AccountLoginSheet: View {
     @Environment(\.dismiss) private var dismiss
     @State private var username = ""
     @State private var password = ""
-    @State private var message = "请登录账号，或注册后等待管理员开通"
+    @State private var message = "登录后使用全部功能；注册后需等待管理员开通"
     @State private var normalMessage = true
     @State private var busy = false
     @State private var registered = false
@@ -286,8 +286,8 @@ struct AccountLoginSheet: View {
             if passive {
                 message = "账号未通过在线校验，请重新登录"
                 normalMessage = false
-            } else if account.hasStoredSession {
-                // 与 Android AccountLoginDialog:70 一致：有会话时主动打开账号弹窗
+            } else {
+                // 与 Android AccountLoginDialog:70 一致：没有错误码时统一提示这句
                 message = "登录后使用全部功能；注册后需等待管理员开通"
                 normalMessage = true
             }
