@@ -1333,9 +1333,7 @@ struct BikeListSheet: View {
                                 .frame(maxWidth: .infinity, maxHeight: .infinity).background(Color.white)
                         }
                     }
-                    .frame(height: min(UIScreen.main.bounds.height * 0.30,
-                                      dialogMaxHeight > 0 ? max(140, dialogMaxHeight - 200)
-                                                          : UIScreen.main.bounds.height * 0.30))
+                    .frame(height: listHeight)
                     .padding(.top, 10)
                 }
                 .padding(.horizontal, 16).padding(.top, 14).padding(.bottom, 12)
@@ -1347,6 +1345,15 @@ struct BikeListSheet: View {
             }
         }
         .task { model.resetRangeRequests() }
+    }
+
+    /// 与 Android showBikeList 一致：竖屏列表占屏高 30%，横屏按剩余高度算（最低 80）
+    private var listHeight: CGFloat {
+        let screen = UIScreen.main.bounds
+        if screen.width > screen.height {
+            return max(80, (dialogMaxHeight > 0 ? dialogMaxHeight : screen.height) - 210)
+        }
+        return screen.height * 0.30
     }
 
     private var historyRow: some View {
@@ -1509,7 +1516,6 @@ struct BikeListSheet: View {
 struct BillsSheet: View {
     @EnvironmentObject private var model: AppModel
     @Environment(\.dismiss) private var dismiss
-    @Environment(\.qxDialogMaxHeight) private var dialogMaxHeight
 
     var body: some View {
         AndroidDialog(widthRatio: 0.9) {
@@ -1532,9 +1538,8 @@ struct BillsSheet: View {
                         ForEach(model.bills) { bill in billRow(bill) }
                     }
                 }
-                .frame(height: min(360,
-                                   max(150, dialogMaxHeight > 0 ? dialogMaxHeight - 140
-                                                                : UIScreen.main.bounds.height - 190)))
+                // 与 Android BillsDialog:79 一致：min(360, max(150, 屏高-190))，横竖屏同一套算法
+                .frame(height: min(360, max(150, UIScreen.main.bounds.height - 190)))
                 .padding(.top, 10)
                 Button { Task { await model.loadBills(showBusy: false, pageSize: 50, force: true, manual: true) } } label: {
                     Text(model.billsRefreshing ? "刷新中…" : "刷新账单")
