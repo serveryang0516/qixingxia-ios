@@ -218,9 +218,6 @@ final class AppModel: ObservableObject {
     private var bikeInventory: [String: BikePin] = [:]
     private var lastGridCenter: GeoPoint?
     private var gridSampling = false
-    /// 正在跑的那轮采样：拖动地图让视野变了就把它取消，立刻按新中心重采，
-    /// 否则新视角要等上一轮十几秒跑完才轮到。
-    private var samplingTask: Task<Void, Never>?
     /// 采样期间又收到的新中心点：本轮结束后立刻补跑，避免丢弃导致车辆停在旧位置。
     private var pendingNearbyPoint: GeoPoint?
     private var loggedFirstFix = false
@@ -820,13 +817,11 @@ final class AppModel: ObservableObject {
             guard let self else { return }
             await self.performNearbySample(at: point)
             self.gridSampling = false
-            self.samplingTask = nil
             if let next = self.pendingNearbyPoint {
                 self.pendingNearbyPoint = nil
                 await self.refreshNearby(force: true, at: next)
             }
         }
-        samplingTask = worker
         await worker.value
     }
 
@@ -861,117 +856,59 @@ final class AppModel: ObservableObject {
         let cosLat = max(0.01, cos(point.lat * .pi / 180))
         let metersPerPixel = 156543.03392 * cosLat / pow(2, mapZoom)
         let span = max(width, height) * metersPerPixel
-        // 两段式采样：先用 24×24 的粗网格，一两秒内把整屏铺上一层车（滑动后马上能看到），
-        // 再按 40 米点距补细网格（72×72，最多 5184 个点），把整屏铺到最密。
-        // 下限 24：放大后视野变小、点数不能跟着缩，否则点距还是原来那么稀。
-        let maxN = min(72, max(24, Int(ceil(span / 40)) + 1))
-        let coarse = await samplePass(count: min(24, maxN), point: point,
-                                      width: width, height: height,
-                                      metersPerPixel: metersPerPixel, cosLat: cosLat,
-                                      loginGeneration: loginGeneration)
-        var result = coarse
-        if maxN > 24, !Task.isCancelled {
-            let fine = await samplePass(count: maxN, point: point,
-                                        width: width, height: height,
-                                        metersPerPixel: metersPerPixel, cosLat: cosLat,
-                                        loginGeneration: loginGeneration)
-            result = (coarse.points + fine.points, coarse.raw + fine.raw,
-                      coarse.failed + fine.failed)
-        }
-        // 带上耗时和请求数：用户反馈「挪一下要等很久」时，可直接从日志判断
-        // 时间花在网络上还是排在队列里，不必再猜。
-        let cost = String(format: "%.1f", Date().timeIntervalSince(startedAt))
-        // 「回包条数」与「累计」分开打：前者是服务端到底给了多少，
-        // 后者是去重后留下多少，能直接看出是接口给得少还是网格太稀重复太多。
-        log("采样完成：显示 \(bikes.count) 辆，累计 \(bikeInventory.count) 辆，"
-            + "回包 \(result.raw) 条 / \(result.points) 个点（失败 \(result.failed) 个），耗时 \(cost) 秒")
-        lock.refreshBatteries()
-    }
-
-    /// 判断一次回包是不是正常的业务响应：
-    /// 空串、ERR、以及不含任何业务 JSON 的（被 WAF/限流挡掉）都算失败，需要补采；
-    /// 正常返回但车辆列表为空的（那片确实没车）不算失败，不重复请求。
-    private static func looksLikeBikeResponse(_ raw: String) -> Bool {
-        if raw.isEmpty || raw.hasPrefix("ERR") { return false }
-        return raw.contains("distId") || raw.contains("bikeList") || raw.contains("\"code\"")
-    }
-
-    /// 一轮网格采样：把 count×count 个点铺满当前可视范围，并发请求后合并进 bikeInventory 并上屏。
-    /// 返回（点数, 回包条数），供外层日志统计。
-    private func samplePass(count: Int, point: GeoPoint, width: Double, height: Double,
-                            metersPerPixel: Double, cosLat: Double,
-                            loginGeneration: Int) async -> (points: Int, raw: Int, failed: Int) {
-        let half = count / 2
-        let lo = -half, hi = count - 1 - half
-        let denominator = Double(max(1, count - 1))
+        // 与 Android GridSampler 完全一致：GRID_STEP_M=90、GRID_N=18
+        let n = min(18, max(6, Int(ceil(span / 90)) + 1))
+        let half = n / 2
+        let lo = -half, hi = n - 1 - half
+        let denominator = Double(max(1, n - 1))
         let dLat = (height * metersPerPixel / denominator) / 111320
         let dLng = (width * metersPerPixel / denominator) / (111320 * cosLat)
         var points: [GeoPoint] = []
-        points.reserveCapacity(count * count)
         for dy in lo...hi {
             for dx in lo...hi {
                 points.append(GeoPoint(lat: point.lat + Double(dy) * dLat,
                                        lng: point.lng + Double(dx) * dLng))
             }
         }
-        guard !points.isEmpty else { return (0, 0, 0) }
 
         let api = self.api
-        // 128 路并发滑动窗口（HttpTransport 16 个 session × 8 条连接）：
-        // 网格加密到 5000+ 个点后仍然要一次打出去，不排队等。
-        let maxConcurrent = 128
+        // 与 Android GridSampler 的 FETCH_MAX=32 一致：32 路并发滑动窗口。
+        let maxConcurrent = 32
         var values = [String](repeating: "", count: points.count)
-        // 3 轮补采：服务端对同一批并发请求会间歇性返回空/错误（同一区域连续两轮
-        // 会出现 1159 条和 3684 条两种回包），失败的点隔 300 毫秒再补一次就能捡回来。
-        // 只补「响应不像正常业务回包」的点，确实没车的点不会重复请求。
-        var pending = Array(points.indices)
-        for attempt in 0..<3 {
-            guard !Task.isCancelled, !pending.isEmpty else { break }
-            if attempt > 0 { try? await Task.sleep(nanoseconds: 300_000_000) }
-            let queue = pending
-            await withTaskGroup(of: (Int, String).self) { group in
-                var cursor = 0
-                for _ in 0..<min(maxConcurrent, queue.count) {
-                    let index = queue[cursor]
-                    cursor += 1
-                    let sample = points[index]
-                    group.addTask {
-                        let raw = await api.nearbyBikesRaw(token: "",
-                                                           lat: String(format: "%.6f", sample.lat),
-                                                           lng: String(format: "%.6f", sample.lng))
-                        return (index, raw)
-                    }
-                }
-                var added = cursor
-                for await (index, raw) in group {
-                    values[index] = raw
-                    guard added < queue.count else { continue }
-                    let next = queue[added]
-                    added += 1
-                    let sample = points[next]
-                    group.addTask {
-                        let raw = await api.nearbyBikesRaw(token: "",
-                                                           lat: String(format: "%.6f", sample.lat),
-                                                           lng: String(format: "%.6f", sample.lng))
-                        return (next, raw)
-                    }
+        var nextIndex = 0
+        await withTaskGroup(of: (Int, String).self) { group in
+            for _ in 0..<min(maxConcurrent, points.count) {
+                let index = nextIndex
+                nextIndex += 1
+                let sample = points[index]
+                group.addTask {
+                    let raw = await api.nearbyBikesRaw(token: "",
+                                                       lat: String(format: "%.6f", sample.lat),
+                                                       lng: String(format: "%.6f", sample.lng))
+                    return (index, raw)
                 }
             }
-            pending = pending.filter { !Self.looksLikeBikeResponse(values[$0]) }
+            for await (index, raw) in group {
+                values[index] = raw
+                guard nextIndex < points.count else { continue }
+                let next = nextIndex
+                nextIndex += 1
+                let sample = points[next]
+                group.addTask {
+                    let raw = await api.nearbyBikesRaw(token: "",
+                                                       lat: String(format: "%.6f", sample.lat),
+                                                       lng: String(format: "%.6f", sample.lng))
+                    return (next, raw)
+                }
+            }
         }
         let responses = values
-        // 视野已经变了（上一轮的取消）：这批结果直接丢掉，别把旧视野的车混进来
-        guard !Task.isCancelled else { return (points.count, 0, points.count) }
         guard loginGeneration == meituanLoginGeneration else {
             log("登录状态已变化，丢弃旧地图采样结果")
-            return (points.count, 0, points.count)
+            return
         }
-        // 失败请求数：回包太少时要能一眼看出是「服务端没车」还是「请求被拒」。
-        let failed = responses.reduce(0) { $0 + (Self.looksLikeBikeResponse($1) ? 0 : 1) }
-        if failed > 0, let sample = responses.first(where: { !Self.looksLikeBikeResponse($0) }) {
-            log("请求失败 \(failed)/\(points.count) 个，样本：\(sample.prefix(80))")
-        }
-        // 采不到车时打印一次状态分布：区分网络错误、WAF 限流（403/429）还是服务端确实返回空。
+        // 采不到车时打印一次状态分布：区分网络错误、WAF 限流（403/429）还是服务端确实返回空，
+        // 否则界面只会显示「0 辆」，无法判断问题在哪一层。
         if !responses.contains(where: { $0.contains("\"bike\"") }) {
             var counts: [String: Int] = [:]
             for item in responses {
@@ -994,8 +931,9 @@ final class AppModel: ObservableObject {
             guard raw.contains("\"bike\"") else { continue }
             for pin in pins {
                 guard !pin.distId.isEmpty else { continue }
-                // distId 已存在就直接覆盖并登记坐标；新 distId 若坐标已出现过就跳过。
-                // 坐标按 1e-5 取整（约 1 米），同一个车位只留第一台车。
+                // 与 Android GridSampler.fetchOne 一致：distId 已存在就直接覆盖并登记坐标；
+                // 新 distId 若坐标已出现过则跳过，避免同一位置重复上屏。
+                // 与 Android GridSampler.coordKey 一致：坐标按 1e-5 取整，同格只留第一台车
                 let coordinateKey = Self.coordKey(pin.lat, pin.lng)
                 if let old = bikeInventory[pin.distId] {
                     var updated = pin
@@ -1014,11 +952,20 @@ final class AppModel: ObservableObject {
         func byDistance(_ bike: BikePin) -> Double {
             GeoGeometry.distanceMeters(point, GeoPoint(lat: bike.lat, lng: bike.lng))
         }
-        // 不再按数量裁剪：屏幕里的车一辆都不能少，也不设上限。
-        let sorted = bikeInventory.values.sorted { byDistance($0) < byDistance($1) }
-        // 内容没变就不要重新赋值：@Published 每次写入都会让主界面整体重算
+        // 与 Android GridSampler.flush 一致：累积全集超过 3000 时按距离裁剪到 2000。
+        if bikeInventory.count > 3000 {
+            let keep = bikeInventory.values.sorted { byDistance($0) < byDistance($1) }.prefix(2000)
+            bikeInventory = Dictionary(uniqueKeysWithValues: keep.map { ($0.distId, $0) })
+            // Android 裁剪后会重建 coordSeen
+            coordSeen = Set(keep.map { Self.coordKey($0.lat, $0.lng) })
+        }
+        // 地图最多显示最近 2000 辆。
+        let sorted = bikeInventory.values.sorted { byDistance($0) < byDistance($1) }.prefix(2000).map { $0 }
+        // 内容没变就不要重新赋值：@Published 每次写入都会让主界面整体重算，
+        // 车辆多的时候（2000 辆）会让拖动明显发卡。
         if sorted != bikes { bikes = sorted }
-        // 只把本轮新出现、且还没记录过的车辆写进蓝牙映射表
+        // 只把本轮新出现、且还没记录过的车辆写进蓝牙映射表。
+        // 之前每轮都把 2000 辆全量写盘，采样一多就一直在后台 IO。
         let fresh = newPins.filter { !$0.mac.isEmpty && !$0.bikeNo.isEmpty }
         applyServerMacMap(newPins)
         if !fresh.isEmpty {
@@ -1027,7 +974,12 @@ final class AppModel: ObservableObject {
             Task.detached(priority: .utility) { store.putMany(pairs) }
         }
         setMapState("地图：显示 \(bikes.count) / 累计 \(bikeInventory.count) 辆")
-        return (points.count, parsed.reduce(0) { $0 + $1.1.count }, failed)
+        // 带上耗时和请求数：用户反馈「挪一下要等很久」时，可直接从日志判断
+        // 时间花在网络上还是排在队列里，不必再猜。
+        let cost = String(format: "%.1f", Date().timeIntervalSince(startedAt))
+        log("采样完成：显示 \(bikes.count) 辆，累计 \(bikeInventory.count) 辆，"
+            + "耗时 \(cost) 秒 / \(points.count) 个点")
+        lock.refreshBatteries()
     }
 
     @discardableResult
@@ -1160,14 +1112,9 @@ final class AppModel: ObservableObject {
         mapMoveTask = Task { [weak self] in
             // 与 Android 的相机变化回调一致：手势结束后 postDelayed 250ms 就采样，
             // 这里原来是 700ms，等于每次挪地图都多等半秒才发请求。
-            try? await Task.sleep(nanoseconds: 120_000_000)
+            try? await Task.sleep(nanoseconds: 250_000_000)
             guard !Task.isCancelled else { return }
-            guard let self else { return }
-            // 视野确实挪了（不是 GPS 抖动）：中断正在跑的那轮，立刻按新中心重采。
-            if let last = self.lastGridCenter, GeoGeometry.distanceMeters(last, point) > 150 {
-                self.samplingTask?.cancel()
-            }
-            await self.refreshNearby(force: true, at: point)
+            await self?.refreshNearby(force: true, at: point)
         }
     }
 
