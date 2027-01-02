@@ -1054,6 +1054,9 @@ final class AppModel: ObservableObject {
     /// 准星自动选车不能覆盖用户刚刚点选或搜索的目标。
     func autoSelectBike(_ bike: BikePin) {
         guard Date() >= selectionGuardUntil else { return }
+        // 与 Android pickCrosshair 一致：准星压到的还是当前选中的那辆车时直接返回，
+        // 不再重复写「准星选中车辆」日志和状态灯
+        if bike.distId == selectedBike?.distId { return }
         log("准星选中车辆 \(bike.bikeNo.isEmpty ? bike.distId : bike.bikeNo)")
         applyBikeSelection(bike, moveMap: false)
     }
