@@ -2360,60 +2360,63 @@ final class AppModel: ObservableObject {
         log("实际提交还车坐标 [\(pickedLabel)] \(lat),\(lng)（挪动 \(String(format: "%.1f", GeoGeometry.distanceMeters(point, submit))) 米\(accepted ? "，服务器认可" : "，无认可候选")）")
         let mplId = accepted ? JsonScan.findField(check, "mplId") : ""
         let warnCodes = accepted ? JsonScan.findField(check, "warnCodes") : ""
-        var btLinkStatus = "0"
-        var btMac = ""
+        // 与 Android MainActivity:7159-7166 一致：禁停区里 std/lock/check 是硬否决，
+        // 服务器不认可坐标时直接走车锁蓝牙；蓝牙帧写入并确认订单结束后本次还车到此为止。
         if !accepted {
-            log("远程停车点未获认可，尝试车锁蓝牙链路")
+            log("当前位置服务器不认可，改走车锁蓝牙还车")
             let prepared = await sendPreparedLockFrames(bike: bike, bleBike: bleBike, order: order,
                                                         lat: lat, lng: lng,
                                                         expectedToken: token)
             guard token == meituanToken else { return }
-            if prepared.used { btLinkStatus = "1"; btMac = prepared.mac }
+            if prepared.used { return }
         }
 
-        var command = ""
         var commandCode = ""
         var frameSource = ""
         var commandAccepted = false
-        if btLinkStatus != "1" {
-            setStatus("正在下发还车指令", .normal)
-            command = await api.lockCommand(token: token, bike: bike, lat: lat, lng: lng,
-                                            orderId: order, warnCodes: warnCodes,
-                                            bikeSession: bikeSession, uuid: uuid,
-                                            btLinkStatus: btLinkStatus, mac: btMac, mplId: mplId)
-            guard token == meituanToken else { return }
-            commandCode = JsonScan.findCode(command)
-            commandAccepted = MeituanApi.isLockCommandAccepted(command)
-            frameSource = command
-            log("command " + Self.brief(command))
-            if !commandAccepted, !btMac.isEmpty {
-                // 与 Android 一致：带 btLinkStatus=1 + mac 再发一次，让服务端按「已连车锁」判
-                log("禁停区拦截，改用蓝牙链路重试（mac=\(btMac)）")
-                let btCommand = await api.lockCommand(token: token, bike: bike, lat: lat, lng: lng,
-                                                      orderId: order, warnCodes: warnCodes,
-                                                      bikeSession: bikeSession, uuid: uuid,
-                                                      btLinkStatus: "1", mac: btMac, mplId: mplId)
+        setStatus("正在下发还车指令", .normal)
+        var command = await api.lockCommand(token: token, bike: bike, lat: lat, lng: lng,
+                                           orderId: order, warnCodes: warnCodes,
+                                           bikeSession: bikeSession, uuid: uuid,
+                                           btLinkStatus: "0", mac: "", mplId: mplId)
+        guard token == meituanToken else { return }
+        commandCode = JsonScan.findCode(command)
+        commandAccepted = MeituanApi.isLockCommandAccepted(command)
+        frameSource = command
+        log("command " + Self.brief(command))
+        // 与 Android MainActivity:7177-7209 一致：被拒时先连车锁，再带 btLinkStatus=1 + 本机记录的
+        // 车锁地址重发一次命令，让服务端按「已连车锁」的路径判，而不是纯拿上报位置撞禁停区。
+        let savedLockMac = bleMap.macOfBike(bleBike)
+        if !commandAccepted, savedLockMac.count >= 17 {
+            if lock.connectedBikeNo != bleBike {
+                _ = await lock.connect(bikeNo: bleBike, hintMac: savedLockMac, timeout: 4)
                 guard token == meituanToken else { return }
-                log("command(蓝牙) " + Self.brief(btCommand))
-                if MeituanApi.isLockCommandAccepted(btCommand) {
+            }
+            log("禁停区拦截，改用蓝牙链路重试（mac=\(savedLockMac)）")
+            let btCommand = await api.lockCommand(token: token, bike: bike, lat: lat, lng: lng,
+                                                  orderId: order, warnCodes: warnCodes,
+                                                  bikeSession: bikeSession, uuid: uuid,
+                                                  btLinkStatus: "1", mac: savedLockMac, mplId: mplId)
+            guard token == meituanToken else { return }
+            log("command(蓝牙) " + Self.brief(btCommand))
+            if MeituanApi.isLockCommandAccepted(btCommand) {
+                commandAccepted = true
+                commandCode = "0"
+                command = btCommand
+                frameSource = btCommand
+            } else {
+                // 还是被拒：换 lock/query 试一次，部分场景它照样会把帧带回来
+                let query = await api.lockQuery(token: token, bike: bike, lat: lat, lng: lng,
+                                                orderId: order, bikeSession: bikeSession,
+                                                uuid: uuid, btLinkStatus: "1", mac: savedLockMac)
+                guard token == meituanToken else { return }
+                let frame = JsonScan.findField(query, "btCommand")
+                if frame.count > 20, frame != "null" {
                     commandAccepted = true
                     commandCode = "0"
-                    command = btCommand
-                    frameSource = btCommand
-                } else {
-                    // 还是被拒：换 lock/query 试一次，部分场景它照样会把帧带回来
-                    let query = await api.lockQuery(token: token, bike: bike, lat: lat, lng: lng,
-                                                    orderId: order, bikeSession: bikeSession,
-                                                    uuid: uuid, btLinkStatus: "1", mac: btMac)
-                    guard token == meituanToken else { return }
-                    let frame = JsonScan.findField(query, "btCommand")
-                    if frame.count > 20, frame != "null" {
-                        commandAccepted = true
-                        commandCode = "0"
-                        command = query
-                        frameSource = query
-                        log("query 拿到关锁帧，改为蓝牙写入")
-                    }
+                    command = query
+                    frameSource = query
+                    log("query 拿到关锁帧，改为蓝牙写入")
                 }
             }
         }
@@ -2423,13 +2426,13 @@ final class AppModel: ObservableObject {
             log("订单 \(order.isEmpty ? "未取到" : "已确认")，已记录费用快照")
         }
         if !commandAccepted, accepted {
-            // 与 Android doLockReal:7161 一致：服务端不认位置时改走蓝牙链路
-            log("当前位置服务器不认可，改走车锁蓝牙还车")
+            // 与 Android doLockReal:7210-7215 一致：远程被拒（多为禁停区）时再补一次蓝牙链路，
+            // 蓝牙链路成功就直接结束，不再进复检、也不再弹「还车未完成」。
             let prepared = await sendPreparedLockFrames(bike: bike, bleBike: bleBike, order: order,
                                                         lat: lat, lng: lng,
                                                         expectedToken: token)
             guard token == meituanToken else { return }
-            if prepared.used { btLinkStatus = "1"; btMac = prepared.mac }
+            if prepared.used { return }
         }
         if !commandAccepted, commandCode == "692" || commandCode == "500400" {
             // 服务端「是否在禁停区」会随车锁上报位置刷新，12 秒后再只读复检两次（与 Android 一致）
@@ -2478,18 +2481,16 @@ final class AppModel: ObservableObject {
         let bt = JsonScan.findField(frameSource, "btCommand")
         var mac = JsonScan.findField(frameSource, "macAddress")
         if mac.isEmpty || mac == "null" { mac = JsonScan.findField(frameSource, "btMacAddress") }
-        if bt.count > 10 && bt != "null" {
-            // 与 Android doLockReal:7285 一致：回包带帧就同步落锁，比纯远程更快
-            log("已取到关锁帧，同步蓝牙落锁（关锁更快）")
+        // 与 Android doLockReal:7273-7291 一致：回包同时带关锁帧和车锁地址才走蓝牙落锁，
+        // 帧不足 20 字符或地址缺失都只提示，主流程继续走远程。
+        if bt.count > 20, bt != "null", mac.count >= 17, mac != "null" {
             // 与 Android 一致：蓝牙补发在独立线程执行，轮询立即开始
-            if mac != "null" && !mac.isEmpty {
-                btLinkStatus = "1"
-                btMac = mac
-            }
+            log("已取到关锁帧，同步蓝牙落锁（关锁更快）")
             Task { await self.sendLockFrame(bt, bike: bike, bleBike: bleBike, order: order,
                                             mac: mac, expectedToken: token) }
         } else {
-            log("蓝牙：本次未下发蓝牙关锁帧，走远程关锁")
+            bleTip(lock.bluetoothReady
+                ? "本次未下发蓝牙关锁帧，走远程关锁" : "蓝牙未开启，直接远程关锁")
         }
 
         log("远程关锁指令已受理，等待车锁与订单确认")
@@ -2501,9 +2502,9 @@ final class AppModel: ObservableObject {
             if attempt > 0 {
                 try? await Task.sleep(nanoseconds: UInt64(interval) * 1_000_000_000)
             }
+            // 与 Android MainActivity:7303 一致：轮询不带 btLinkStatus/mac
             let query = await api.lockQuery(token: token, bike: bike, lat: lat, lng: lng,
-                                            orderId: order, bikeSession: bikeSession, uuid: uuid,
-                                            btLinkStatus: btLinkStatus, mac: btMac)
+                                            orderId: order, bikeSession: bikeSession, uuid: uuid)
             guard token == meituanToken else { return }
             if handleTokenExpiry(query, expectedToken: token) {
                 setStatus("美团登录已失效，请重新登录", .error)
@@ -2640,7 +2641,30 @@ final class AppModel: ObservableObject {
                 let orderUse = responseOrder.isEmpty || responseOrder == "null" ? order : responseOrder
                 let written = await sendLockFrame(command, bike: bike, bleBike: bleBike, order: orderUse,
                                                   mac: mac, expectedToken: expectedToken)
-                return (written, written ? mac : "")
+                guard written else { return (false, "") }
+                // 与 Android bleLockFlow:7651-7668 一致：帧写入后按服务端给的 interval/timeout
+                // 轮询订单状态，确认订单结束才算蓝牙还车成功；超时只提示待确认，不再下发远程命令。
+                let bleInterval = min(5, max(1, Int(JsonScan.findField(prepared, "interval")) ?? 2))
+                let bleTimeout = min(90, max(15, Int(JsonScan.findField(prepared, "timeout")) ?? 30))
+                let bleDeadline = Date().addingTimeInterval(TimeInterval(bleTimeout))
+                while Date() < bleDeadline {
+                    try? await Task.sleep(nanoseconds: UInt64(bleInterval) * 1_000_000_000)
+                    guard expectedToken == meituanToken else { return (true, mac) }
+                    let stateRaw = await api.rideState(token: expectedToken,
+                                                       bikeSession: bikeSession, uuid: uuid)
+                    guard expectedToken == meituanToken else { return (true, mac) }
+                    captureBikeSession(stateRaw)
+                    if MeituanApi.isRideStateSuccess(stateRaw),
+                       MeituanApi.orderId(from: stateRaw).isEmpty {
+                        // 与 Android markRideEnded 一致：蓝牙链路不写 lock_ok 坐标
+                        await completeReturn(order: orderUse, bike: bleBike, lat: lat, lng: lng,
+                                             expectedToken: expectedToken,
+                                             saveLockPoint: false, raw: stateRaw)
+                        return (true, mac)
+                    }
+                }
+                setStatus("蓝牙帧已写入，订单待确认", .error)
+                return (true, mac)
             }
             try? await Task.sleep(nanoseconds: 150_000_000)
         }
@@ -2696,11 +2720,16 @@ final class AppModel: ObservableObject {
     }
 
     private func completeReturn(order: String, bike: String, lat: String, lng: String,
-                                expectedToken: String) async {
-        await recordSettlement(lastRideSnapshot, orderId: order, bikeNo: bike, expectedToken: expectedToken)
+                                expectedToken: String, saveLockPoint: Bool = true,
+                                raw: String? = nil) async {
+        await recordSettlement(raw ?? lastRideSnapshot, orderId: order, bikeNo: bike, expectedToken: expectedToken)
         guard expectedToken == meituanToken else { return }
-        Settings.set("lock_ok_lat", lat)
-        Settings.set("lock_ok_lng", lng)
+        // 与 Android 一致：只有远程关锁确认成功才把坐标记成「上次成功还车点」，
+        // 蓝牙链路的收尾（Android markRideEnded）不写这两个键。
+        if saveLockPoint {
+            Settings.set("lock_ok_lat", lat)
+            Settings.set("lock_ok_lng", lng)
+        }
         currentOrderId = ""
         currentBikeId = ""
         currentBikeNo = ""
@@ -2709,7 +2738,7 @@ final class AppModel: ObservableObject {
         lastRideSnapshot = ""
         stopRideTimer()
         lastActionAt = Date()
-        setStatus("还车完成", .ok)
+        setStatus("还车成功", .ok)
         Haptics.success()
         log("物理关锁或服务端订单结束已确认")
         await refreshNearby(force: true)
