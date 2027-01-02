@@ -2178,6 +2178,7 @@ struct ScanSheet: View {
         guard account.hasLocalAccount else {
             scanner.stop()
             dismiss()
+            // 与 Android ScanActivity.goAuth 一致：只退回地图，由主界面自己弹登录并锁定功能
             return
         }
         guard account.needsOnlineCheck(interval: 1800) else { return }
