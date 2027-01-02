@@ -1959,8 +1959,9 @@ final class AppModel: ObservableObject {
             mapStateText = "⛔ 禁停区2 内，无法还车"
             return
         }
-        // 与 Android 一致：还车前提示距最近停车点的距离，超过 30 米可能收调度费
-        let parkDistance = GeoGeometry.nearestParkingDistance(point, fences: fences)
+        // 与 Android MainActivity:6907-6918 一致：距离用服务端 fenceQuery 返回的 mplDistance
+        // （到停车点边界），不能用本地算的多边形中心距离，否则大 P 点会被误报成「距停车点很远」。
+        let parkDistance = MeituanApi.nearestParkingDistance(fenceRaw)
         if parkDistance >= 0 {
             if parkDistance > 30 {
                 log("⚠ 距最近停车点 \(Int(parkDistance.rounded())) 米，还车可能收调度费")
